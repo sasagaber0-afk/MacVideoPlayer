@@ -52,4 +52,10 @@ All limitations observed in Phases 0–4 are recorded honestly without concealme
 1. **Video Flip & Hardware Decode Interaction (`vf=lavfi=[hflip/vflip]`):** `libmpv` does not allow negative `video-scale-x` (`rc=-9`). Horizontal and vertical flips therefore route through FFmpeg's `lavfi` filters (`hflip`, `vflip`) only while a flip toggle is active. When both flips are off (default), `vf` is cleared back to `""` so zero-copy `videotoolbox` rendering resumes automatically.
 2. **Crop Precision (`video-crop`):** `libmpv` rejects fractional percentage crop strings (`-9`); `CropState.mpvVideoCropString` rounds percentages to whole integers (`80%x80%+5%+10%`).
 3. **Speech Clarity & Noise Reduction Scope:** Speech Clarity uses deterministic FFmpeg `highpass`, parametric `equalizer`, and `acompressor`; Noise Reduction uses stationary FFT spectral subtraction (`afftdn`) plus automatic peak limiting (`alimiter`). Neither claims neural source separation.
-4. **Audio Output Device Enumeration:** `AudioOutputDevice.parseMpvDeviceListJSON` deduplicates duplicate `avfoundation/*` mirror entries when a matching `coreaudio/*` UID exists. Audible headphone/Bluetooth/HDMI output switching cannot be verified in an agent session and requires manual listening verification.
+4. **Audio Output Device Enumeration & Deferred Manual DSP/Hotplug Listening (Gate 5 Condition -> Phase 12):** `AudioOutputDevice.parseMpvDeviceListJSON` deduplicates duplicate `avfoundation/*` mirror entries when a matching `coreaudio/*` UID exists. Normal audio playback, audio track switching, mute, and volume were manually confirmed by the Product Owner. The following 6 items remain **NOT TESTED manually** and were explicitly deferred by the Product Owner on 2026-12-15 as mandatory Gate 12 release acceptance criteria:
+   - Equalizer audible effectiveness and quality (`NOT TESTED` manually).
+   - Speech Clarity audible effectiveness and quality (`NOT TESTED` manually).
+   - Dynamic Volume Normalization (`dynaudnorm`) (`NOT TESTED` manually).
+   - Stationary FFT Noise Reduction (`afftdn`) (`NOT TESTED` manually).
+   - Peak limiting (`alimiter`) (`NOT TESTED` manually).
+   - Audio output device switching and hotplug behavior (`NOT TESTED` manually).

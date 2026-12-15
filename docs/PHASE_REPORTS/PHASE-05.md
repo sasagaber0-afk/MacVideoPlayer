@@ -147,4 +147,20 @@ Every screenshot was inspected directly via `read_file`:
 
 ## 5. Gate 5 Recommendation
 
-Phase 5 implementation, tests (**31/31 passing**), controlled Release benchmarks, standalone signed `0.5.0` bundle, clean-room launches, Zero-AI audit, and visual screenshots are complete with **no critical blockers**. Audible listening verification across real speakers/headphones remains an explicit manual PO confirmation item alongside Gate 5 approval before beginning Phase 6 (**Persistence & Study Mode Foundation**).
+Phase 5 implementation, tests (**31/31 passing**), controlled Release benchmarks, standalone signed `0.5.0` bundle, clean-room launches, Zero-AI audit, and visual screenshots are complete with **no critical blockers**.
+
+---
+
+## 6. Product-Owner Gate 5 Disposition Addendum (2026-12-15)
+
+> **Decision:** Gate 5 is **APPROVED WITH CONDITIONS**. Phase 6 is authorized. Outstanding manual listening verification of Audio Studio DSP effects and audio output device switching/hotplug is deferred to **Phase 12** and remains mandatory before final release acceptance.
+
+### Manual Verification Accounting
+- **Manually confirmed by Product Owner (Phase 3/5):** Normal audio playback, audio track switching, mute, and volume.
+- **Explicitly NOT TESTED manually (Deferred to Phase 12 Mandatory Acceptance):**
+  1. Equalizer audible effectiveness and quality — **NOT TESTED** (manually)
+  2. Speech Clarity audible effectiveness and quality — **NOT TESTED** (manually)
+  3. Dynamic Volume Normalization (`dynaudnorm`) — **NOT TESTED** (manually)
+  4. Stationary FFT Noise Reduction (`afftdn`) — **NOT TESTED** (manually)
+  5. Peak limiting (`alimiter`) — **NOT TESTED** (manually)
+  6. Audio output device switching and hotplug behavior — **NOT TESTED** (manually)
