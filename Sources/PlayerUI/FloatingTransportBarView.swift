@@ -75,11 +75,21 @@ public struct FloatingTransportBarView: View {
                     currentTime: state.currentTime,
                     duration: state.duration,
                     bufferedTime: state.bufferedTime,
-                    abLoopA: state.abLoopA,
-                    abLoopB: state.abLoopB,
+                    abLoopA: viewModel.timelineFilter.showABLoopRange ? state.abLoopA : nil,
+                    abLoopB: viewModel.timelineFilter.showABLoopRange ? state.abLoopB : nil,
+                    markers: viewModel.timelineMarkers,
+                    zoomWindow: viewModel.timelineZoomWindow,
+                    hoverThumbnail: viewModel.hoverPreviewThumbnail,
+                    showHoverThumbnails: viewModel.timelineFilter.showHoverThumbnails,
                     onScrubbingChanged: { viewModel.setScrubbing($0) },
                     onSeek: { target in
                         Task { await viewModel.seek(to: target, mode: .exact) }
+                    },
+                    onHoverTimeChanged: { previewTime in
+                        viewModel.requestHoverThumbnail(at: previewTime)
+                    },
+                    onMarkerSelected: { marker in
+                        Task { await viewModel.seekToTimelineMarker(marker) }
                     }
                 )
 
@@ -210,6 +220,7 @@ public struct FloatingTransportBarView: View {
                         audioTrackMenu
                         subtitleToggleButton
                         subtitleTrackMenu
+                        timelineMenuButton(buttonSize: buttonSize)
                     }
 
                     if density != .ultraCompact {
@@ -489,10 +500,16 @@ public struct FloatingTransportBarView: View {
             }
             .disabled(!viewModel.capabilities.supportsScreenshotCapture)
 
-            Button("Playback Diagnostics…") {
+                Button("Playback Diagnostics…") {
                 Task {
                     await viewModel.refreshDiagnostics()
                     viewModel.isDiagnosticsPresented = true
+                }
+            }
+
+            if density != .regular {
+                Menu("Smart Timeline") {
+                    smartTimelineMenuItems
                 }
             }
         } label: {
@@ -504,5 +521,83 @@ public struct FloatingTransportBarView: View {
         .help(density == .regular ? "More Player Actions" : "More Playback, Audio & Subtitle Controls")
         .accessibilityIdentifier("player.actionsMenu")
         .accessibilityLabel(density == .regular ? "More Player Actions" : "More Player and Track Controls")
+    }
+
+    private func timelineMenuButton(buttonSize: CGFloat) -> some View {
+        Menu {
+            smartTimelineMenuItems
+        } label: {
+            Image(systemName: viewModel.timelineZoomLevel > 1.01 ? "timeline.selection" : "slider.horizontal.below.rectangle")
+                .foregroundStyle(viewModel.timelineZoomLevel > 1.01 ? Color.accentColor : .primary)
+                .frame(width: buttonSize, height: buttonSize)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Smart Timeline & Markers")
+        .accessibilityIdentifier("player.timelineMenu")
+        .accessibilityLabel("Smart Timeline")
+    }
+
+    @ViewBuilder
+    private var smartTimelineMenuItems: some View {
+        Section("Timeline Markers") {
+            Toggle(
+                "Show Timeline Markers",
+                isOn: Binding(
+                    get: { viewModel.timelineFilter.showMarkers },
+                    set: { viewModel.setTimelineShowMarkers($0) }
+                )
+            )
+            ForEach(StudyMarkerKind.allCases) { kind in
+                Toggle(
+                    kind.displayTitle,
+                    isOn: Binding(
+                        get: { viewModel.timelineFilter.enabledKinds.contains(kind) },
+                        set: { _ in viewModel.toggleTimelineMarkerKind(kind) }
+                    )
+                )
+            }
+            Button("Previous Marker (⌥[)") {
+                Task { await viewModel.jumpToPreviousTimelineMarker() }
+            }
+            .disabled(viewModel.timelineMarkers.isEmpty)
+            Button("Next Marker (⌥])") {
+                Task { await viewModel.jumpToNextTimelineMarker() }
+            }
+            .disabled(viewModel.timelineMarkers.isEmpty)
+        }
+
+        Section("Timeline Zoom") {
+            ForEach(TimelineZoomWindow.zoomPresets, id: \.self) { zoom in
+                Button {
+                    viewModel.setTimelineZoom(zoom)
+                } label: {
+                    let label = zoom == 1.0 ? "1× (Full)" : "\(Int(zoom))×"
+                    if abs(viewModel.timelineZoomLevel - zoom) < 0.05 {
+                        Label(label, systemImage: "checkmark")
+                    } else {
+                        Text(label)
+                    }
+                }
+            }
+            if viewModel.timelineZoomLevel > 1.01 {
+                Button("Reset Timeline Zoom") {
+                    viewModel.resetTimelineZoom()
+                }
+            }
+        }
+
+        Section("Thumbnails") {
+            Toggle(
+                "Hover Preview Thumbnails",
+                isOn: Binding(
+                    get: { viewModel.timelineFilter.showHoverThumbnails },
+                    set: { viewModel.setShowHoverThumbnails($0) }
+                )
+            )
+            Button("Clear Thumbnail Cache (\(viewModel.thumbnailCacheStats.formattedSize))") {
+                Task { await viewModel.clearThumbnailCache() }
+            }
+        }
     }
 }

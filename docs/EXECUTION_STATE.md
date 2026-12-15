@@ -1,7 +1,7 @@
 # Execution State — MacVideoPlayer Autonomous Roadmap
 
 - **Last Updated:** 2026-12-16
-- **Current Phase:** Phase 8 — Smart Timeline (next)
+- **Current Phase:** Phase 9 — Media Library & Organization (next)
 - **Authorization:** Continuous autonomous execution through Phase 12 authorized via `/goal` (2026-12-16); intermediate technical gates advance automatically without stopping; final external review ZIP and product-owner release acceptance remain mandatory after Phase 12.
 - **Completed Technical Gates:**
   - Gate 0: PASS
@@ -12,15 +12,16 @@
   - Gate 5: APPROVED WITH CONDITIONS (`d2c399f`, `e03a648`)
   - Gate 6 / 6A: APPROVED WITH CONDITIONS (`8c8a926`, `99c591d`, `8c0a89e`, `32fa9cd`)
   - Pre-flight Gate 6 Residual Hardening: PASS (`8a24665`)
-  - Gate 7 (Technical Gate): PASS (Phase 7 commit pending immediately after doc updates)
-- **Current Task:** Commit Phase 7 (`feat: implement phase 7 transcript workspace`) and begin Phase 8 — Smart Timeline.
-- **Unresolved Blockers:** None blocking Phase 8.
+  - Gate 7 (Technical Gate): PASS (`5b74665`)
+  - Gate 8 (Technical Gate): PASS (Phase 8 commit pending immediately after doc updates)
+- **Current Task:** Commit Phase 8 (`feat: implement phase 8 smart timeline`) and begin Phase 9 — Media Library & Organization.
+- **Unresolved Blockers:** None blocking Phase 9.
 - **Deferred Manual Verification (Tracked for Phase 12 / Product Owner):**
   - Gate 5 Audio Studio DSP audible effectiveness & output device switching/hotplug.
   - Live VoiceOver accessibility walkthrough.
-  - Product-owner manual QA of Study Workspace & Transcript Workspace.
+  - Product-owner manual QA of Study, Transcript, and Smart Timeline workspaces.
   - Release performance variability (4K60 warmup dropped frames, steady-state spikes, long-lecture & seek latency variability).
   - Apple Developer ID signing & notarization.
-- **Latest Verified Automated Suite:** 49 / 49 PASS (Libmpv 10, DomainAndPersistence 29, AppPresentation 10), 0 SwiftUI warnings.
-- **Latest Packaged Build:** `Dist/MacVideoPlayer.app` (`v0.7.0`, Build 8, arm64 Release, Apple Development signed).
-- **Next Required Action:** Plan and execute Phase 8 — Smart Timeline (thumbnail extraction/caching, timeline markers & filters, A-B display, fine seek/zoom, optional waveform evaluation).
+- **Latest Verified Automated Suite:** 54 / 54 PASS (Libmpv 10, DomainAndPersistence 33, AppPresentation 11), 0 SwiftUI warnings.
+- **Latest Packaged Build:** `Dist/MacVideoPlayer.app` (`v0.8.0`, Build 9, arm64 Release, Apple Development signed).
+- **Next Required Action:** Plan and execute Phase 9 — Media Library & Organization (watched folders, cancellable scan/rescan, grid/list views, search/filters/sorting, Favorites/Recently Played/Continue Watching/History/Collections/Playlists, Courses → Subjects → Lectures organization, offline/removable drives & duplicate reporting, large-library performance).

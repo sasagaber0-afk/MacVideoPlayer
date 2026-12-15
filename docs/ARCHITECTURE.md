@@ -154,3 +154,11 @@ MacVideoPlayer/
 - **Domain (`TranscriptModels.swift`, `TranscriptParser.swift`):** Pure `Sendable` `TranscriptDocument`, `TranscriptSegment`, `TranscriptImportDiagnostic`, `TranscriptTimelineIndex` (`O(log N)` binary search with prefix-max-end pruning), and offline parser for TXT (untimed), SRT, WebVTT, and ASS/SSA.
 - **Persistence (`TranscriptRepository.swift`, `AppDatabase.swift` `v7`):** Transactional transcript import/replacement (preserving `study_notes` and `flashcards` by nulling `transcriptSegmentID`), FTS5 `unicode61` search with punctuation `LIKE` fallback, and durable restore-state journal recovery (`DatabaseBackupService`).
 - **PlayerUI (`TranscriptWorkspaceView.swift`, `PlayerViewModel+Transcript.swift`):** Integrated `Script` tab inside `StudyWorkspaceView` with debounced search, Follow Playback, sync offset (`±3600s`), manual segment authoring/editing, study item creation, and temporary A-B segment repeat.
+
+---
+
+## Phase 8 Additions — Smart Timeline
+
+- **Domain (`TimelineModels.swift`):** `TimelineMarkerFilterState`, `TimelineZoomWindow` (`1×–8×`), `TimelineMarkerCluster`, `ThumbnailCachePolicy`, `ThumbnailCacheEntryRecord`, `ThumbnailCacheStats`, `TimelineThumbnailResult`.
+- **MediaServices (`TimelineThumbnailService.swift`):** Off-main-actor `AVAssetImageGenerator` extraction (`Task.detached`), two-tier memory+disk JPEG LRU cache (`128 MB` disk cap, `120` in-memory entries), cancellation, honest `.unsupportedFormat` fallback for non-AVFoundation containers, and reusable `extractPosterThumbnail(...)`.
+- **PlayerUI (`TimelineScrubberView.swift`, `PlayerViewModel+Timeline.swift`, `FloatingTransportBarView.swift`):** Clustered study/chapter marker ticks, `160×90` Liquid Glass hover preview, `1×–8×` zoom mapping, Smart Timeline menu (regular & compact overflow), and Settings cache controls.

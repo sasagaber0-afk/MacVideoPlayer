@@ -99,6 +99,17 @@ public final class PlayerViewModel: ObservableObject {
     var transcriptSearchTask: Task<Void, Never>?
     var transcriptImportTask: Task<Void, Never>?
     var transcriptGeneration: UInt64 = 0
+    // Phase 8 Smart Timeline state (logic in PlayerViewModel+Timeline.swift)
+    @Published public var timelineFilter: TimelineMarkerFilterState = TimelineMarkerFilterState()
+    @Published public var timelineZoomLevel: Double = 1.0
+    @Published public var timelineZoomCenterSec: TimeInterval = 0
+    @Published public internal(set) var hoverPreviewThumbnail: NSImage?
+    @Published public internal(set) var hoverPreviewTime: TimeInterval?
+    @Published public internal(set) var hoverPreviewUnsupportedReason: String?
+    @Published public internal(set) var thumbnailCacheStats: ThumbnailCacheStats = .empty
+    public let timelineThumbnailService: TimelineThumbnailService
+    var hoverThumbnailTask: Task<Void, Never>?
+    var hoverThumbnailGeneration: UInt64 = 0
     // Phase 3 track state (logic lives in PlayerViewModel+Tracks.swift)
     @Published public internal(set) var sidecarCandidates: [SidecarSubtitleCandidate] = []
     @Published public internal(set) var externalSubtitleSources: [TrackID: SubtitleSourceKind] = [:]
@@ -134,8 +145,10 @@ public final class PlayerViewModel: ObservableObject {
         self.engine = engine
         self.database = database
         self.databaseURL = databaseURL
+        self.timelineThumbnailService = TimelineThumbnailService()
         try? database?.finalizeOrphanedActiveStudySessions()
         self.preferences = (try? database?.loadPreferences()) ?? PlayerPreferences()
+        self.timelineFilter.showHoverThumbnails = self.preferences.showHoverThumbnails
         self.recentSessions = (try? database?.fetchRecentSessions(limit: 12)) ?? []
         if let studyPrefs = try? database?.loadStudyWorkspacePreferences() {
             self.studyWorkspacePreferences = studyPrefs
@@ -978,6 +991,9 @@ public final class PlayerViewModel: ObservableObject {
         transcriptSearchTask = nil
         transcriptImportTask?.cancel()
         transcriptImportTask = nil
+        hoverThumbnailTask?.cancel()
+        hoverThumbnailTask = nil
+        await timelineThumbnailService.cancelPendingExtractions()
         removeSleepObservers()
 
         if temporarySegmentRepeat != nil {

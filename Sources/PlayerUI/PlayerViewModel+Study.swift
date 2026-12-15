@@ -75,6 +75,7 @@ extension PlayerViewModel {
             savedABLoops = try database.fetchABLoopPresets(mediaItemID: mediaID)
             stagedABLoop = savedABLoops.first
             loadTranscriptState(for: mediaID)
+            resetTimelineForMediaSwitch()
             persistenceWarningBanner = nil
         } catch {
             persistenceWarningBanner = "Failed to load study records: \(error.localizedDescription)"
@@ -94,6 +95,7 @@ extension PlayerViewModel {
         savedABLoops = []
         stagedABLoop = nil
         clearTranscriptState()
+        resetTimelineForMediaSwitch()
     }
 
     func flushStudyStateBeforeMediaSwitch() {
@@ -940,7 +942,7 @@ extension PlayerViewModel {
         let manifest = try DatabaseBackupService.createBackup(
             from: database,
             destinationBundleURL: destinationBundleURL,
-            appVersion: "0.7.0"
+            appVersion: "0.8.0"
         )
         showHUD(symbol: "externaldrive.badge.checkmark", text: "Backup saved (.mvpbak)")
         return manifest

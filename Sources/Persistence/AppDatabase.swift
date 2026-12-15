@@ -647,6 +647,31 @@ public final class AppDatabase: @unchecked Sendable {
             """)
         }
 
+        migrator.registerMigration("v8_phase8_smart_timeline") { db in
+            try db.create(table: "thumbnail_cache_entries") { t in
+                t.column("cacheKey", .text).primaryKey()
+                t.column("mediaIdentityKey", .text).notNull()
+                t.column("contentFingerprint", .text).notNull()
+                t.column("timestampSec", .double).notNull()
+                t.column("fileName", .text).notNull()
+                t.column("byteSize", .integer).notNull()
+                t.column("width", .integer).notNull()
+                t.column("height", .integer).notNull()
+                t.column("createdAt", .datetime).notNull()
+                t.column("lastAccessedAt", .datetime).notNull()
+            }
+            try db.create(
+                index: "idx_thumbnail_cache_media",
+                on: "thumbnail_cache_entries",
+                columns: ["mediaIdentityKey"]
+            )
+            try db.create(
+                index: "idx_thumbnail_cache_lru",
+                on: "thumbnail_cache_entries",
+                columns: ["lastAccessedAt"]
+            )
+        }
+
         return migrator
     }
 
@@ -1266,4 +1291,110 @@ private struct VideoProfilePayload: Codable {
 private struct AudioProfilePayload: Codable {
     var presetID: String?
     var state: AudioProcessingState
+}
+
+// MARK: - Phase 8: Thumbnail Cache Metadata
+
+public extension AppDatabase {
+    func upsertThumbnailCacheEntry(_ entry: ThumbnailCacheEntryRecord) throws {
+        try dbWriter.write { db in
+            try db.execute(
+                sql: """
+                INSERT INTO thumbnail_cache_entries (
+                    cacheKey, mediaIdentityKey, contentFingerprint, timestampSec,
+                    fileName, byteSize, width, height, createdAt, lastAccessedAt
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(cacheKey) DO UPDATE SET
+                    mediaIdentityKey = excluded.mediaIdentityKey,
+                    contentFingerprint = excluded.contentFingerprint,
+                    timestampSec = excluded.timestampSec,
+                    fileName = excluded.fileName,
+                    byteSize = excluded.byteSize,
+                    width = excluded.width,
+                    height = excluded.height,
+                    lastAccessedAt = excluded.lastAccessedAt
+                """,
+                arguments: [
+                    entry.cacheKey,
+                    entry.mediaIdentityKey,
+                    entry.contentFingerprint,
+                    entry.timestampSec,
+                    entry.fileName,
+                    entry.byteSize,
+                    entry.width,
+                    entry.height,
+                    entry.createdAt,
+                    entry.lastAccessedAt
+                ]
+            )
+        }
+    }
+
+    func fetchThumbnailCacheEntries(mediaIdentityKey: String) throws -> [ThumbnailCacheEntryRecord] {
+        try dbWriter.read { db in
+            let rows = try Row.fetchAll(
+                db,
+                sql: "SELECT * FROM thumbnail_cache_entries WHERE mediaIdentityKey = ? ORDER BY timestampSec ASC",
+                arguments: [mediaIdentityKey]
+            )
+            return rows.map { row in
+                ThumbnailCacheEntryRecord(
+                    cacheKey: row["cacheKey"],
+                    mediaIdentityKey: row["mediaIdentityKey"],
+                    contentFingerprint: row["contentFingerprint"],
+                    timestampSec: row["timestampSec"],
+                    fileName: row["fileName"],
+                    byteSize: row["byteSize"],
+                    width: row["width"],
+                    height: row["height"],
+                    createdAt: row["createdAt"],
+                    lastAccessedAt: row["lastAccessedAt"]
+                )
+            }
+        }
+    }
+
+    func deleteThumbnailCacheEntries(mediaIdentityKey: String) throws {
+        try dbWriter.write { db in
+            try db.execute(
+                sql: "DELETE FROM thumbnail_cache_entries WHERE mediaIdentityKey = ?",
+                arguments: [mediaIdentityKey]
+            )
+        }
+    }
+
+    func clearThumbnailCacheEntries() throws {
+        try dbWriter.write { db in
+            try db.execute(sql: "DELETE FROM thumbnail_cache_entries")
+        }
+    }
+
+    @discardableResult
+    func pruneThumbnailCacheEntries(keepingMaxBytes maxBytes: Int64) throws -> [String] {
+        try dbWriter.write { db in
+            let totalBytes = try Int64.fetchOne(db, sql: "SELECT COALESCE(SUM(byteSize), 0) FROM thumbnail_cache_entries") ?? 0
+            guard totalBytes > maxBytes else { return [] }
+
+            let rows = try Row.fetchAll(
+                db,
+                sql: "SELECT cacheKey, fileName, byteSize FROM thumbnail_cache_entries ORDER BY lastAccessedAt ASC"
+            )
+            var currentTotal = totalBytes
+            var keysToDelete: [String] = []
+            var filesToDelete: [String] = []
+            for row in rows {
+                if currentTotal <= maxBytes { break }
+                let key: String = row["cacheKey"]
+                let fileName: String = row["fileName"]
+                let byteSize: Int64 = row["byteSize"]
+                keysToDelete.append(key)
+                filesToDelete.append(fileName)
+                currentTotal -= byteSize
+            }
+            for key in keysToDelete {
+                try db.execute(sql: "DELETE FROM thumbnail_cache_entries WHERE cacheKey = ?", arguments: [key])
+            }
+            return filesToDelete
+        }
+    }
 }

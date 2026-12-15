@@ -9,8 +9,14 @@ public struct TimelineScrubberView: View {
     public let bufferedTime: TimeInterval
     public let abLoopA: TimeInterval?
     public let abLoopB: TimeInterval?
+    public let markers: [StudyTimelineMarker]
+    public let zoomWindow: TimelineZoomWindow?
+    public let hoverThumbnail: NSImage?
+    public let showHoverThumbnails: Bool
     public let onScrubbingChanged: (Bool) -> Void
     public let onSeek: (TimeInterval) -> Void
+    public let onHoverTimeChanged: ((TimeInterval?) -> Void)?
+    public let onMarkerSelected: ((StudyTimelineMarker) -> Void)?
 
     @State private var isHovering = false
     @State private var hoverRatio: Double?
@@ -24,22 +30,41 @@ public struct TimelineScrubberView: View {
         bufferedTime: TimeInterval,
         abLoopA: TimeInterval?,
         abLoopB: TimeInterval?,
+        markers: [StudyTimelineMarker] = [],
+        zoomWindow: TimelineZoomWindow? = nil,
+        hoverThumbnail: NSImage? = nil,
+        showHoverThumbnails: Bool = true,
         onScrubbingChanged: @escaping (Bool) -> Void,
-        onSeek: @escaping (TimeInterval) -> Void
+        onSeek: @escaping (TimeInterval) -> Void,
+        onHoverTimeChanged: ((TimeInterval?) -> Void)? = nil,
+        onMarkerSelected: ((StudyTimelineMarker) -> Void)? = nil
     ) {
         self.currentTime = currentTime
         self.duration = duration
         self.bufferedTime = bufferedTime
         self.abLoopA = abLoopA
         self.abLoopB = abLoopB
+        self.markers = markers
+        self.zoomWindow = zoomWindow
+        self.hoverThumbnail = hoverThumbnail
+        self.showHoverThumbnails = showHoverThumbnails
         self.onScrubbingChanged = onScrubbingChanged
         self.onSeek = onSeek
+        self.onHoverTimeChanged = onHoverTimeChanged
+        self.onMarkerSelected = onMarkerSelected
     }
 
     private var safeDuration: TimeInterval { max(0.1, duration) }
+    private var activeWindow: TimelineZoomWindow {
+        if let zoomWindow, zoomWindow.duration > 0 {
+            return zoomWindow
+        }
+        return TimelineZoomWindow(zoomLevel: 1.0, centerSec: currentTime, duration: safeDuration)
+    }
+
     private var displayedTime: TimeInterval { dragTargetTime ?? currentTime }
-    private var progressRatio: Double { max(0, min(1, displayedTime / safeDuration)) }
-    private var bufferedRatio: Double { max(progressRatio, min(1, bufferedTime / safeDuration)) }
+    private var progressRatio: Double { activeWindow.normalizedX(forTime: displayedTime) }
+    private var bufferedRatio: Double { max(progressRatio, activeWindow.normalizedX(forTime: bufferedTime)) }
 
     public var body: some View {
         GeometryReader { geo in
@@ -48,6 +73,7 @@ public struct TimelineScrubberView: View {
             let trackHeight = isActive
                 ? MVPDesignTokens.HitTarget.scrubberTrackHeightActive
                 : MVPDesignTokens.HitTarget.scrubberTrackHeightRest
+            let clusters = TimelineMarkerCluster.cluster(markers, in: activeWindow, trackWidth: Double(width), minSeparationPx: 12)
 
             ZStack(alignment: .leading) {
                 // Base track
@@ -64,26 +90,30 @@ public struct TimelineScrubberView: View {
 
                 // A-B loop range highlight
                 if let a = abLoopA, duration > 0 {
-                    let startRatio = max(0, min(1, a / safeDuration))
-                    let endRatio = abLoopB.map { max(startRatio, min(1, $0 / safeDuration)) } ?? startRatio
+                    let startRatio = activeWindow.normalizedX(forTime: a)
+                    let endRatio = abLoopB.map { activeWindow.normalizedX(forTime: $0) } ?? startRatio
                     let segX = width * startRatio
-                    let segW = max(3, width * (endRatio - startRatio))
+                    let segW = max(3, width * max(0, endRatio - startRatio))
 
-                    RoundedRectangle(cornerRadius: MVPDesignTokens.Radius.xs)
-                        .fill(Color.orange.opacity(0.45))
-                        .frame(width: segW, height: trackHeight + 2)
-                        .offset(x: segX)
+                    if activeWindow.contains(a) || (abLoopB.map { activeWindow.contains($0) } ?? false) || (a <= activeWindow.visibleStartSec && (abLoopB ?? a) >= activeWindow.visibleEndSec) {
+                        RoundedRectangle(cornerRadius: MVPDesignTokens.Radius.xs)
+                            .fill(Color.orange.opacity(0.45))
+                            .frame(width: segW, height: trackHeight + 2)
+                            .offset(x: segX)
 
-                    Circle()
-                        .fill(Color.orange)
-                        .frame(width: 8, height: 8)
-                        .offset(x: max(0, min(width - 8, segX - 4)))
+                        if activeWindow.contains(a) {
+                            Circle()
+                                .fill(Color.orange)
+                                .frame(width: 8, height: 8)
+                                .offset(x: max(0, min(width - 8, segX - 4)))
+                        }
 
-                    if abLoopB != nil {
-                        Circle()
-                            .fill(Color.orange)
-                            .frame(width: 8, height: 8)
-                            .offset(x: max(0, min(width - 8, width * endRatio - 4)))
+                        if let b = abLoopB, activeWindow.contains(b) {
+                            Circle()
+                                .fill(Color.orange)
+                                .frame(width: 8, height: 8)
+                                .offset(x: max(0, min(width - 8, width * endRatio - 4)))
+                        }
                     }
                 }
 
@@ -91,6 +121,13 @@ public struct TimelineScrubberView: View {
                 Capsule()
                     .fill(Color.accentColor)
                     .frame(width: max(0, width * progressRatio), height: trackHeight)
+
+                // Study & Chapter Markers (clustered cleanly to avoid overlap)
+                ForEach(clusters) { cluster in
+                    let markerX = max(4, min(width - 4, width * cluster.normalizedX))
+                    markerTickView(cluster: cluster, isActive: isActive)
+                        .position(x: markerX, y: MVPDesignTokens.HitTarget.scrubberHitHeight * 0.5 - (isActive ? 7 : 5))
+                }
 
                 // Scrubber thumb
                 Circle()
@@ -104,26 +141,25 @@ public struct TimelineScrubberView: View {
             .overlay(alignment: .topLeading) {
                 if let hoverRatio, isHovering || isDragging, duration > 0 {
                     let ratio = isDragging ? progressRatio : hoverRatio
-                    let previewSec = safeDuration * ratio
-                    let pillX = max(28, min(width - 28, width * ratio))
-                    Text(TimecodeFormatter.format(previewSec))
-                        .font(.caption2.monospacedDigit().weight(.medium))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .mvpGlassSurface(in: Capsule(), interactive: false)
-                        .fixedSize()
-                        .position(x: pillX, y: -14)
-                        .allowsHitTesting(false)
+                    let previewSec = activeWindow.time(forNormalizedX: ratio)
+                    let nearestMarker = nearestMarker(to: previewSec, trackWidth: Double(width))
+                    hoverPreviewOverlay(previewSec: previewSec, width: width, ratio: ratio, nearestMarker: nearestMarker)
                 }
             }
             .onContinuousHover { phase in
                 switch phase {
                 case let .active(loc):
                     isHovering = true
-                    hoverRatio = max(0, min(1, loc.x / width))
+                    let ratio = max(0, min(1, loc.x / width))
+                    hoverRatio = ratio
+                    let previewSec = activeWindow.time(forNormalizedX: ratio)
+                    onHoverTimeChanged?(previewSec)
                 case .ended:
                     isHovering = false
                     hoverRatio = nil
+                    if !isDragging {
+                        onHoverTimeChanged?(nil)
+                    }
                 }
             }
             .gesture(
@@ -137,20 +173,24 @@ public struct TimelineScrubberView: View {
                         }
                         let shiftHeld = NSEvent.modifierFlags.contains(.shift)
                         if shiftHeld && abs(value.translation.width) > 1 {
-                            // Fine scrub at 25% sensitivity while Shift is held
                             let deltaRatio = (value.translation.width * 0.25) / width
-                            dragTargetTime = max(0, min(safeDuration, dragStartTime + deltaRatio * safeDuration))
+                            let span = max(0.1, activeWindow.visibleEndSec - activeWindow.visibleStartSec)
+                            dragTargetTime = max(0, min(safeDuration, dragStartTime + deltaRatio * span))
                         } else {
                             let ratio = max(0, min(1, value.location.x / width))
-                            dragTargetTime = ratio * safeDuration
+                            dragTargetTime = activeWindow.time(forNormalizedX: ratio)
                         }
-                        hoverRatio = max(0, min(1, (dragTargetTime ?? 0) / safeDuration))
+                        if let t = dragTargetTime {
+                            hoverRatio = activeWindow.normalizedX(forTime: t)
+                            onHoverTimeChanged?(t)
+                        }
                     }
                     .onEnded { value in
                         guard duration > 0 else {
                             isDragging = false
                             dragTargetTime = nil
                             onScrubbingChanged(false)
+                            onHoverTimeChanged?(nil)
                             return
                         }
                         let finalTime: TimeInterval
@@ -158,23 +198,137 @@ public struct TimelineScrubberView: View {
                             finalTime = t
                         } else {
                             let ratio = max(0, min(1, value.location.x / width))
-                            finalTime = ratio * safeDuration
+                            finalTime = activeWindow.time(forNormalizedX: ratio)
                         }
                         isDragging = false
                         dragTargetTime = nil
                         onScrubbingChanged(false)
+                        if !isHovering {
+                            onHoverTimeChanged?(nil)
+                        }
                         onSeek(finalTime)
                     }
             )
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Playback Timeline")
+            .accessibilityValue("\(TimecodeFormatter.format(displayedTime)) of \(TimecodeFormatter.format(duration))")
         }
         .frame(height: MVPDesignTokens.HitTarget.scrubberHitHeight)
-        .accessibilityElement()
-        .accessibilityIdentifier("player.timelineScrubber")
-        .accessibilityLabel("Playback Timeline")
-        .accessibilityValue("\(TimecodeFormatter.format(displayedTime)) of \(TimecodeFormatter.format(duration))")
-        .accessibilityAdjustableAction { direction in
-            let delta: TimeInterval = direction == .increment ? 5 : -5
-            onSeek(max(0, min(safeDuration, currentTime + delta)))
+    }
+
+    @ViewBuilder
+    private func markerTickView(cluster: TimelineMarkerCluster, isActive: Bool) -> some View {
+        let color = markerColor(for: cluster.primaryKind)
+        Button {
+            if let first = cluster.markers.first {
+                onMarkerSelected?(first)
+                onSeek(first.timestampSec)
+            }
+        } label: {
+            HStack(spacing: 2) {
+                RoundedRectangle(cornerRadius: 1.5)
+                    .fill(color)
+                    .frame(width: cluster.isCluster ? 5 : 3, height: isActive ? 10 : 7)
+                if cluster.isCluster {
+                    Text("+\(cluster.count - 1)")
+                        .font(.system(size: 8, weight: .bold).monospacedDigit())
+                        .foregroundStyle(color)
+                }
+            }
+            .padding(.horizontal, 2)
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .help(clusterHelpText(cluster))
+        .accessibilityLabel(clusterAccessibilityLabel(cluster))
+    }
+
+    @ViewBuilder
+    private func hoverPreviewOverlay(
+        previewSec: TimeInterval,
+        width: CGFloat,
+        ratio: Double,
+        nearestMarker: StudyTimelineMarker?
+    ) -> some View {
+        let hasThumb = showHoverThumbnails && hoverThumbnail != nil
+        let cardWidth: CGFloat = hasThumb ? 164 : 80
+        let halfCard = cardWidth * 0.5
+        let pillX = max(halfCard, min(width - halfCard, width * ratio))
+        let yOffset: CGFloat = hasThumb ? -68 : (nearestMarker != nil ? -22 : -14)
+
+        VStack(spacing: 4) {
+            if hasThumb, let nsImage = hoverThumbnail {
+                Image(nsImage: nsImage)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: 156, height: 88)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+
+            HStack(spacing: 4) {
+                Text(TimecodeFormatter.format(previewSec))
+                    .font(.caption2.monospacedDigit().weight(.semibold))
+                if activeWindow.isZoomed {
+                    Text("\(String(format: "%.0fx", activeWindow.zoomLevel))")
+                        .font(.system(size: 9, weight: .bold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if let nearestMarker {
+                HStack(spacing: 3) {
+                    Image(systemName: nearestMarker.kind.systemImage)
+                        .font(.system(size: 9))
+                        .foregroundStyle(markerColor(for: nearestMarker.kind))
+                    Text(nearestMarker.title)
+                        .font(.caption2)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: 148)
+            }
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, hasThumb ? 6 : 3)
+        .mvpGlassSurface(in: RoundedRectangle(cornerRadius: hasThumb ? 10 : 12, style: .continuous), interactive: false)
+        .fixedSize()
+        .position(x: pillX, y: yOffset)
+        .allowsHitTesting(false)
+    }
+
+    private func nearestMarker(to timestamp: TimeInterval, trackWidth: Double) -> StudyTimelineMarker? {
+        let span = max(0.1, activeWindow.visibleEndSec - activeWindow.visibleStartSec)
+        let thresholdSec = span * (12.0 / max(1, trackWidth))
+        return markers
+            .filter { abs($0.timestampSec - timestamp) <= thresholdSec }
+            .min { abs($0.timestampSec - timestamp) < abs($1.timestampSec - timestamp) }
+    }
+
+    private func markerColor(for kind: StudyMarkerKind) -> Color {
+        switch kind {
+        case .chapter: .cyan
+        case .bookmark: .yellow
+        case .note: .mint
+        case .question: .purple
+        case .review: .orange
+        case .important: .red
+        }
+    }
+
+    private func clusterHelpText(_ cluster: TimelineMarkerCluster) -> String {
+        if cluster.isCluster {
+            let names = cluster.markers.prefix(3).map { "\($0.kind.displayTitle): \($0.title)" }.joined(separator: " • ")
+            return "\(cluster.count) markers near \(TimecodeFormatter.format(cluster.representativeTimestampSec)) — \(names)"
+        }
+        let m = cluster.markers[0]
+        return "\(m.kind.displayTitle) at \(TimecodeFormatter.format(m.timestampSec)): \(m.title)"
+    }
+
+    private func clusterAccessibilityLabel(_ cluster: TimelineMarkerCluster) -> String {
+        if cluster.isCluster {
+            return "\(cluster.count) timeline markers at \(TimecodeFormatter.format(cluster.representativeTimestampSec))"
+        }
+        let m = cluster.markers[0]
+        return "\(m.kind.displayTitle) marker: \(m.title) at \(TimecodeFormatter.format(m.timestampSec))"
     }
 }

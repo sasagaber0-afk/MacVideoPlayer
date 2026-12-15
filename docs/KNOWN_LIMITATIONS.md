@@ -74,3 +74,10 @@ All limitations observed in Phases 0–4 are recorded honestly without concealme
 
 1. **Zero-AI Transcript Scope:** Transcript Workspace supports offline import (TXT, SRT, WebVTT, ASS/SSA) and manual authoring/editing only. Plain-text `.txt` imports remain explicitly untimed (`startSec = nil`) without invented timestamps; automatic speech recognition (ASR) and AI generation are excluded.
 2. **Deferred Manual & Release Verification (Gate 5 / Gate 6 / Gate 7 -> Phase 12):** Live VoiceOver walkthrough, Product-Owner Study & Transcript Workspace manual QA, Gate 5 Audio Studio DSP listening/hotplug checks, release performance variability (4K60 warmup/steady-state spikes, long-lecture & seek variability), and Apple Developer ID signing/notarization remain `NOT TESTED` / deferred to Phase 12.
+
+---
+
+## 6. Phase 8 Smart Timeline Technical Decisions
+
+1. **MKV / WebM Hover Thumbnails:** `TimelineThumbnailService` uses native `AVAssetImageGenerator` so active `libmpv` playback is never disturbed and unbounded secondary decoders are avoided. Containers unsupported by AVFoundation (such as MKV/WebM) fall back cleanly to the timestamp/marker preview pill.
+2. **Optional Audio Waveform Deferred:** Full-file audio waveform decoding for 1–3 hour lectures on an 8 GB M1 baseline would introduce significant memory/CPU overhead and is intentionally deferred/omitted.

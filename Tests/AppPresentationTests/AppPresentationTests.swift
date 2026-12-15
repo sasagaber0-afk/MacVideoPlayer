@@ -1127,4 +1127,79 @@ final class AppPresentationTests: XCTestCase {
         await vm2.shutdown()
         try? vm2.database?.close()
     }
+
+    func testPhase8SmartTimelineMarkersHoverThumbnailZoomAndZeroSwiftUIWarnings() async throws {
+        let mp4 = corpusDir.appendingPathComponent("sample_h264_aac.mp4")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: mp4.path))
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mvp_p8_ui_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let dbURL = dir.appendingPathComponent("p8_ui.sqlite")
+        let db = try AppDatabase.openOnDisk(at: dbURL, createPreMigrationBackup: false)
+        let vm = PlayerViewModel(engine: LibmpvPlaybackEngine(), database: db, databaseURL: dbURL)
+        let win = Self.makePlayerWindow(for: vm, size: NSSize(width: 800, height: 520))
+
+        _ = await vm.ensureSessionStarted()
+        await Self.pump(0.15)
+        await vm.setMuted(true)
+        await vm.openFile(url: mp4)
+        await Self.waitUntilLoaded(vm)
+
+        // Add study markers across distinct kinds
+        await vm.seek(to: 1.0, mode: .exact)
+        await Self.pump(0.15)
+        _ = vm.addQuickBookmark(title: "Intro Bookmark")
+        await vm.seek(to: 3.0, mode: .exact)
+        await Self.pump(0.15)
+        _ = vm.saveNote(timestampSec: 3.0, title: "Glomerular Note", bodyMarkdown: "GFR marker", colorToken: .emerald)
+        _ = vm.addQuestionMarker(promptText: "High Yield Question", answerText: "Answer", kind: .question, timestampSec: 3.0)
+        await Self.pump(0.15)
+
+        XCTAssertGreaterThanOrEqual(vm.timelineMarkers.count, 3)
+
+        // Filter out notes and verify count drops
+        let beforeCount = vm.timelineMarkers.count
+        vm.toggleTimelineMarkerKind(.note)
+        XCTAssertLessThan(vm.timelineMarkers.count, beforeCount)
+        vm.toggleTimelineMarkerKind(.note)
+        XCTAssertEqual(vm.timelineMarkers.count, beforeCount)
+
+        // Marker navigation
+        await vm.seek(to: 0.2, mode: .exact)
+        await Self.pump(0.15)
+        await vm.jumpToNextTimelineMarker()
+        await Self.pump(0.25)
+        XCTAssertGreaterThanOrEqual(vm.state.currentTime, 0.8)
+
+        // Timeline zoom
+        vm.zoomTimelineIn()
+        XCTAssertEqual(vm.timelineZoomLevel, 2.0, accuracy: 0.01)
+        vm.resetTimelineZoom()
+        XCTAssertEqual(vm.timelineZoomLevel, 1.0, accuracy: 0.01)
+
+        // Hover thumbnail request & cache clearing
+        vm.requestHoverThumbnail(at: 2.0)
+        for _ in 0..<25 where vm.hoverPreviewThumbnail == nil {
+            await Self.pump(0.1)
+        }
+        XCTAssertNotNil(vm.hoverPreviewThumbnail)
+        vm.cancelHoverThumbnail()
+        XCTAssertNil(vm.hoverPreviewThumbnail)
+        await vm.clearThumbnailCache()
+        XCTAssertEqual(vm.thumbnailCacheStats.entryCount, 0)
+
+        // Compact 800x520 layout with Study panel open
+        vm.toggleStudyMode()
+        vm.setStudyWorkspacePreferences { $0.panelWidth = 320 }
+        await Self.pump(0.25)
+        XCTAssertTrue(vm.studyWorkspacePreferences.isStudyModeEnabled)
+        XCTAssertLessThan(vm.canvasSize.width, 550)
+
+        win.close()
+        await vm.shutdown()
+        try? db.close()
+    }
 }

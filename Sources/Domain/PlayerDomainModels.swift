@@ -264,6 +264,7 @@ public struct PlayerPreferences: Codable, Sendable, Equatable {
     public var appearance: AppAppearancePreference
     public var doubleClickTogglesFullscreen: Bool
     public var resumePlaybackBehavior: Bool
+    public var showHoverThumbnails: Bool
 
     public init(
         preferredPlaybackSpeed: Double = 1.0,
@@ -276,7 +277,8 @@ public struct PlayerPreferences: Codable, Sendable, Equatable {
         autoHideControlsDelay: TimeInterval = 3.0,
         appearance: AppAppearancePreference = .dark,
         doubleClickTogglesFullscreen: Bool = true,
-        resumePlaybackBehavior: Bool = true
+        resumePlaybackBehavior: Bool = true,
+        showHoverThumbnails: Bool = true
     ) {
         self.preferredPlaybackSpeed = PlaybackSpeedPreset.clamp(preferredPlaybackSpeed)
         self.preservePitch = preservePitch
@@ -289,6 +291,40 @@ public struct PlayerPreferences: Codable, Sendable, Equatable {
         self.appearance = appearance
         self.doubleClickTogglesFullscreen = doubleClickTogglesFullscreen
         self.resumePlaybackBehavior = resumePlaybackBehavior
+        self.showHoverThumbnails = showHoverThumbnails
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case preferredPlaybackSpeed
+        case preservePitch
+        case shortSeekInterval
+        case longSeekInterval
+        case defaultVolume
+        case rememberVolume
+        case showRemainingTime
+        case autoHideControlsDelay
+        case appearance
+        case doubleClickTogglesFullscreen
+        case resumePlaybackBehavior
+        case showHoverThumbnails
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            preferredPlaybackSpeed: try c.decodeIfPresent(Double.self, forKey: .preferredPlaybackSpeed) ?? 1.0,
+            preservePitch: try c.decodeIfPresent(Bool.self, forKey: .preservePitch) ?? true,
+            shortSeekInterval: try c.decodeIfPresent(TimeInterval.self, forKey: .shortSeekInterval) ?? 5.0,
+            longSeekInterval: try c.decodeIfPresent(TimeInterval.self, forKey: .longSeekInterval) ?? 30.0,
+            defaultVolume: try c.decodeIfPresent(Double.self, forKey: .defaultVolume) ?? 1.0,
+            rememberVolume: try c.decodeIfPresent(Bool.self, forKey: .rememberVolume) ?? true,
+            showRemainingTime: try c.decodeIfPresent(Bool.self, forKey: .showRemainingTime) ?? true,
+            autoHideControlsDelay: try c.decodeIfPresent(TimeInterval.self, forKey: .autoHideControlsDelay) ?? 3.0,
+            appearance: try c.decodeIfPresent(AppAppearancePreference.self, forKey: .appearance) ?? .dark,
+            doubleClickTogglesFullscreen: try c.decodeIfPresent(Bool.self, forKey: .doubleClickTogglesFullscreen) ?? true,
+            resumePlaybackBehavior: try c.decodeIfPresent(Bool.self, forKey: .resumePlaybackBehavior) ?? true,
+            showHoverThumbnails: try c.decodeIfPresent(Bool.self, forKey: .showHoverThumbnails) ?? true
+        )
     }
 }
 

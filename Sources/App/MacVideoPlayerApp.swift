@@ -159,6 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var subPath: String?
         var transcriptPath: String?
         var transcriptQueryArg: String?
+        var timelineZoomArg: Double?
         var seekSec: Double?
         var screenshotOut: String?
         var uiScreenshotOut: String?
@@ -201,6 +202,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if idx + 1 < args.count { transcriptPath = args[idx + 1]; idx += 2 } else { idx += 1 }
             case "--transcript-query":
                 if idx + 1 < args.count { transcriptQueryArg = args[idx + 1]; idx += 2 } else { idx += 1 }
+            case "--timeline-zoom":
+                if idx + 1 < args.count { timelineZoomArg = Double(args[idx + 1]); idx += 2 } else { idx += 1 }
             case "--seek":
                 if idx + 1 < args.count { seekSec = Double(args[idx + 1]); idx += 2 } else { idx += 1 }
             case "--smoke-screenshot":
@@ -389,6 +392,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     await viewModel.runTranscriptSearchNow(query: transcriptQueryArg)
                 }
             }
+            if let timelineZoomArg {
+                viewModel.setTimelineZoom(timelineZoomArg, centerSec: seekSec ?? viewModel.state.currentTime)
+            }
             if let subPresetID,
                let preset = viewModel.subtitlePresets.first(where: { $0.id == subPresetID }) {
                 viewModel.applySubtitlePreset(preset)
@@ -539,6 +545,35 @@ struct MacVideoPlayerApp: App {
             }
 
             CommandMenu("Playback") {
+                Button("Previous Timeline Marker") {
+                    Task { await appDelegate.viewModel.jumpToPreviousTimelineMarker() }
+                }
+                .keyboardShortcut("[", modifiers: [.option])
+                .disabled(appDelegate.viewModel.timelineMarkers.isEmpty)
+
+                Button("Next Timeline Marker") {
+                    Task { await appDelegate.viewModel.jumpToNextTimelineMarker() }
+                }
+                .keyboardShortcut("]", modifiers: [.option])
+                .disabled(appDelegate.viewModel.timelineMarkers.isEmpty)
+
+                Button("Timeline Zoom In") {
+                    appDelegate.viewModel.zoomTimelineIn()
+                }
+                .disabled(appDelegate.viewModel.state.duration <= 0)
+
+                Button("Timeline Zoom Out") {
+                    appDelegate.viewModel.zoomTimelineOut()
+                }
+                .disabled(appDelegate.viewModel.timelineZoomLevel <= 1.01)
+
+                Button("Reset Timeline Zoom") {
+                    appDelegate.viewModel.resetTimelineZoom()
+                }
+                .disabled(appDelegate.viewModel.timelineZoomLevel <= 1.01)
+
+                Divider()
+
                 Button(appDelegate.viewModel.state.status == .playing ? "Pause" : "Play") {
                     Task { await appDelegate.viewModel.togglePlayPause() }
                 }

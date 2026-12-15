@@ -52,6 +52,31 @@ public struct SettingsView: View {
                     )
 
                     Toggle(
+                        "Hover Preview Thumbnails on Timeline",
+                        isOn: Binding(
+                            get: { viewModel.timelineFilter.showHoverThumbnails },
+                            set: { val in
+                                viewModel.setShowHoverThumbnails(val)
+                            }
+                        )
+                    )
+                    .accessibilityIdentifier("settings.timeline.hoverThumbnails")
+
+                    HStack {
+                        Text("Thumbnail Cache (\(viewModel.thumbnailCacheStats.entryCount) items, \(viewModel.thumbnailCacheStats.formattedSize))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Clear Thumbnail Cache") {
+                            Task { await viewModel.clearThumbnailCache() }
+                        }
+                        .accessibilityIdentifier("settings.timeline.clearCache")
+                    }
+                    .task {
+                        await viewModel.refreshThumbnailCacheStats()
+                    }
+
+                    Toggle(
                         "Remember Volume Across Launches",
                         isOn: Binding(
                             get: { viewModel.preferences.rememberVolume },
