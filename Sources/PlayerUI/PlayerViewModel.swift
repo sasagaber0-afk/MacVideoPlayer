@@ -110,6 +110,22 @@ public final class PlayerViewModel: ObservableObject {
     public let timelineThumbnailService: TimelineThumbnailService
     var hoverThumbnailTask: Task<Void, Never>?
     var hoverThumbnailGeneration: UInt64 = 0
+    // Phase 9 Media Library state (logic in PlayerViewModel+Library.swift)
+    @Published public var isLibraryPresented: Bool = false
+    @Published public internal(set) var libraryItems: [LibraryItemSummary] = []
+    @Published public internal(set) var watchedFolders: [WatchedFolderRecord] = []
+    @Published public internal(set) var libraryCollections: [LibraryCollectionRecord] = []
+    @Published public internal(set) var duplicateGroups: [DuplicateMediaGroup] = []
+    @Published public var libraryFilter: LibrarySmartFilter = .all
+    @Published public var librarySelectedCollectionID: UUID?
+    @Published public var librarySearchQuery: String = ""
+    @Published public var librarySort: LibrarySortOption = .titleAscending
+    @Published public var libraryViewMode: LibraryViewMode = .grid
+    @Published public internal(set) var libraryScanProgress: LibraryScanProgress = .idle
+    @Published public internal(set) var libraryPosterCache: [UUID: NSImage] = [:]
+    public let libraryScanner = MediaLibraryScanner()
+    var libraryScanTask: Task<Void, Never>?
+    var libraryPosterTasks: [UUID: Task<Void, Never>] = [:]
     // Phase 3 track state (logic lives in PlayerViewModel+Tracks.swift)
     @Published public internal(set) var sidecarCandidates: [SidecarSubtitleCandidate] = []
     @Published public internal(set) var externalSubtitleSources: [TrackID: SubtitleSourceKind] = [:]
@@ -993,6 +1009,10 @@ public final class PlayerViewModel: ObservableObject {
         transcriptImportTask = nil
         hoverThumbnailTask?.cancel()
         hoverThumbnailTask = nil
+        libraryScanTask?.cancel()
+        libraryScanTask = nil
+        libraryPosterTasks.values.forEach { $0.cancel() }
+        libraryPosterTasks.removeAll()
         await timelineThumbnailService.cancelPendingExtractions()
         removeSleepObservers()
 

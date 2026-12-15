@@ -1,27 +1,24 @@
 # Execution State — MacVideoPlayer Autonomous Roadmap
 
 - **Last Updated:** 2026-12-16
-- **Current Phase:** Phase 9 — Media Library & Organization (next)
+- **Current Phase:** Phase 10 — Streaming, Networking & Advanced Window Modes (next)
 - **Authorization:** Continuous autonomous execution through Phase 12 authorized via `/goal` (2026-12-16); intermediate technical gates advance automatically without stopping; final external review ZIP and product-owner release acceptance remain mandatory after Phase 12.
 - **Completed Technical Gates:**
-  - Gate 0: PASS
-  - Gate 1: PASS
-  - Gate 1A & Gate 2: PASS (`efd1d08`)
-  - Gate 3 & Performance Investigation: PASS (`6ba71e4`, `46da3ad`, `ec79c4e`)
-  - Gate 4: PASS (`66e4d04`)
+  - Gates 0–4: PASS
   - Gate 5: APPROVED WITH CONDITIONS (`d2c399f`, `e03a648`)
   - Gate 6 / 6A: APPROVED WITH CONDITIONS (`8c8a926`, `99c591d`, `8c0a89e`, `32fa9cd`)
   - Pre-flight Gate 6 Residual Hardening: PASS (`8a24665`)
   - Gate 7 (Technical Gate): PASS (`5b74665`)
-  - Gate 8 (Technical Gate): PASS (Phase 8 commit pending immediately after doc updates)
-- **Current Task:** Commit Phase 8 (`feat: implement phase 8 smart timeline`) and begin Phase 9 — Media Library & Organization.
-- **Unresolved Blockers:** None blocking Phase 9.
+  - Gate 8 (Technical Gate): PASS (`08e4876`)
+  - Gate 9 (Technical Gate): PASS (Phase 9 commit pending immediately after doc updates)
+- **Current Task:** Commit Phase 9 (`feat: implement phase 9 media library and organization`) and begin Phase 10 — Streaming, Networking & Advanced Window Modes.
+- **Unresolved Blockers:** None blocking Phase 10.
 - **Deferred Manual Verification (Tracked for Phase 12 / Product Owner):**
   - Gate 5 Audio Studio DSP audible effectiveness & output device switching/hotplug.
   - Live VoiceOver accessibility walkthrough.
-  - Product-owner manual QA of Study, Transcript, and Smart Timeline workspaces.
+  - Product-owner manual QA of Study, Transcript, Smart Timeline & Media Library workspaces.
   - Release performance variability (4K60 warmup dropped frames, steady-state spikes, long-lecture & seek latency variability).
   - Apple Developer ID signing & notarization.
-- **Latest Verified Automated Suite:** 54 / 54 PASS (Libmpv 10, DomainAndPersistence 33, AppPresentation 11), 0 SwiftUI warnings.
-- **Latest Packaged Build:** `Dist/MacVideoPlayer.app` (`v0.8.0`, Build 9, arm64 Release, Apple Development signed).
-- **Next Required Action:** Plan and execute Phase 9 — Media Library & Organization (watched folders, cancellable scan/rescan, grid/list views, search/filters/sorting, Favorites/Recently Played/Continue Watching/History/Collections/Playlists, Courses → Subjects → Lectures organization, offline/removable drives & duplicate reporting, large-library performance).
+- **Latest Verified Automated Suite:** 58 / 58 PASS (Libmpv 10, DomainAndPersistence 36, AppPresentation 12), 0 SwiftUI warnings.
+- **Latest Packaged Build:** `Dist/MacVideoPlayer.app` (`v0.9.0`, Build 10, arm64 Release, Apple Development signed).
+- **Next Required Action:** Execute Phase 10 (HTTP/HTTPS/HLS/DASH/RTSP/NAS URL validation & streaming, controlled local HTTP/HLS server verification, TLS verification preserved, Mini Player / Always-on-Top / Borderless window modes, honest native PiP limitation disclosure).

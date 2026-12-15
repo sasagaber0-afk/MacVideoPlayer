@@ -672,6 +672,44 @@ public final class AppDatabase: @unchecked Sendable {
             )
         }
 
+        migrator.registerMigration("v9_phase9_media_library") { db in
+            try db.create(table: "watched_folders") { t in
+                t.column("id", .text).primaryKey()
+                t.column("displayName", .text).notNull()
+                t.column("path", .text).notNull().unique()
+                t.column("securityBookmarkData", .blob)
+                t.column("isRecursive", .boolean).notNull().defaults(to: true)
+                t.column("isEnabled", .boolean).notNull().defaults(to: true)
+                t.column("lastScannedAt", .datetime)
+                t.column("createdAt", .datetime).notNull()
+            }
+
+            try db.create(table: "library_collections") { t in
+                t.column("id", .text).primaryKey()
+                t.column("name", .text).notNull()
+                t.column("kind", .text).notNull()
+                t.column("parentID", .text).references("library_collections", onDelete: .cascade)
+                t.column("colorToken", .text).notNull().defaults(to: "blue")
+                t.column("sortOrder", .integer).notNull().defaults(to: 0)
+                t.column("createdAt", .datetime).notNull()
+                t.column("updatedAt", .datetime).notNull()
+            }
+
+            try db.create(table: "library_collection_items") { t in
+                t.column("collectionID", .text).notNull().references("library_collections", onDelete: .cascade)
+                t.column("mediaItemID", .text).notNull().references("media_items", onDelete: .cascade)
+                t.column("sortOrder", .integer).notNull().defaults(to: 0)
+                t.column("addedAt", .datetime).notNull()
+                t.primaryKey(["collectionID", "mediaItemID"])
+            }
+
+            try db.create(index: "idx_media_items_library_title", on: "media_items", columns: ["isLibraryMember", "title"])
+            try db.create(index: "idx_media_items_favorite", on: "media_items", columns: ["isFavorite"])
+            try db.create(index: "idx_media_items_fingerprint_size", on: "media_items", columns: ["contentFingerprint", "fileSizeBytes"])
+            try db.create(index: "idx_library_collections_kind_parent", on: "library_collections", columns: ["kind", "parentID", "sortOrder"])
+            try db.create(index: "idx_library_collection_items_media", on: "library_collection_items", columns: ["mediaItemID"])
+        }
+
         return migrator
     }
 

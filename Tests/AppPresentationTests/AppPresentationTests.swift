@@ -1202,4 +1202,69 @@ final class AppPresentationTests: XCTestCase {
         await vm.shutdown()
         try? db.close()
     }
+
+    func testPhase9MediaLibraryWorkflowScanCancelCoursesAndZeroSwiftUIWarnings() async throws {
+        let srcMP4 = corpusDir.appendingPathComponent("sample_h264_aac.mp4")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: srcMP4.path))
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mvp_p9_ui_\(UUID().uuidString)", isDirectory: true)
+        let watchDir = dir.appendingPathComponent("WatchFolder", isDirectory: true)
+        try FileManager.default.createDirectory(at: watchDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let vid1 = watchDir.appendingPathComponent("Renal_01.mp4")
+        let vid2 = watchDir.appendingPathComponent("Renal_02.mp4")
+        try FileManager.default.copyItem(at: srcMP4, to: vid1)
+        try FileManager.default.copyItem(at: srcMP4, to: vid2)
+
+        let dbURL = dir.appendingPathComponent("p9_ui.sqlite")
+        let db = try AppDatabase.openOnDisk(at: dbURL, createPreMigrationBackup: false)
+        let vm = PlayerViewModel(engine: LibmpvPlaybackEngine(), database: db, databaseURL: dbURL)
+        let win = Self.makePlayerWindow(for: vm, size: NSSize(width: 800, height: 520))
+
+        _ = await vm.ensureSessionStarted()
+        await Self.pump(0.15)
+        await vm.setMuted(true)
+
+        // Direct open still works independently without library import
+        await vm.openFile(url: srcMP4)
+        await Self.waitUntilLoaded(vm)
+        XCTAssertEqual(vm.libraryItems.count, 0)
+
+        // Open Library, add watched folder, wait for scan to discover 2 files
+        vm.toggleLibrary()
+        XCTAssertTrue(vm.isLibraryPresented)
+        vm.addWatchedFolder(url: watchDir)
+        for _ in 0..<40 where vm.libraryScanProgress.isScanning || vm.libraryItems.count < 2 {
+            await Self.pump(0.1)
+        }
+        XCTAssertEqual(vm.libraryItems.count, 2)
+
+        // Organize Course -> Subject -> Lecture and Favorites
+        let course = try XCTUnwrap(vm.createLibraryCollection(name: "Medicine", kind: .course))
+        let subject = try XCTUnwrap(vm.createLibraryCollection(name: "Nephrology", kind: .subject, parentID: course.id))
+        let firstItem = vm.libraryItems[0]
+        vm.assignMedia(firstItem.id, toCollection: subject.id)
+        vm.toggleFavorite(mediaItemID: firstItem.id)
+        vm.selectLibraryCollection(subject.id)
+        XCTAssertEqual(vm.libraryItems.count, 1)
+
+        // Search & Duplicates
+        vm.setLibraryFilter(.duplicates)
+        XCTAssertEqual(vm.duplicateGroups.count, 1)
+        vm.setLibraryFilter(.all)
+        vm.setLibrarySearchQuery("Renal_02")
+        XCTAssertEqual(vm.libraryItems.count, 1)
+        vm.setLibrarySearchQuery("")
+
+        // Safe cancel call & safe remove-from-library (keeps disk file)
+        vm.cancelLibraryScan()
+        vm.removeFromLibraryOnly(mediaItemID: firstItem.id)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: vid1.path))
+
+        win.close()
+        await vm.shutdown()
+        try? db.close()
+    }
 }

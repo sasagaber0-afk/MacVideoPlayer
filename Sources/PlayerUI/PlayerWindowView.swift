@@ -111,6 +111,9 @@ public struct PlayerWindowView: View {
         .sheet(isPresented: $viewModel.isDiagnosticsPresented) {
             DiagnosticsSheetView(viewModel: viewModel)
         }
+        .sheet(isPresented: $viewModel.isLibraryPresented) {
+            MediaLibraryView(viewModel: viewModel)
+        }
         .sheet(isPresented: $viewModel.isShortcutsPresented) {
             ShortcutsReferenceSheet()
         }
@@ -171,6 +174,14 @@ public struct PlayerWindowView: View {
                 }
                 .help("Open Audio Studio (⌥⌘A)")
                 .accessibilityIdentifier("toolbar.audioStudio")
+
+                Button {
+                    viewModel.toggleLibrary()
+                } label: {
+                    Label("Media Library", systemImage: "film.stack")
+                }
+                .help("Open Media Library (⌘L)")
+                .accessibilityIdentifier("toolbar.library")
 
                 Button {
                     withAnimation(MVPDesignTokens.Motion.interactiveSpring(reduceMotion: reduceMotion)) {

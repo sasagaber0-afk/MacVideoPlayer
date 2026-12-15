@@ -117,3 +117,11 @@ erDiagram
 ## Phase 8 Additions — Smart Timeline (`v8_phase8_smart_timeline`)
 
 - **`thumbnail_cache_entries`:** Stores `cacheKey` (SHA-256 of `mediaIdentityKey | contentFingerprint | fileSizeBytes | quantizedSec`), `mediaIdentityKey`, `contentFingerprint`, `timestampSec`, `fileName` (`<sha256>.jpg`), `byteSize`, `width`, `height`, `createdAt`, and `lastAccessedAt`, with indexes on `mediaIdentityKey` and `lastAccessedAt`. Backed by `DatabaseBackupService` (`maxSupportedSchemaMigrations = 8`, `.mvpbak` v6/v7/v8 compatible).
+
+---
+
+## Phase 9 Additions — Media Library (`v9_phase9_media_library`)
+
+- **`watched_folders`:** User-selected folders with `securityBookmarkData`, `isRecursive`, `isEnabled`, `lastScannedAt`.
+- **`library_collections` & `library_collection_items`:** Hierarchical `course` → `subject` (via `parentID`), `collection`, and `playlist` organization without modifying original media paths.
+- **Indexes:** `idx_media_items_library_title`, `idx_media_items_favorite`, `idx_media_items_fingerprint_size`, `idx_library_collections_kind_parent`, `idx_library_collection_items_media`. Backed by `DatabaseBackupService` (`maxSupportedSchemaMigrations = 9`).

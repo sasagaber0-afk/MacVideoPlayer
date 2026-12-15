@@ -162,3 +162,12 @@ MacVideoPlayer/
 - **Domain (`TimelineModels.swift`):** `TimelineMarkerFilterState`, `TimelineZoomWindow` (`1×–8×`), `TimelineMarkerCluster`, `ThumbnailCachePolicy`, `ThumbnailCacheEntryRecord`, `ThumbnailCacheStats`, `TimelineThumbnailResult`.
 - **MediaServices (`TimelineThumbnailService.swift`):** Off-main-actor `AVAssetImageGenerator` extraction (`Task.detached`), two-tier memory+disk JPEG LRU cache (`128 MB` disk cap, `120` in-memory entries), cancellation, honest `.unsupportedFormat` fallback for non-AVFoundation containers, and reusable `extractPosterThumbnail(...)`.
 - **PlayerUI (`TimelineScrubberView.swift`, `PlayerViewModel+Timeline.swift`, `FloatingTransportBarView.swift`):** Clustered study/chapter marker ticks, `160×90` Liquid Glass hover preview, `1×–8×` zoom mapping, Smart Timeline menu (regular & compact overflow), and Settings cache controls.
+
+---
+
+## Phase 9 Additions — Media Library & Organization
+
+- **Domain (`LibraryModels.swift`):** `WatchedFolderRecord`, `LibraryCollectionKind`/`Record`/`ItemRecord`, `LibrarySmartFilter`, `LibrarySortOption`, `LibraryViewMode`, `LibraryScanProgress`, `LibraryItemSummary`, `DuplicateMediaGroup`.
+- **MediaServices (`MediaLibraryScanner.swift`):** Off-main-actor recursive/incremental cancellable folder scanner.
+- **Persistence (`LibraryRepository.swift`, `AppDatabase.swift` `v9`):** Indexed single-query summaries, safe scan ingestion preserving Gate 6A identity isolation, duplicate grouping, offline marking, and non-destructive `removeMediaFromLibrary`.
+- **PlayerUI (`MediaLibraryView.swift`, `PlayerViewModel+Library.swift`):** Native split/compact UI with Grid/List modes, Courses → Subjects → Lectures sidebar, poster thumbnails via `TimelineThumbnailService`, and Duplicate Inspector.

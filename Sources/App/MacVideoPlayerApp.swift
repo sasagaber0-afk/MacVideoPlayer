@@ -172,6 +172,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var openVideoStudio = false
         var openAudioStudio = false
         var openStudy = false
+        var openLibrary = false
+        var libraryViewArg: String?
         var openBlindReview = false
         var seedStudyDemo = false
         var studyTabArg: String?
@@ -230,6 +232,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 openAudioStudio = true; idx += 1
             case "--open-study":
                 openStudy = true; idx += 1
+            case "--open-library":
+                openLibrary = true; idx += 1
+            case "--library-view":
+                if idx + 1 < args.count { libraryViewArg = args[idx + 1]; idx += 2 } else { idx += 1 }
             case "--study-tab":
                 if idx + 1 < args.count { studyTabArg = args[idx + 1]; idx += 2 } else { idx += 1 }
             case "--study-width":
@@ -395,6 +401,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let timelineZoomArg {
                 viewModel.setTimelineZoom(timelineZoomArg, centerSec: seekSec ?? viewModel.state.currentTime)
             }
+            if openLibrary {
+                if let libraryViewArg, let mode = LibraryViewMode(rawValue: libraryViewArg.lowercased()) {
+                    viewModel.libraryViewMode = mode
+                }
+                viewModel.isLibraryPresented = true
+                viewModel.refreshLibrary()
+            }
             if let subPresetID,
                let preset = viewModel.subtitlePresets.first(where: { $0.id == subPresetID }) {
                 viewModel.applySubtitlePreset(preset)
@@ -545,6 +558,13 @@ struct MacVideoPlayerApp: App {
             }
 
             CommandMenu("Playback") {
+                Button("Media Library") {
+                    appDelegate.viewModel.toggleLibrary()
+                }
+                .keyboardShortcut("l", modifiers: [.command])
+
+                Divider()
+
                 Button("Previous Timeline Marker") {
                     Task { await appDelegate.viewModel.jumpToPreviousTimelineMarker() }
                 }
