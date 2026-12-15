@@ -1,6 +1,6 @@
 # MacVideoPlayer — Known Limitations
 
-All limitations observed in Phases 0–3 are recorded honestly without concealment.
+All limitations observed in Phases 0–4 are recorded honestly without concealment.
 
 ---
 
@@ -23,10 +23,16 @@ All limitations observed in Phases 0–3 are recorded honestly without concealme
 
 ---
 
-## 2. Subtitle & Arabic/Bilingual Limitations Found in Phase 0–1
+## 2. Subtitle & Arabic/Bilingual Status & Remaining Limitations (Phase 4 Updated)
 
-1. **Raw `.ass` Base Paragraph Direction (`sample_arabic_mixed.ass` -> `phase1_arabic_ass_mixed.png`):** When an `.ass` style uses `Encoding: 1` (ANSI/Default) without `Encoding: 178` (Arabic) or Unicode RLE controls, `libass` renders connected Arabic glyphs without tofu boxes but defaults the **paragraph base direction to LTR** (reordering trailing `CKD (Stage 3b)` and `mmHg` vs Arabic clauses). Plain SRT and VTT subtitles apply RTL paragraph base direction automatically (`phase1_arabic_srt_mixed.png`, `phase1_arabic_vtt_mixed.png`). Phase 4 must evaluate automatic ASS RTL normalization/override policies cleanly without breaking intentional styled ASS scripts.
-2. **Unicode UAX #9 BiDi Mirroring on `<` (`sample_arabic_mixed.srt` cue 3 -> `phase1_arabic_srt_numbers.png`):** In `النسبة الطبيعية: < 30 mg/g albumin-to-creatinine ratio`, Unicode UAX #9 resolves `<` (`Bidi_Mirrored=Yes`) at the RTL colon-to-digit boundary, mirroring `<` visually (`> 30` when scanned LTR next to `mg/g`, while meaning `< 30` RTL). Phase 4 (`subtitle-bidi-qa`) will evaluate Bidi isolate handling (`LRI`/`PDI`) or authoring guidance.
+1. **Resolved in Phase 4 (`SubtitleBidiNormalizer`) — ASS `Encoding: 1` LTR Fallback & SRT/ASS `<`/`>`/Parenthesis Ordering:**
+   - **Original cause:** `libass` defaults styles with `Encoding: 0` or `Encoding: 1` to `FRIBIDI_PAR_LTR` (ignoring Unicode `RLM`), while UAX #9 mirrors un-isolated `<`/`>` and detaches trailing closing parentheses on mixed tokens like `CKD (Stage 3b)`. Additionally, passing non-zero `sub-spacing` to `libmpv` maps to horizontal character tracking (`\fsp`), which broke HarfBuzz Arabic cursive glyph joining in early Phase 4 testing.
+   - **Phase 4 resolution:** When `bidiNormalizationEnabled` is active on subtitles containing Arabic scalars, `SubtitleBidiNormalizer` writes a reversible UTF-8 temporary file under `/tmp/MacVideoPlayerSubCache` (never modifying the user's source file) that: (a) upgrades `[V4+ Styles]` `Encoding: 0/1` to `-1` (`FRIBIDI_PAR_ON` UAX #9 auto-direction per line while preserving UTF-8 HarfBuzz shaping and keeping pure-English styles LTR), (b) anchors Arabic segments with `RLM` (`U+200F`), and (c) wraps mixed comparison tokens (`< 30 mg/g`, `>= 6.5%`, `< 130/80 mmHg`) and trailing parenthesized Latin terms (`CKD (Stage 3b)`) in `LRI`/`PDI` (`U+2066`..`U+2069`). `LibmpvPlaybackSession` keeps `sub-spacing = 0` so Arabic cursive ligatures remain unbroken.
+   - **Verified visually** in `phase4_arabic_ass_fixed.png`, `phase4_arabic_srt_bidi_fixed.png`, `phase4_subtitle_studio_dark.png`, and `phase4_subtitle_studio_light.png`.
+2. **Remaining Dual-Subtitle Secondary Styling Limitation (`libmpv`):** `libmpv` renders primary (`sid`) and secondary (`secondary-sid`) subtitles concurrently and exposes independent vertical positioning (`secondary-sub-pos`), verified in `phase4_dual_subtitles_styled.png`. However, `libmpv` shares font family, font size, colors, outline, shadow, and background options across both subtitle slots (`supportsIndependentSecondarySubtitleStyle` remains `false`). `SubtitleStudioView` discloses this limitation explicitly and exposes only the genuinely independent secondary vertical position control.
+3. **Line-Spacing Slider Under HarfBuzz Arabic Constraints:** Because `libmpv`'s `sub-spacing` maps to `\fsp` (horizontal glyph tracking rather than vertical leading) and non-zero values disconnect Arabic cursive letters, `LibmpvPlaybackSession` forces `sub-spacing = 0`. `SubtitleStyle.lineSpacing` continues to persist cleanly in SQLite so future ASS override rewriting or custom rendering can apply safe vertical leading without breaking Arabic shaping.
+4. **Complex ASS Override Tags & Un-isolated Standalone Tokens:** Normalization targets external `SRT`/`VTT`/`ASS`/`SSA` text streams when loaded (`bidiNormalizationEnabled` toggle in Subtitle Studio). Embedded binary PGS/VOBSUB bitmaps or embedded ASS tracks remain rendered as muxed unless exported, and custom inline ASS positioning (`\pos(...)`) or overridden style settings under `sub-ass-override=force` apply uniformly without altering original subtitle files on disk.
+5. **Subtitle Font Preview & Color Picker Scope:** The Subtitle Studio provides recommended verified Arabic/Latin system fonts (`Geeza Pro`, `SF Arabic`, `Helvetica Neue`, `Arial`, `Menlo`) plus arbitrary installed font name selection, and curated legible color swatches; full OS font-panel/eyedropper integration is not required here.
 
 ---
 

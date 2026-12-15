@@ -80,7 +80,8 @@ public protocol PlaybackSession: AnyObject, Sendable {
     func loadExternalSubtitle(url: URL, selectImmediately: Bool) async throws
     func removeExternalSubtitle(_ id: TrackID) async throws
     func setSubtitleDelay(_ seconds: TimeInterval) async throws
-    func applySubtitleStyle(_ style: SubtitleStyleConfiguration) async throws
+    func applySubtitleStyle(_ style: SubtitleStyle) async throws
+    func setSecondarySubtitlePosition(_ topPercent: Int) async throws
 
     // Audio & Video DSP
     func setAudioDelay(_ seconds: TimeInterval) async throws

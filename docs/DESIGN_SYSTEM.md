@@ -98,8 +98,9 @@ Use native system typography (`Font.system(...)`). Custom fonts are strictly sco
 
 - Native macOS titlebar/toolbar (auto-hides smoothly in Fullscreen & Theater modes).
 - Full-bleed video canvas.
-- Centered lower floating `GlassEffectContainer` capsule (`maxWidth: 680 pt` or adaptive to narrow windows) housing: Play/Pause, `-10s` / `+10s`, Timeline scrubber + monospaced elapsed/remaining time, Audio/Subtitle track menu, Volume, Speed chip, Study Mode toggle, Fullscreen toggle.
-- Auto-hides cleanly after user-configured idle timeout when playing; stays visible when hovered, paused, or keyboard-focused.
+- Centered lower floating `GlassEffectContainer` capsule (`maxWidth: 680 pt` or adaptive to narrow windows) housing: Play/Pause, `-5s` / `+5s` (configurable), Timeline scrubber + monospaced elapsed/remaining time, Audio & Subtitle track menus, **anchored Sync Delay popover** (`SyncDelayPopoverView`), Volume, Speed chip, Subtitle Studio toggle (`⌥⌘S`), Fullscreen toggle.
+- Auto-hides cleanly after user-configured idle timeout when playing; stays visible when hovered, paused, keyboard-focused, or while `isDelayPopoverPresented` is active.
+- **Subtitle Studio Inspector (`SubtitleStudioView`, 340 pt trailing panel):** Uses native `.regularMaterial` inspector chrome (never stacked floating glass over dense controls) with segmented tabs (`Presets`, `Text`, `Outline & Bg`, `Layout & Dual`) keeping the video canvas live on the left in both Light and Dark appearances.
 
 ### 3.2 Study Workspace Mode
 

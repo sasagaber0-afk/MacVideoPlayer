@@ -146,6 +146,33 @@ public final class AppDatabase: @unchecked Sendable {
             try db.create(index: "idx_media_track_preferences_updated", on: "media_track_preferences", columns: ["updatedAt"])
         }
 
+        migrator.registerMigration("v4_phase4_subtitle_studio") { db in
+            try db.create(table: "subtitle_presets") { t in
+                t.column("id", .text).primaryKey()
+                t.column("name", .text).notNull()
+                t.column("isBuiltIn", .boolean).notNull().defaults(to: false)
+                t.column("styleJSON", .text).notNull()
+                t.column("updatedAt", .datetime).notNull()
+            }
+
+            try db.create(table: "video_subtitle_styles") { t in
+                t.column("mediaKey", .text).primaryKey()
+                t.column("presetID", .text)
+                t.column("styleJSON", .text).notNull()
+                t.column("secondaryVerticalPos", .integer).notNull().defaults(to: 8)
+                t.column("updatedAt", .datetime).notNull()
+            }
+
+            for preset in SubtitlePreset.builtInPresets {
+                let data = try JSONEncoder().encode(preset.style)
+                let json = String(decoding: data, as: UTF8.self)
+                try db.execute(
+                    sql: "INSERT INTO subtitle_presets (id, name, isBuiltIn, styleJSON, updatedAt) VALUES (?, ?, ?, ?, ?)",
+                    arguments: [preset.id, preset.name, true, json, preset.updatedAt]
+                )
+            }
+        }
+
         return migrator
     }
 
@@ -326,6 +353,139 @@ public final class AppDatabase: @unchecked Sendable {
     public func schemaVersionCount() throws -> Int {
         try dbWriter.read { db in
             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM grdb_migrations") ?? 0
+        }
+    }
+
+    // MARK: - Phase 4 Subtitle Studio Persistence
+
+    public func fetchSubtitlePresets() throws -> [SubtitlePreset] {
+        try dbWriter.read { db in
+            let rows = try Row.fetchAll(db, sql: "SELECT * FROM subtitle_presets ORDER BY isBuiltIn DESC, name ASC")
+            return rows.compactMap { row in
+                guard let id: String = row["id"],
+                      let name: String = row["name"],
+                      let json: String = row["styleJSON"],
+                      let data = json.data(using: .utf8),
+                      let style = try? JSONDecoder().decode(SubtitleStyle.self, from: data) else {
+                    return nil
+                }
+                return SubtitlePreset(
+                    id: id,
+                    name: name,
+                    isBuiltIn: row["isBuiltIn"] ?? false,
+                    style: style,
+                    updatedAt: row["updatedAt"] ?? Date()
+                )
+            }
+        }
+    }
+
+    public func saveCustomSubtitlePreset(_ preset: SubtitlePreset) throws {
+        guard !preset.isBuiltIn else { return }
+        let data = try JSONEncoder().encode(preset.style)
+        let json = String(decoding: data, as: UTF8.self)
+        try dbWriter.write { db in
+            try db.execute(
+                sql: """
+                INSERT INTO subtitle_presets (id, name, isBuiltIn, styleJSON, updatedAt)
+                VALUES (?, ?, 0, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET name=excluded.name, styleJSON=excluded.styleJSON, updatedAt=excluded.updatedAt
+                WHERE subtitle_presets.isBuiltIn = 0
+                """,
+                arguments: [preset.id, preset.name, json, preset.updatedAt]
+            )
+        }
+    }
+
+    public func renameCustomSubtitlePreset(id: String, newName: String) throws {
+        try dbWriter.write { db in
+            try db.execute(
+                sql: "UPDATE subtitle_presets SET name = ?, updatedAt = ? WHERE id = ? AND isBuiltIn = 0",
+                arguments: [newName, Date(), id]
+            )
+        }
+    }
+
+    public func deleteCustomSubtitlePreset(id: String) throws {
+        try dbWriter.write { db in
+            try db.execute(sql: "DELETE FROM subtitle_presets WHERE id = ? AND isBuiltIn = 0", arguments: [id])
+        }
+    }
+
+    public func restoreBuiltInSubtitlePresets() throws {
+        try dbWriter.write { db in
+            for preset in SubtitlePreset.builtInPresets {
+                let data = try JSONEncoder().encode(preset.style)
+                let json = String(decoding: data, as: UTF8.self)
+                try db.execute(
+                    sql: """
+                    INSERT INTO subtitle_presets (id, name, isBuiltIn, styleJSON, updatedAt)
+                    VALUES (?, ?, 1, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET name=excluded.name, styleJSON=excluded.styleJSON, updatedAt=excluded.updatedAt
+                    """,
+                    arguments: [preset.id, preset.name, json, Date()]
+                )
+            }
+        }
+    }
+
+    public func fetchVideoSubtitleStyle(mediaKey: String) throws -> (presetID: String?, style: SubtitleStyle, secondaryVerticalPos: Int)? {
+        try dbWriter.read { db in
+            guard let row = try Row.fetchOne(db, sql: "SELECT * FROM video_subtitle_styles WHERE mediaKey = ?", arguments: [mediaKey]),
+                  let json: String = row["styleJSON"],
+                  let data = json.data(using: .utf8),
+                  let style = try? JSONDecoder().decode(SubtitleStyle.self, from: data) else {
+                return nil
+            }
+            return (row["presetID"], style, row["secondaryVerticalPos"] ?? 8)
+        }
+    }
+
+    public func saveVideoSubtitleStyle(mediaKey: String, presetID: String?, style: SubtitleStyle, secondaryVerticalPos: Int) throws {
+        let data = try JSONEncoder().encode(style)
+        let json = String(decoding: data, as: UTF8.self)
+        try dbWriter.write { db in
+            try db.execute(
+                sql: """
+                INSERT INTO video_subtitle_styles (mediaKey, presetID, styleJSON, secondaryVerticalPos, updatedAt)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(mediaKey) DO UPDATE SET
+                    presetID=excluded.presetID, styleJSON=excluded.styleJSON,
+                    secondaryVerticalPos=excluded.secondaryVerticalPos, updatedAt=excluded.updatedAt
+                """,
+                arguments: [mediaKey, presetID, json, secondaryVerticalPos, Date()]
+            )
+        }
+    }
+
+    public func deleteVideoSubtitleStyle(mediaKey: String) throws {
+        try dbWriter.write { db in
+            try db.execute(sql: "DELETE FROM video_subtitle_styles WHERE mediaKey = ?", arguments: [mediaKey])
+        }
+    }
+
+    public func loadProfileSubtitleStyle() throws -> SubtitleStyle {
+        try dbWriter.read { db in
+            guard let json = try String.fetchOne(db, sql: "SELECT value FROM app_metadata WHERE key = ?", arguments: ["active_subtitle_profile_v1"]),
+                  let data = json.data(using: .utf8),
+                  let style = try? JSONDecoder().decode(SubtitleStyle.self, from: data) else {
+                return SubtitleStyle()
+            }
+            return style
+        }
+    }
+
+    public func saveProfileSubtitleStyle(_ style: SubtitleStyle) throws {
+        let data = try JSONEncoder().encode(style)
+        let json = String(decoding: data, as: UTF8.self)
+        try dbWriter.write { db in
+            try db.execute(
+                sql: """
+                INSERT INTO app_metadata (key, value, updatedAt) VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value, updatedAt=excluded.updatedAt
+                """,
+                arguments: ["active_subtitle_profile_v1", json, Date()]
+            )
         }
     }
 }

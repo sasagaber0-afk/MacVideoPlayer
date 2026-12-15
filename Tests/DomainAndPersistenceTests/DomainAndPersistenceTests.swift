@@ -22,7 +22,7 @@ final class DomainAndPersistenceTests: XCTestCase {
 
     func testGRDBMigrationsAndUpsertTransactions() throws {
         let db = try AppDatabase.makeInMemory()
-        XCTAssertEqual(try db.schemaVersionCount(), 3)
+        XCTAssertEqual(try db.schemaVersionCount(), 4)
 
         let session1 = RecentMediaSessionRecord(
             urlString: "file:///tmp/lecture1.mp4",
@@ -270,9 +270,9 @@ final class DomainAndPersistenceTests: XCTestCase {
             try v2.savePreferences(PlayerPreferences(preferredPlaybackSpeed: 1.75, shortSeekInterval: 10))
         }
 
-        // Open with full v3 migrator: Phase 1/2 data preserved + v3 structured columns work
+        // Open with full v4 migrator: Phase 1/2/3 data preserved + v4 Subtitle Studio tables populated
         let v3 = try AppDatabase.openOnDisk(at: dbURL)
-        XCTAssertEqual(try v3.schemaVersionCount(), 3)
+        XCTAssertEqual(try v3.schemaVersionCount(), 4)
         XCTAssertEqual(try v3.fetchRecentSession(urlString: "file:///tmp/neph.mp4")?.lastPositionSeconds, 412)
         XCTAssertEqual(try v3.loadPreferences().preferredPlaybackSpeed, 1.75)
         XCTAssertEqual(try v3.loadPreferences().shortSeekInterval, 10)
@@ -301,5 +301,78 @@ final class DomainAndPersistenceTests: XCTestCase {
         try v3.deleteTrackPreference(mediaKey: "file:///tmp/neph.mp4")
         XCTAssertNil(try v3.fetchTrackPreference(mediaKey: "file:///tmp/neph.mp4"))
         XCTAssertEqual(try v3.trackPreferenceCount(), 0)
+    }
+
+    func testSubtitleBidiNormalizerASSAndSRTIsolation() {
+        // Pure English cue must remain untouched
+        let engLine = "eGFR < 30 mL/min/1.73m² and HbA1c >= 6.5%"
+        XCTAssertEqual(SubtitleBidiNormalizer.normalizeCueLine(engLine), engLine)
+
+        // Mixed Arabic-English cue wraps comparison & parenthesized tokens in LRI..PDI & anchors RLM
+        let mixedSRT = "النسبة الطبيعية: < 30 mg/g albumin-to-creatinine ratio في مرضى CKD (Stage 3b)"
+        let normSRT = SubtitleBidiNormalizer.normalizeCueLine(mixedSRT)
+        XCTAssertTrue(normSRT.hasPrefix("\u{200F}"))
+        XCTAssertTrue(normSRT.contains("\u{2066}< 30 mg/g\u{2069}"))
+        XCTAssertTrue(normSRT.contains("\u{2066}CKD (Stage 3b)\u{2069}"))
+
+        // ASS upgrades Encoding:1 -> -1 (UAX #9 auto-direction per line) while adding RLM + LRI/PDI on Arabic dialogue lines
+        let rawASS = """
+        [V4+ Styles]
+        Format: Name, Fontname, Fontsize, Encoding
+        Style: Default,Geeza Pro,46,1
+
+        [Events]
+        Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+        Dialogue: 0,0:00:00.20,0:00:03.00,Default,,0,0,0,,معدل eGFR < 30 mL/min
+        """
+        let normASS = SubtitleBidiNormalizer.normalizeASS(rawASS)
+        XCTAssertTrue(normASS.contains("Style: Default,Geeza Pro,46,-1"))
+        XCTAssertTrue(normASS.contains("\u{200F}"))
+        XCTAssertTrue(normASS.contains("\u{2066}< 30 mL/min\u{2069}"))
+    }
+
+    func testSubtitleStudioBuiltInAndCustomPresetsAndV3ToV4Migration() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("mvp-p4-mig-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let dbURL = tmpDir.appendingPathComponent("upgrade_v4.sqlite")
+
+        do {
+            let v3 = try AppDatabase.openOnDisk(at: dbURL, migrateUpTo: "v3_phase3_track_preferences")
+            XCTAssertEqual(try v3.schemaVersionCount(), 3)
+            try v3.savePreferences(PlayerPreferences(preferredPlaybackSpeed: 1.25))
+            try v3.saveTrackPreference(MediaTrackPreference(mediaKey: "file:///tmp/vid.mp4", audioDelay: 0.1))
+        }
+
+        let v4 = try AppDatabase.openOnDisk(at: dbURL)
+        XCTAssertEqual(try v4.schemaVersionCount(), 4)
+        XCTAssertEqual(try v4.loadPreferences().preferredPlaybackSpeed, 1.25)
+        XCTAssertEqual(try v4.fetchTrackPreference(mediaKey: "file:///tmp/vid.mp4")?.audioDelay, 0.1)
+
+        // All 7 distinct built-in presets seeded cleanly
+        let presets = try v4.fetchSubtitlePresets()
+        XCTAssertEqual(presets.filter(\.isBuiltIn).count, 7)
+
+        // Custom preset CRUD without affecting built-ins
+        let custom = SubtitlePreset(name: "Nephrology Night", isBuiltIn: false, style: SubtitleStyle(fontSize: 58, backgroundEnabled: true))
+        try v4.saveCustomSubtitlePreset(custom)
+        try v4.renameCustomSubtitlePreset(id: custom.id, newName: "Nephrology Night v2")
+        let afterRename = try v4.fetchSubtitlePresets()
+        XCTAssertTrue(afterRename.contains { $0.id == custom.id && $0.name == "Nephrology Night v2" })
+
+        try v4.deleteCustomSubtitlePreset(id: custom.id)
+        XCTAssertFalse(try v4.fetchSubtitlePresets().contains { $0.id == custom.id })
+
+        // Per-video & profile style persistence + delete reset
+        let s1 = SubtitleStyle(fontSize: 60, textColorHex: "#FFEB3BFF", backgroundEnabled: true)
+        try v4.saveVideoSubtitleStyle(mediaKey: "file:///tmp/v1.mp4", presetID: "builtin.high_contrast", style: s1, secondaryVerticalPos: 12)
+        let fetched = try v4.fetchVideoSubtitleStyle(mediaKey: "file:///tmp/v1.mp4")
+        XCTAssertEqual(fetched?.style.fontSize, 60)
+        XCTAssertEqual(fetched?.secondaryVerticalPos, 12)
+        try v4.deleteVideoSubtitleStyle(mediaKey: "file:///tmp/v1.mp4")
+        XCTAssertNil(try v4.fetchVideoSubtitleStyle(mediaKey: "file:///tmp/v1.mp4"))
+
+        try v4.saveProfileSubtitleStyle(s1)
+        XCTAssertEqual(try v4.loadProfileSubtitleStyle().fontSize, 60)
     }
 }

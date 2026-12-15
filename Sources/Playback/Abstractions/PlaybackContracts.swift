@@ -45,6 +45,8 @@ public protocol PlaybackSession: AnyObject, Sendable {
     /// delay shows subtitles later. Values are clamped to ±60 s.
     func setAudioDelay(_ seconds: TimeInterval) async throws
     func setSubtitleDelay(_ seconds: TimeInterval) async throws
+    func applySubtitleStyle(_ style: SubtitleStyle) async throws
+    func setSecondarySubtitlePosition(_ percent: Int) async throws
     /// Returns to the engine's default audio/subtitle track selection (and visible subtitles).
     func restoreDefaultTrackSelection() async throws
     /// Suspends until the current file's tracks are available (or the timeout elapses).

@@ -53,6 +53,7 @@ extension PlayerViewModel {
         if stored == nil || stored?.subtitle == .engineDefault {
             await autoMatchSidecar(for: url)
         }
+        await loadSubtitleStudioState(for: url)
         await syncStateFromSession()
     }
 

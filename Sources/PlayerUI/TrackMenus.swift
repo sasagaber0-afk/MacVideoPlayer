@@ -118,6 +118,10 @@ public struct SubtitleTrackMenuView: View {
             Button("Unload External Subtitle") { Task { await viewModel.unloadExternalSubtitle() } }
                 .disabled(!viewModel.hasLoadedExternalSubtitle)
             Divider()
+            Button("Subtitle Studio…") {
+                viewModel.isSubtitleStudioPresented = true
+            }
+            .accessibilityIdentifier("player.openSubtitleStudio")
             Button("Adjust Subtitle Delay… (\(SyncDelay.format(state.subtitleDelay)))") {
                 viewModel.isDelayPopoverPresented = true
             }

@@ -22,7 +22,12 @@ public final class PlayerViewModel: ObservableObject {
     @Published public var isPointerHoveringControls: Bool = false
     @Published public var isQueuePresented: Bool = false
     @Published public var isDelayPopoverPresented: Bool = false
+    @Published public var isSubtitleStudioPresented: Bool = false
     @Published public var isShortcutsPresented: Bool = false
+    @Published public var subtitleStyle: SubtitleStyle = SubtitleStyle()
+    @Published public var subtitlePresets: [SubtitlePreset] = SubtitlePreset.builtInPresets
+    @Published public var activeSubtitlePresetID: String?
+    @Published public var secondarySubtitlePosition: Int = 8
     @Published public var isDiagnosticsPresented: Bool = false
     @Published public private(set) var recentSessions: [RecentMediaSessionRecord] = []
     @Published public private(set) var hudMessage: TransientHUDMessage?
@@ -532,6 +537,11 @@ public final class PlayerViewModel: ObservableObject {
             scheduleControlsAutoHide()
             return
         }
+        if isSubtitleStudioPresented {
+            isSubtitleStudioPresented = false
+            scheduleControlsAutoHide()
+            return
+        }
         if isQueuePresented {
             isQueuePresented = false
             return
@@ -590,6 +600,7 @@ public final class PlayerViewModel: ObservableObject {
               !isPointerHoveringControls,
               !isQueuePresented,
               !isDelayPopoverPresented,
+              !isSubtitleStudioPresented,
               !isShortcutsPresented,
               !isDiagnosticsPresented else {
             return

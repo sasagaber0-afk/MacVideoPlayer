@@ -545,4 +545,68 @@ final class LibmpvIntegrationTests: XCTestCase {
         await session.shutdown()
         await MainActor.run { window.close() }
     }
+
+    func testPhase4SubtitleStudioLiveStylingDualSubAndArabicBidiQA() async throws {
+        let engine = LibmpvPlaybackEngine()
+        let session = try await engine.makeSession()
+        let window = await Self.makeHostedWindow(for: session)
+        let phase4Artifacts = projectRoot.appendingPathComponent("docs/PHASE_REPORTS/artifacts/phase-04", isDirectory: true)
+        try FileManager.default.createDirectory(at: phase4Artifacts, withIntermediateDirectories: true)
+
+        do {
+            try await session.setVolume(0.0)
+            try await session.setMuted(true)
+            let baseMP4 = corpusDir.appendingPathComponent("sample_h264_aac.mp4")
+
+            // 1. Live Subtitle Studio styles + normalized ASS (fixes Encoding:1 LTR fallback)
+            let arabicPreset = SubtitlePreset.builtInPresets.first { $0.id == "builtin.arabic_lecture" }!.style
+            try await session.applySubtitleStyle(arabicPreset)
+            try await session.load(media: MediaDescriptor(url: baseMP4))
+            _ = await waitForVideoDecode(session: session, timeoutSec: 4.0)
+            _ = try await session.loadExternalSubtitle(url: corpusDir.appendingPathComponent("sample_arabic_mixed.ass"), selectImmediately: true)
+            try await session.seek(to: 2.8, mode: .exact)
+            await Self.pumpRunLoop(0.35)
+            try await session.pause()
+            await Self.pumpRunLoop(0.20)
+            let assOut = phase4Artifacts.appendingPathComponent("phase4_arabic_ass_fixed.png")
+            try await session.captureRawPNG(includeSubtitles: true, destination: assOut)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: assOut.path))
+
+            // 2. Normalized SRT cue 3 ("النسبة الطبيعية: < 30 mg/g albumin-to-creatinine ratio") with LRI/PDI BiDi isolation
+            let medPreset = SubtitlePreset.builtInPresets.first { $0.id == "builtin.medical_lecture" }!.style
+            try await session.applySubtitleStyle(medPreset)
+            try await session.load(media: MediaDescriptor(url: baseMP4))
+            _ = await waitForVideoDecode(session: session, timeoutSec: 4.0)
+            _ = try await session.loadExternalSubtitle(url: corpusDir.appendingPathComponent("sample_arabic_mixed.srt"), selectImmediately: true)
+            try await session.seek(to: 4.8, mode: .exact)
+            await Self.pumpRunLoop(0.35)
+            try await session.pause()
+            await Self.pumpRunLoop(0.20)
+            let srtOut = phase4Artifacts.appendingPathComponent("phase4_arabic_srt_bidi_fixed.png")
+            try await session.captureRawPNG(includeSubtitles: true, destination: srtOut)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: srtOut.path))
+
+            // 3. Dual subtitles styled & vertically separated on multitrack MKV
+            let mkv = corpusDir.appendingPathComponent("sample_multitrack.mkv")
+            try await session.load(media: MediaDescriptor(url: mkv))
+            _ = await waitForVideoDecode(session: session, timeoutSec: 4.0)
+            try await session.setSecondarySubtitlePosition(8)
+            try await session.selectSubtitleTrack(TrackID(2), slot: .primary)
+            try await session.selectSubtitleTrack(TrackID(1), slot: .secondary)
+            try await session.seek(to: 3.2, mode: .exact)
+            await Self.pumpRunLoop(0.35)
+            try await session.pause()
+            await Self.pumpRunLoop(0.20)
+            let dualOut = phase4Artifacts.appendingPathComponent("phase4_dual_subtitles_styled.png")
+            try await session.captureRawPNG(includeSubtitles: true, destination: dualOut)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: dualOut.path))
+        } catch {
+            await session.shutdown()
+            await MainActor.run { window.close() }
+            throw error
+        }
+
+        await session.shutdown()
+        await MainActor.run { window.close() }
+    }
 }

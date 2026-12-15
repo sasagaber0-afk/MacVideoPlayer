@@ -524,4 +524,66 @@ final class AppPresentationTests: XCTestCase {
         window.close()
         await viewModel.shutdown()
     }
+
+    func testPhase4SubtitleStudioPresetsCustomSaveAndPerVideoPersistence() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("mvp-p4-studio-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let db = try AppDatabase.openOnDisk(at: tmpDir.appendingPathComponent("studio.sqlite"))
+
+        let viewModel = PlayerViewModel(engine: LibmpvPlaybackEngine(), database: db)
+        let window = Self.makePlayerWindow(for: viewModel)
+        _ = await viewModel.ensureSessionStarted()
+        await Self.pump(0.15)
+        await viewModel.setMuted(true)
+
+        // Open Subtitle Studio side inspector & verify hosting layout
+        viewModel.isSubtitleStudioPresented = true
+        await Self.pump(0.15)
+        XCTAssertTrue(viewModel.isSubtitleStudioPresented)
+
+        let mp4 = corpusDir.appendingPathComponent("sample_h264_aac.mp4")
+        let mkv = corpusDir.appendingPathComponent("sample_multitrack.mkv")
+        await viewModel.openFile(url: mp4)
+        await Self.waitUntilLoaded(viewModel)
+
+        // Verify all 7 built-in presets exist and apply cleanly
+        XCTAssertEqual(viewModel.subtitlePresets.filter(\.isBuiltIn).count, 7)
+        let highContrast = viewModel.subtitlePresets.first { $0.id == "builtin.high_contrast" }!
+        viewModel.applySubtitlePreset(highContrast)
+        XCTAssertEqual(viewModel.activeSubtitlePresetID, "builtin.high_contrast")
+        XCTAssertFalse(viewModel.isSubtitleStyleModifiedFromPreset)
+
+        // Customize font size & outline -> detects modification
+        viewModel.updateSubtitleStyle { $0.fontSize = 60 }
+        XCTAssertTrue(viewModel.isSubtitleStyleModifiedFromPreset)
+
+        // Save custom preset, rename it, then delete it
+        viewModel.saveCustomSubtitlePreset(name: "My Study Style")
+        guard let savedCustom = viewModel.subtitlePresets.first(where: { !$0.isBuiltIn && $0.name == "My Study Style" }) else {
+            XCTFail("Expected saved custom preset")
+            window.close(); await viewModel.shutdown(); return
+        }
+        viewModel.renameCustomSubtitlePreset(id: savedCustom.id, newName: "My Study v2")
+        XCTAssertTrue(viewModel.subtitlePresets.contains { $0.id == savedCustom.id && $0.name == "My Study v2" })
+
+        // Switch to a second video -> second video uses profile default, not first video's per-video style
+        await viewModel.openFile(url: mkv)
+        await Self.waitUntilLoaded(viewModel)
+        XCTAssertNotEqual(viewModel.subtitleStyle.fontSize, 60)
+
+        // Reopen first video -> restores its per-video custom style
+        await viewModel.openFile(url: mp4)
+        await Self.waitUntilLoaded(viewModel)
+        XCTAssertEqual(viewModel.subtitleStyle.fontSize, 60)
+
+        // Reset restores defaults and Escape closes Subtitle Studio
+        viewModel.resetCurrentVideoSubtitleStyle()
+        viewModel.deleteCustomSubtitlePreset(id: savedCustom.id)
+        viewModel.handleEscape(isWindowFullscreen: false)
+        XCTAssertFalse(viewModel.isSubtitleStudioPresented)
+
+        window.close()
+        await viewModel.shutdown()
+    }
 }

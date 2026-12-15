@@ -136,6 +136,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var layoutArg: String?
         var openQueue = false
         var openDelay = false
+        var openSubtitleStudio = false
+        var subPresetID: String?
         var showControls = false
         var speedArg: Double?
         var exitAfterSec: Double?
@@ -165,6 +167,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 openQueue = true; idx += 1
             case "--open-delay":
                 openDelay = true; idx += 1
+            case "--open-subtitle-studio":
+                openSubtitleStudio = true; idx += 1
+            case "--sub-preset":
+                if idx + 1 < args.count { subPresetID = args[idx + 1]; idx += 2 } else { idx += 1 }
             case "--show-controls":
                 showControls = true; idx += 1
             case "--smoke-exit-after":
@@ -215,6 +221,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if openDelay {
                 viewModel.isDelayPopoverPresented = true
             }
+            if openSubtitleStudio {
+                viewModel.isSubtitleStudioPresented = true
+            }
 
             if let openPath {
                 await viewModel.openFile(url: URL(fileURLWithPath: openPath))
@@ -228,6 +237,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if let subPath {
                 await viewModel.loadExternalSubtitle(url: URL(fileURLWithPath: subPath), selectImmediately: true)
+            }
+            if let subPresetID,
+               let preset = viewModel.subtitlePresets.first(where: { $0.id == subPresetID }) {
+                viewModel.applySubtitlePreset(preset)
+                try? await Task.sleep(for: .milliseconds(250))
             }
             if let seekSec {
                 await viewModel.seek(to: seekSec, mode: .exact)
@@ -555,6 +569,11 @@ struct MacVideoPlayerApp: App {
                     appDelegate.viewModel.isQueuePresented.toggle()
                 }
                 .keyboardShortcut("q", modifiers: [.command, .option])
+
+                Button("Toggle Subtitle Studio") {
+                    appDelegate.viewModel.isSubtitleStudioPresented.toggle()
+                }
+                .keyboardShortcut("s", modifiers: [.command, .option])
 
                 Divider()
 

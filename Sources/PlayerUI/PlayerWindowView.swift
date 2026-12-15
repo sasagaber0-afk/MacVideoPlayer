@@ -63,6 +63,11 @@ public struct PlayerWindowView: View {
             mainCanvasArea
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
+            if viewModel.isSubtitleStudioPresented && viewModel.layoutMode != .minimal {
+                SubtitleStudioView(viewModel: viewModel)
+                    .transition(.move(edge: .trailing))
+            }
+
             if viewModel.isQueuePresented && viewModel.layoutMode != .minimal {
                 QueueDrawerView(viewModel: viewModel, onAddMediaPanel: onAddQueuePanel)
                     .transition(.move(edge: .trailing))
@@ -116,7 +121,23 @@ public struct PlayerWindowView: View {
 
                 Button {
                     withAnimation(MVPDesignTokens.Motion.interactiveSpring(reduceMotion: reduceMotion)) {
+                        viewModel.isSubtitleStudioPresented.toggle()
+                        if viewModel.isSubtitleStudioPresented {
+                            viewModel.isQueuePresented = false
+                        }
+                    }
+                } label: {
+                    Label("Subtitle Studio", systemImage: "textformat.size")
+                }
+                .help("Open Subtitle Studio (⌥⌘S)")
+                .accessibilityIdentifier("toolbar.subtitleStudio")
+
+                Button {
+                    withAnimation(MVPDesignTokens.Motion.interactiveSpring(reduceMotion: reduceMotion)) {
                         viewModel.isQueuePresented.toggle()
+                        if viewModel.isQueuePresented {
+                            viewModel.isSubtitleStudioPresented = false
+                        }
                     }
                 } label: {
                     Label("Queue", systemImage: "list.and.film")

@@ -43,6 +43,7 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     private var recentLogs: [String] = []
     private var isShutDown = false
     private var hasLoadedCurrentMedia = false
+    private var bidiNormalizationEnabled = true
     private var hasPlaybackStarted = false
     private var hasSettledAfterSeek = true
     private var lastTimePublishUptime: UInt64 = 0
@@ -382,6 +383,72 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
         }
     }
 
+    public func applySubtitleStyle(_ style: SubtitleStyle) async throws {
+        try await onWorker {
+            self.bidiNormalizationEnabled = style.bidiNormalizationEnabled
+            try self.setString("sub-font", style.fontFamily)
+            try self.setDouble("sub-font-size", style.fontSize)
+            try self.setFlag("sub-bold", style.isBold)
+            try self.setFlag("sub-italic", style.isItalic)
+            try self.setString("sub-color", Self.mpvColor(hex: style.textColorHex, opacity: 1.0))
+            // Keep libmpv sub-spacing at 0 because mpv's sub-spacing adjusts character tracking (\fsp),
+            // which breaks Arabic cursive glyph joining in HarfBuzz/libass.
+            try self.setDouble("sub-spacing", 0)
+            // Enforce max line width via horizontal margin scaling
+            let widthMargin = Double(max(0, 100 - style.maxLineWidthPercent)) * 3.0
+            try self.setInt64("sub-margin-x", Int64(max(style.marginX, widthMargin)))
+            try self.setInt64("sub-margin-y", Int64(style.marginY))
+            try self.setString("sub-align-x", style.horizontalAlignment.rawValue)
+            try self.setString("sub-align-y", style.verticalAlignment.rawValue)
+
+            try self.setString("sub-border-color", Self.mpvColor(hex: style.outlineColorHex, opacity: 1.0))
+            try self.setDouble("sub-border-size", style.outlineThickness)
+
+            if style.shadowEnabled {
+                try self.setString("sub-shadow-color", Self.mpvColor(hex: style.shadowColorHex, opacity: style.shadowOpacity))
+                try self.setDouble("sub-shadow-offset", style.shadowOffset)
+            } else {
+                try self.setString("sub-shadow-color", "#00000000")
+                try self.setDouble("sub-shadow-offset", 0)
+            }
+
+            if style.backgroundEnabled {
+                try self.setString("sub-back-color", Self.mpvColor(hex: style.backgroundColorHex, opacity: style.backgroundOpacity))
+            } else {
+                try self.setString("sub-back-color", "#00000000")
+            }
+
+            try self.setString("sub-ass-override", "force")
+        }
+    }
+
+    public func setSecondarySubtitlePosition(_ percent: Int) async throws {
+        try await onWorker {
+            let clamped = max(0, min(100, percent))
+            try self.setInt64("secondary-sub-pos", Int64(clamped))
+        }
+    }
+
+    private static func mpvColor(hex: String, opacity: Double) -> String {
+        let cleaned = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        var r = "FF", g = "FF", b = "FF"
+        var baseAlpha = 1.0
+        if cleaned.count >= 6 {
+            let idx0 = cleaned.startIndex
+            let idx2 = cleaned.index(idx0, offsetBy: 2)
+            let idx4 = cleaned.index(idx0, offsetBy: 4)
+            let idx6 = cleaned.index(idx0, offsetBy: 6)
+            r = String(cleaned[idx0..<idx2])
+            g = String(cleaned[idx2..<idx4])
+            b = String(cleaned[idx4..<idx6])
+            if cleaned.count == 8, let aByte = Int(cleaned[idx6...], radix: 16) {
+                baseAlpha = Double(aByte) / 255.0
+            }
+        }
+        let finalAlpha = max(0, min(255, Int((baseAlpha * opacity * 255.0).rounded())))
+        return String(format: "#%02X%@%@%@", finalAlpha, r.uppercased(), g.uppercased(), b.uppercased())
+    }
+
     public func restoreDefaultTrackSelection() async throws {
         try await onWorker {
             try self.setString("aid", "auto")
@@ -462,9 +529,10 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
             }
             let beforeIDs = Set(self.currentState.subtitleTracks.map(\.engineTrackID))
             let previouslyActive = self.currentState.activePrimarySubtitleID
+            let effectiveURL = SubtitleBidiNormalizer.normalizedSubtitleURLIfNeeded(for: url, enabled: self.bidiNormalizationEnabled)
             // "cached" re-selects an identical file instead of creating a duplicate track.
             let mode = selectImmediately ? "cached" : "auto"
-            let rc = self.executeCommand(["sub-add", url.path, mode])
+            let rc = self.executeCommand(["sub-add", effectiveURL.path, mode])
             guard rc >= 0 else {
                 throw PlaybackError.subtitleLoadFailed(self.errorMessage(rc))
             }
@@ -472,7 +540,10 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
             let added = self.currentState.subtitleTracks.first {
                 $0.isExternal && !beforeIDs.contains($0.engineTrackID)
             } ?? self.currentState.subtitleTracks.first {
-                $0.isExternal && $0.externalURL?.standardizedFileURL.path == url.standardizedFileURL.path
+                $0.isExternal && (
+                    $0.externalURL?.standardizedFileURL.path == url.standardizedFileURL.path ||
+                    $0.externalURL?.standardizedFileURL.path == effectiveURL.standardizedFileURL.path
+                )
             }
             guard let added else {
                 throw PlaybackError.subtitleLoadFailed("“\(url.lastPathComponent)” contains no readable subtitle cues.")
