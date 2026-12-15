@@ -23,11 +23,26 @@ public final class PlayerViewModel: ObservableObject {
     @Published public var isQueuePresented: Bool = false
     @Published public var isDelayPopoverPresented: Bool = false
     @Published public var isSubtitleStudioPresented: Bool = false
+    @Published public var isVideoStudioPresented: Bool = false
+    @Published public var isAudioStudioPresented: Bool = false
+    @Published public var selectedVideoStudioTabRaw: String = "Zoom & Pan"
+    @Published public var selectedAudioStudioTabRaw: String = "Equalizer"
     @Published public var isShortcutsPresented: Bool = false
     @Published public var subtitleStyle: SubtitleStyle = SubtitleStyle()
     @Published public var subtitlePresets: [SubtitlePreset] = SubtitlePreset.builtInPresets
     @Published public var activeSubtitlePresetID: String?
     @Published public var secondarySubtitlePosition: Int = 8
+    // Phase 5 Video & Audio Studio state
+    @Published public var videoStudioState: VideoStudioState = VideoStudioState()
+    @Published public var videoPresets: [VideoPreset] = VideoPreset.builtInPresets
+    @Published public var activeVideoPresetID: String? = "builtin.video.standard"
+    @Published public var zoomPersistencePolicy: ZoomPersistencePolicy = .resetOnNewVideo
+    @Published public var canvasSize: CGSize = CGSize(width: 1280, height: 720)
+    @Published public var audioProcessingState: AudioProcessingState = AudioProcessingState()
+    @Published public var audioPresets: [AudioPreset] = AudioPreset.builtInPresets
+    @Published public var activeAudioPresetID: String? = "builtin.audio.standard"
+    @Published public var audioOutputDevices: [AudioOutputDevice] = []
+    @Published public var activeAudioOutputDeviceID: String = "auto"
     @Published public var isDiagnosticsPresented: Bool = false
     @Published public private(set) var recentSessions: [RecentMediaSessionRecord] = []
     @Published public private(set) var hudMessage: TransientHUDMessage?
@@ -62,6 +77,15 @@ public final class PlayerViewModel: ObservableObject {
         self.database = database
         self.preferences = (try? database?.loadPreferences()) ?? PlayerPreferences()
         self.recentSessions = (try? database?.fetchRecentSessions(limit: 12)) ?? []
+        if let vPresets = try? database?.fetchVideoPresets(), !vPresets.isEmpty {
+            self.videoPresets = vPresets
+        }
+        if let vPolicy = try? database?.loadZoomPersistencePolicy() {
+            self.zoomPersistencePolicy = vPolicy
+        }
+        if let aPresets = try? database?.fetchAudioPresets(), !aPresets.isEmpty {
+            self.audioPresets = aPresets
+        }
     }
 
     public func ensureSessionStarted() async -> (any VideoRenderHost)? {
@@ -241,6 +265,8 @@ public final class PlayerViewModel: ObservableObject {
             }
 
             await applyTrackState(for: url)
+            await loadVideoStudioState(for: url)
+            await loadAudioStudioState(for: url)
 
             if let aux = await AVFoundationAuxiliaryInspector.inspectIfSupported(url: url) {
                 auxiliaryInfo = aux
@@ -410,7 +436,9 @@ public final class PlayerViewModel: ObservableObject {
             try await session?.setPitchPreservation(enabled)
             await syncStateFromSession()
             preferences.preservePitch = enabled
+            audioProcessingState.isPitchPreserved = enabled
             persistPreferences()
+            persistCurrentAudioStudioState()
             showHUD(symbol: "tuningfork", text: enabled ? "Pitch Correction On" : "Pitch Correction Off")
         } catch {
             lastErrorBanner = error.localizedDescription
@@ -542,6 +570,16 @@ public final class PlayerViewModel: ObservableObject {
             scheduleControlsAutoHide()
             return
         }
+        if isVideoStudioPresented {
+            isVideoStudioPresented = false
+            scheduleControlsAutoHide()
+            return
+        }
+        if isAudioStudioPresented {
+            isAudioStudioPresented = false
+            scheduleControlsAutoHide()
+            return
+        }
         if isQueuePresented {
             isQueuePresented = false
             return
@@ -601,6 +639,8 @@ public final class PlayerViewModel: ObservableObject {
               !isQueuePresented,
               !isDelayPopoverPresented,
               !isSubtitleStudioPresented,
+              !isVideoStudioPresented,
+              !isAudioStudioPresented,
               !isShortcutsPresented,
               !isDiagnosticsPresented else {
             return
@@ -609,10 +649,46 @@ public final class PlayerViewModel: ObservableObject {
         hideControlsTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, let self else { return }
-            if self.state.status == .playing && !self.isScrubbing && !self.isPointerHoveringControls && !self.isQueuePresented && !self.isDelayPopoverPresented {
+            if self.state.status == .playing &&
+                !self.isScrubbing &&
+                !self.isPointerHoveringControls &&
+                !self.isQueuePresented &&
+                !self.isDelayPopoverPresented &&
+                !self.isSubtitleStudioPresented &&
+                !self.isVideoStudioPresented &&
+                !self.isAudioStudioPresented {
                 self.isControlsVisible = false
             }
         }
+    }
+
+    public func toggleInspector(_ target: InspectorKind?) {
+        let nextSubtitle = (target == .subtitle) ? !isSubtitleStudioPresented : false
+        let nextVideo = (target == .video) ? !isVideoStudioPresented : false
+        let nextAudio = (target == .audio) ? !isAudioStudioPresented : false
+        let nextQueue = (target == .queue) ? !isQueuePresented : false
+
+        isSubtitleStudioPresented = nextSubtitle
+        isVideoStudioPresented = nextVideo
+        isAudioStudioPresented = nextAudio
+        isQueuePresented = nextQueue
+
+        if nextAudio {
+            Task { await refreshAudioOutputDevices() }
+        }
+        if !nextSubtitle && !nextVideo && !nextAudio && !nextQueue {
+            scheduleControlsAutoHide()
+        } else {
+            hideControlsTask?.cancel()
+            isControlsVisible = true
+        }
+    }
+
+    public enum InspectorKind: Sendable {
+        case subtitle
+        case video
+        case audio
+        case queue
     }
 
     @discardableResult

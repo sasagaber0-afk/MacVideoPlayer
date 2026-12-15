@@ -22,7 +22,7 @@ final class DomainAndPersistenceTests: XCTestCase {
 
     func testGRDBMigrationsAndUpsertTransactions() throws {
         let db = try AppDatabase.makeInMemory()
-        XCTAssertEqual(try db.schemaVersionCount(), 4)
+        XCTAssertGreaterThanOrEqual(try db.schemaVersionCount(), 5)
 
         let session1 = RecentMediaSessionRecord(
             urlString: "file:///tmp/lecture1.mp4",
@@ -270,9 +270,9 @@ final class DomainAndPersistenceTests: XCTestCase {
             try v2.savePreferences(PlayerPreferences(preferredPlaybackSpeed: 1.75, shortSeekInterval: 10))
         }
 
-        // Open with full v4 migrator: Phase 1/2/3 data preserved + v4 Subtitle Studio tables populated
+        // Open with full v5 migrator: Phase 1/2/3/4 data preserved + v5 Studio tables populated
         let v3 = try AppDatabase.openOnDisk(at: dbURL)
-        XCTAssertEqual(try v3.schemaVersionCount(), 4)
+        XCTAssertGreaterThanOrEqual(try v3.schemaVersionCount(), 5)
         XCTAssertEqual(try v3.fetchRecentSession(urlString: "file:///tmp/neph.mp4")?.lastPositionSeconds, 412)
         XCTAssertEqual(try v3.loadPreferences().preferredPlaybackSpeed, 1.75)
         XCTAssertEqual(try v3.loadPreferences().shortSeekInterval, 10)
@@ -345,7 +345,7 @@ final class DomainAndPersistenceTests: XCTestCase {
         }
 
         let v4 = try AppDatabase.openOnDisk(at: dbURL)
-        XCTAssertEqual(try v4.schemaVersionCount(), 4)
+        XCTAssertGreaterThanOrEqual(try v4.schemaVersionCount(), 5)
         XCTAssertEqual(try v4.loadPreferences().preferredPlaybackSpeed, 1.25)
         XCTAssertEqual(try v4.fetchTrackPreference(mediaKey: "file:///tmp/vid.mp4")?.audioDelay, 0.1)
 
@@ -374,5 +374,137 @@ final class DomainAndPersistenceTests: XCTestCase {
 
         try v4.saveProfileSubtitleStyle(s1)
         XCTAssertEqual(try v4.loadProfileSubtitleStyle().fontSize, 60)
+    }
+
+    func testPhase5VideoAndAudioDomainModelsGeometryAndFilterGraphBuilder() throws {
+        // Zoom & Pan geometry
+        let z0 = ZoomState(mode: .custom, scale: 10.0)
+        XCTAssertEqual(z0.scale, ZoomState.maxScale)
+        let zMin = ZoomState(mode: .custom, scale: 0.1)
+        XCTAssertEqual(zMin.scale, ZoomState.minScale)
+        XCTAssertEqual(ZoomState(mode: .fit, scale: 2.0).mpvVideoZoom, 1.0, accuracy: 0.001)
+
+        // Pan clamping at 1.0x Fit centers to zero; at 2.0x allows bounded non-zero pan
+        let centered = ZoomPanGeometry.clampedPan(PanState(x: 0.4, y: -0.3), forScale: 1.0, mode: .fit)
+        XCTAssertTrue(centered.isCentered)
+        let zoomedPan = ZoomPanGeometry.zoomAroundAnchor(
+            currentScale: 1.0,
+            newScale: 2.0,
+            currentPan: PanState(),
+            anchorNormalized: (x: 0.85, y: 0.25),
+            mode: .custom
+        )
+        XCTAssertLessThan(zoomedPan.x, 0)
+        XCTAssertGreaterThan(zoomedPan.y, 0)
+
+        // Fit-to-width / fit-to-height aspect multipliers
+        let fitW = ZoomPanGeometry.effectiveZoomForFitMode(.fitToWidth, sourceAspect: 4.0 / 3.0, canvasAspect: 16.0 / 9.0)
+        XCTAssertNotNil(fitW)
+        XCTAssertGreaterThan(fitW!, 1.2)
+
+        // Aspect ratios, Crop & Rotation
+        XCTAssertEqual(AspectRatioMode.source.mpvAspectOverrideString, "-1")
+        XCTAssertEqual(AspectRatioMode.ratio16x9.mpvAspectOverrideString, "16:9")
+        let crop = CropState(topPercent: 10, bottomPercent: 10, leftPercent: 5, rightPercent: 15)
+        XCTAssertTrue(crop.isActive)
+        XCTAssertEqual(crop.mpvVideoCropString, "80%x80%+5%+10%")
+        XCTAssertEqual(VideoRotation.deg0.rotatedClockwise(), .deg90)
+        XCTAssertEqual(VideoRotation.deg0.rotatedCounterclockwise(), .deg270)
+
+        // Adjustments clamping & distinct built-in video presets
+        let adj = VideoAdjustmentState(brightness: 250, contrast: -140, sharpen: 3.0)
+        XCTAssertEqual(adj.brightness, 100)
+        XCTAssertEqual(adj.contrast, -100)
+        XCTAssertEqual(adj.sharpen, 1.5)
+        XCTAssertEqual(VideoPreset.builtInPresets.count, 5)
+        for i in 0..<VideoPreset.builtInPresets.count {
+            for j in (i + 1)..<VideoPreset.builtInPresets.count {
+                XCTAssertNotEqual(VideoPreset.builtInPresets[i].state, VideoPreset.builtInPresets[j].state)
+            }
+        }
+
+        // Audio EQ clamping, flat graph & DSP lavfi pipeline
+        let eq = AudioEqualizerState(isEnabled: true, preampDB: 18, bandGainsDB: [20, -25])
+        XCTAssertEqual(eq.preampDB, 12.0)
+        XCTAssertEqual(eq.bandGainsDB.count, 10)
+        XCTAssertEqual(eq.bandGainsDB[0], 12.0)
+        XCTAssertEqual(eq.bandGainsDB[1], -12.0)
+
+        let flatState = AudioProcessingState()
+        XCTAssertEqual(AudioFilterGraphBuilder.buildLavfiGraph(for: flatState), "")
+
+        let activeState = AudioProcessingState(
+            equalizer: AudioEqualizerState(isEnabled: true, preampDB: 1.5, bandGainsDB: [-3, 0, 0, 0, 0, 3, 4, 0, 0, 0]),
+            speechClarity: .moderate,
+            isVolumeNormalizationEnabled: true,
+            noiseReduction: .light,
+            channelMode: .mono
+        )
+        let graph = AudioFilterGraphBuilder.buildLavfiGraph(for: activeState)
+        XCTAssertTrue(graph.hasPrefix("lavfi=["))
+        XCTAssertTrue(graph.contains("afftdn=nr=6"))
+        XCTAssertTrue(graph.contains("highpass=f=95"))
+        XCTAssertTrue(graph.contains("acompressor="))
+        XCTAssertTrue(graph.contains("equalizer=f=1000"))
+        XCTAssertTrue(graph.contains("dynaudnorm="))
+        XCTAssertTrue(graph.contains("alimiter="))
+        XCTAssertEqual(AudioPreset.builtInPresets.count, 4)
+
+        // Audio device JSON parser deduplicates CoreAudio vs AVFoundation
+        let sampleJSON = """
+        [
+          {"name":"auto","description":"Autoselect device"},
+          {"name":"coreaudio/BuiltInSpeakerDevice","description":"MacBook Air Speakers"},
+          {"name":"avfoundation/BuiltInSpeakerDevice","description":"MacBook Air Speakers"}
+        ]
+        """
+        let parsedDevices = AudioOutputDevice.parseMpvDeviceListJSON(sampleJSON)
+        XCTAssertEqual(parsedDevices.map(\.id), ["auto", "coreaudio/BuiltInSpeakerDevice"])
+    }
+
+    func testPhase5DatabaseMigrationFromV4AndVideoAudioPersistence() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("mvp-p5-mig-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let dbURL = tmpDir.appendingPathComponent("upgrade_v5.sqlite")
+
+        do {
+            let v4 = try AppDatabase.openOnDisk(at: dbURL, migrateUpTo: "v4_phase4_subtitle_studio")
+            XCTAssertEqual(try v4.schemaVersionCount(), 4)
+            try v4.saveTrackPreference(MediaTrackPreference(mediaKey: "file:///tmp/vid.mp4", subtitleDelay: 0.25))
+            try v4.saveVideoSubtitleStyle(mediaKey: "file:///tmp/vid.mp4", presetID: "builtin.arabic_lecture", style: SubtitleStyle(fontSize: 54), secondaryVerticalPos: 10)
+        }
+
+        let v5 = try AppDatabase.openOnDisk(at: dbURL)
+        XCTAssertEqual(try v5.schemaVersionCount(), 5)
+        XCTAssertEqual(try v5.fetchTrackPreference(mediaKey: "file:///tmp/vid.mp4")?.subtitleDelay, 0.25)
+        XCTAssertEqual(try v5.fetchVideoSubtitleStyle(mediaKey: "file:///tmp/vid.mp4")?.style.fontSize, 54)
+
+        XCTAssertEqual(try v5.fetchVideoPresets().filter(\.isBuiltIn).count, 5)
+        XCTAssertEqual(try v5.fetchAudioPresets().filter(\.isBuiltIn).count, 4)
+
+        // Built-in presets cannot be deleted
+        try v5.deleteCustomVideoPreset(id: "builtin.video.standard")
+        try v5.deleteCustomAudioPreset(id: "builtin.audio.standard")
+        XCTAssertTrue(try v5.fetchVideoPresets().contains { $0.id == "builtin.video.standard" })
+        XCTAssertTrue(try v5.fetchAudioPresets().contains { $0.id == "builtin.audio.standard" })
+
+        // Custom preset CRUD + per-video persistence
+        let customV = VideoPreset(name: "Nephro Slides", isBuiltIn: false, state: VideoStudioState(adjustments: VideoAdjustmentState(contrast: 15, sharpen: 0.4)))
+        try v5.saveCustomVideoPreset(customV)
+        try v5.renameCustomVideoPreset(id: customV.id, newName: "Nephro Slides Pro")
+        XCTAssertTrue(try v5.fetchVideoPresets().contains { $0.id == customV.id && $0.name == "Nephro Slides Pro" })
+
+        try v5.saveVideoStudioPreference(mediaKey: "file:///tmp/vid.mp4", presetID: customV.id, state: customV.state)
+        XCTAssertEqual(try v5.fetchVideoStudioPreference(mediaKey: "file:///tmp/vid.mp4")?.state.adjustments.contrast, 15)
+
+        try v5.saveZoomPersistencePolicy(.perVideo)
+        XCTAssertEqual(try v5.loadZoomPersistencePolicy(), .perVideo)
+
+        let customA = AudioPreset(name: "Quiet Voice", isBuiltIn: false, state: AudioProcessingState(speechClarity: .strong, isVolumeNormalizationEnabled: true))
+        try v5.saveCustomAudioPreset(customA)
+        try v5.saveAudioStudioPreference(mediaKey: "file:///tmp/vid.mp4", presetID: customA.id, state: customA.state)
+        XCTAssertEqual(try v5.fetchAudioStudioPreference(mediaKey: "file:///tmp/vid.mp4")?.state.speechClarity, .strong)
+        XCTAssertTrue(try v5.fetchAudioStudioPreference(mediaKey: "file:///tmp/vid.mp4")?.state.isVolumeNormalizationEnabled == true)
     }
 }

@@ -153,6 +153,92 @@ struct Phase1Bench {
                          resizeWallSec * 1000.0, resizeCPUPct, currentRSSMB(), resizeDiag.droppedFrameCount))
         }
 
+        // Phase 5 Controlled Benchmarks: Zoom + Pan + Color + Audio DSP + Dual Subtitles
+        print("--- Phase 5 Video & Audio Studio Release Benchmarks ---")
+        let h264 = corpusDir.appendingPathComponent("sample_h264_aac.mp4")
+        let mkv = corpusDir.appendingPathComponent("sample_multitrack.mkv")
+        let fourK = corpusDir.appendingPathComponent("sample_4k_60fps.mp4")
+
+        if FileManager.default.fileExists(atPath: h264.path) {
+            try await session.load(media: MediaDescriptor(url: h264))
+            await waitForDecodedVideo(session: session, timeoutSec: 4.0)
+            let filterT0 = DispatchTime.now().uptimeNanoseconds
+            try await session.applyVideoTransform(
+                VideoTransformState(zoom: ZoomState(mode: .custom, scale: 2.0), pan: PanState(x: 0.1, y: -0.05)),
+                canvasAspectRatio: 16.0 / 9.0
+            )
+            try await session.applyVideoAdjustments(VideoAdjustmentState(brightness: 4, contrast: 12, saturation: 6, gamma: 2, sharpen: 0.35))
+            let filterMs = Double(DispatchTime.now().uptimeNanoseconds - filterT0) / 1_000_000.0
+
+            let c0 = processCPUTimeSeconds()
+            let w0 = DispatchTime.now().uptimeNanoseconds
+            try? await Task.sleep(for: .seconds(2.0))
+            let c1 = processCPUTimeSeconds()
+            let wSec = Double(DispatchTime.now().uptimeNanoseconds - w0) / 1_000_000_000.0
+            let d = await session.currentDiagnostics()
+            print(String(format: "[1080p Zoom 2.0x + Color + Sharpen] filterApply=%.2fms cpu=%.1f%% rss=%.2fMB hwdec=%@ dropped=%lld",
+                         filterMs, ((c1 - c0) / wSec) * 100.0, currentRSSMB(), d.hwdecCurrent, d.droppedFrameCount))
+
+            // Audio DSP (10-band EQ + Speech Clarity + dynaudnorm + afftdn)
+            var fullAudio = AudioPreset.builtInPresets.first { $0.id == "builtin.audio.lecture" }!.state
+            fullAudio.noiseReduction = .moderate
+            let afT0 = DispatchTime.now().uptimeNanoseconds
+            try await session.applyAudioProcessing(fullAudio)
+            let afMs = Double(DispatchTime.now().uptimeNanoseconds - afT0) / 1_000_000.0
+            let ac0 = processCPUTimeSeconds()
+            let aw0 = DispatchTime.now().uptimeNanoseconds
+            try? await Task.sleep(for: .seconds(2.0))
+            let ac1 = processCPUTimeSeconds()
+            let awSec = Double(DispatchTime.now().uptimeNanoseconds - aw0) / 1_000_000_000.0
+            let ad = await session.currentDiagnostics()
+            print(String(format: "[1080p Zoom 2.0x + Color + Full Audio DSP] afApply=%.2fms cpu=%.1f%% rss=%.2fMB dropped=%lld",
+                         afMs, ((ac1 - ac0) / awSec) * 100.0, currentRSSMB(), ad.droppedFrameCount))
+
+            try await session.applyVideoTransform(VideoTransformState(), canvasAspectRatio: 16.0 / 9.0)
+            try await session.applyVideoAdjustments(VideoAdjustmentState())
+            try await session.applyAudioProcessing(AudioProcessingState())
+        }
+
+        if FileManager.default.fileExists(atPath: fourK.path) {
+            try await session.load(media: MediaDescriptor(url: fourK))
+            await waitForDecodedVideo(session: session, timeoutSec: 4.0)
+            try await session.applyVideoTransform(
+                VideoTransformState(zoom: ZoomState(mode: .custom, scale: 1.5), pan: PanState(x: -0.05, y: 0.05)),
+                canvasAspectRatio: 16.0 / 9.0
+            )
+            let c0 = processCPUTimeSeconds()
+            let w0 = DispatchTime.now().uptimeNanoseconds
+            try? await Task.sleep(for: .seconds(2.0))
+            let c1 = processCPUTimeSeconds()
+            let wSec = Double(DispatchTime.now().uptimeNanoseconds - w0) / 1_000_000_000.0
+            let d = await session.currentDiagnostics()
+            print(String(format: "[4K60 Zoom 1.5x + Pan] cpu=%.1f%% rss=%.2fMB hwdec=%@ dropped=%lld",
+                         ((c1 - c0) / wSec) * 100.0, currentRSSMB(), d.hwdecCurrent, d.droppedFrameCount))
+            try await session.applyVideoTransform(VideoTransformState(), canvasAspectRatio: 16.0 / 9.0)
+        }
+
+        if FileManager.default.fileExists(atPath: mkv.path) {
+            try await session.load(media: MediaDescriptor(url: mkv))
+            await waitForDecodedVideo(session: session, timeoutSec: 4.0)
+            try await session.selectSubtitleTrack(TrackID(2), slot: .primary)
+            try await session.selectSubtitleTrack(TrackID(1), slot: .secondary)
+            try await session.applyVideoTransform(
+                VideoTransformState(zoom: ZoomState(mode: .custom, scale: 1.6), crop: CropState(leftPercent: 5, rightPercent: 5)),
+                canvasAspectRatio: 16.0 / 9.0
+            )
+            try await session.applyVideoAdjustments(VideoPreset.builtInPresets.first { $0.id == "builtin.video.lecture" }!.state.adjustments)
+            let c0 = processCPUTimeSeconds()
+            let w0 = DispatchTime.now().uptimeNanoseconds
+            try? await Task.sleep(for: .seconds(2.0))
+            let c1 = processCPUTimeSeconds()
+            let wSec = Double(DispatchTime.now().uptimeNanoseconds - w0) / 1_000_000_000.0
+            let d = await session.currentDiagnostics()
+            print(String(format: "[Dual Subtitles + Video Studio Active] cpu=%.1f%% rss=%.2fMB dropped=%lld",
+                         ((c1 - c0) / wSec) * 100.0, currentRSSMB(), d.droppedFrameCount))
+            try await session.applyVideoTransform(VideoTransformState(), canvasAspectRatio: 16.0 / 9.0)
+            try await session.applyVideoAdjustments(VideoAdjustmentState())
+        }
+
         await session.shutdown()
         window.close()
 

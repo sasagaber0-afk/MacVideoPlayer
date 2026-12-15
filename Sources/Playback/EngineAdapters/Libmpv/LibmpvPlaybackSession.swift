@@ -429,6 +429,126 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
         }
     }
 
+    // MARK: - Phase 5 Video Studio & Audio Studio
+
+    public func applyVideoTransform(_ transform: VideoTransformState, canvasAspectRatio: Double?) async throws {
+        try await onWorker {
+            // Unambiguous transform pipeline:
+            // 1. Flip (libavfilter hflip/vflip only when enabled; empty string restores zero-copy VideoToolbox)
+            let targetVF = transform.mpvFlipVideoFilter
+            if (self.getString("vf") ?? "") != targetVF {
+                try self.setString("vf", targetVF)
+            }
+            // 2. Rotation (0 / 90 / 180 / 270)
+            try self.setInt64("video-rotate", Int64(transform.rotation.rawValue))
+            // 3. Display crop
+            let cropStr = transform.crop.mpvVideoCropString
+            if (self.getString("video-crop") ?? "") != cropStr {
+                try self.setString("video-crop", cropStr)
+            }
+            // 4. Aspect ratio override
+            try self.setString("video-aspect-override", transform.aspectRatio.mpvAspectOverrideString)
+
+            // 5. Fit / Fill / Fit Width / Fit Height / 100% Original / Zoom
+            switch transform.zoom.mode {
+            case .fit:
+                try self.setString("video-unscaled", "no")
+                try self.setDouble("panscan", 0.0)
+                try self.setDouble("video-zoom", transform.zoom.mpvVideoZoom)
+            case .fill:
+                try self.setString("video-unscaled", "no")
+                try self.setDouble("panscan", 1.0)
+                try self.setDouble("video-zoom", transform.zoom.mpvVideoZoom)
+            case .original:
+                try self.setString("video-unscaled", "yes")
+                try self.setDouble("panscan", 0.0)
+                try self.setDouble("video-zoom", transform.zoom.mpvVideoZoom)
+            case .fitToWidth, .fitToHeight:
+                try self.setString("video-unscaled", "no")
+                try self.setDouble("panscan", 0.0)
+                let srcAspect = self.getDouble("video-params/aspect") ?? (16.0 / 9.0)
+                let canvasAspect = canvasAspectRatio ?? srcAspect
+                let axisMult = ZoomPanGeometry.effectiveZoomForFitMode(
+                    transform.zoom.mode,
+                    sourceAspect: srcAspect,
+                    canvasAspect: canvasAspect
+                ) ?? 1.0
+                let effectiveScale = axisMult * transform.zoom.clampedScale
+                try self.setDouble("video-zoom", log2(max(0.25, effectiveScale)))
+            case .custom:
+                try self.setString("video-unscaled", "no")
+                try self.setDouble("panscan", 0.0)
+                try self.setDouble("video-zoom", transform.zoom.mpvVideoZoom)
+            }
+
+            // 6. Clamped pan
+            let clampedPan = ZoomPanGeometry.clampedPan(
+                transform.pan,
+                forScale: transform.zoom.clampedScale,
+                mode: transform.zoom.mode
+            )
+            try self.setDouble("video-pan-x", clampedPan.x)
+            try self.setDouble("video-pan-y", clampedPan.y)
+        }
+    }
+
+    public func applyVideoAdjustments(_ adjustments: VideoAdjustmentState) async throws {
+        try await onWorker {
+            let clean = adjustments.clamped()
+            try self.setDouble("brightness", clean.brightness)
+            try self.setDouble("contrast", clean.contrast)
+            try self.setDouble("saturation", clean.saturation)
+            try self.setDouble("gamma", clean.gamma)
+            try self.setDouble("hue", clean.hue)
+            try self.setDouble("sharpen", clean.sharpen)
+        }
+    }
+
+    public func applyAudioProcessing(_ processing: AudioProcessingState) async throws {
+        try await onWorker {
+            try self.setString("audio-channels", processing.channelMode.mpvValue)
+            try self.setFlag("audio-pitch-correction", processing.isPitchPreserved)
+            self.currentState.isPitchPreserved = processing.isPitchPreserved
+
+            let graph = AudioFilterGraphBuilder.buildLavfiGraph(for: processing)
+            let rc = self.setPropertyStringRC("af", graph)
+            if rc < 0 {
+                throw PlaybackError.commandFailed("Audio filter graph rejected: \(self.errorMessage(rc))")
+            }
+            self.publishState(force: true)
+        }
+    }
+
+    public func availableAudioOutputDevices() async -> [AudioOutputDevice] {
+        await onWorkerValue {
+            let json = self.getString("audio-device-list") ?? "[]"
+            return AudioOutputDevice.parseMpvDeviceListJSON(json)
+        }
+    }
+
+    public func activeAudioOutputDeviceID() async -> String {
+        await onWorkerValue {
+            self.getString("audio-device") ?? "auto"
+        }
+    }
+
+    public func setAudioOutputDevice(_ deviceID: String) async throws {
+        try await onWorker {
+            let target = deviceID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolved = target.isEmpty ? "auto" : target
+            let devices = AudioOutputDevice.parseMpvDeviceListJSON(self.getString("audio-device-list") ?? "[]")
+            guard resolved == "auto" || devices.contains(where: { $0.id == resolved }) else {
+                _ = self.setPropertyStringRC("audio-device", "auto")
+                throw PlaybackError.commandFailed("Audio output device '\(resolved)' is unavailable; fell back to System Default.")
+            }
+            let rc = self.setPropertyStringRC("audio-device", resolved)
+            if rc < 0 {
+                _ = self.setPropertyStringRC("audio-device", "auto")
+                throw PlaybackError.commandFailed("Could not switch audio output to '\(resolved)' (\(self.errorMessage(rc))); fell back to System Default.")
+            }
+        }
+    }
+
     private static func mpvColor(hex: String, opacity: Double) -> String {
         let cleaned = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
         var r = "FF", g = "FF", b = "FF"

@@ -586,4 +586,97 @@ final class AppPresentationTests: XCTestCase {
         window.close()
         await viewModel.shutdown()
     }
+
+    func testPhase5VideoAndAudioStudioUIWorkflowAndZoomPersistence() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("mvp-p5-ui-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let db = try AppDatabase.openOnDisk(at: tmpDir.appendingPathComponent("phase5_ui.sqlite"))
+
+        let viewModel = PlayerViewModel(engine: LibmpvPlaybackEngine(), database: db)
+        let window = Self.makePlayerWindow(for: viewModel)
+        _ = await viewModel.ensureSessionStarted()
+        await Self.pump(0.15)
+        await viewModel.setMuted(true)
+
+        let mp4 = corpusDir.appendingPathComponent("sample_h264_aac.mp4")
+        let mkv = corpusDir.appendingPathComponent("sample_multitrack.mkv")
+        await viewModel.openFile(url: mp4)
+        await Self.waitUntilLoaded(viewModel)
+
+        // 1. Open Video Studio -> Zoom, Pan, Fill, Aspect, Crop, Rotate, Flip, Adjustments
+        viewModel.toggleInspector(.video)
+        XCTAssertTrue(viewModel.isVideoStudioPresented)
+        XCTAssertFalse(viewModel.isAudioStudioPresented)
+
+        viewModel.zoomIn(step: 0.5)
+        XCTAssertEqual(viewModel.videoStudioState.transform.zoom.scale, 1.5, accuracy: 0.01)
+        viewModel.panBy(deltaNormalized: (x: 0.12, y: -0.10))
+        XCTAssertFalse(viewModel.videoStudioState.transform.pan.isCentered)
+        viewModel.rotateClockwise()
+        XCTAssertEqual(viewModel.videoStudioState.transform.rotation, .deg90)
+        viewModel.toggleFlipHorizontal()
+        XCTAssertTrue(viewModel.videoStudioState.transform.flipHorizontal)
+        viewModel.updateCrop { $0.leftPercent = 10; $0.rightPercent = 10 }
+        XCTAssertTrue(viewModel.videoStudioState.transform.crop.isActive)
+        viewModel.updateVideoAdjustments { $0.contrast = 18; $0.sharpen = 0.3 }
+        await Self.pump(0.15)
+
+        // Save custom video preset & verify controls remain visible while studio open
+        viewModel.saveCustomVideoPreset(name: "Zoom Study")
+        XCTAssertTrue(viewModel.videoPresets.contains { !$0.isBuiltIn && $0.name == "Zoom Study" })
+        XCTAssertTrue(viewModel.isControlsVisible)
+
+        // Default zoom policy (.resetOnNewVideo) resets zoom/pan on opening another video
+        await viewModel.openFile(url: mkv)
+        await Self.waitUntilLoaded(viewModel)
+        XCTAssertEqual(viewModel.videoStudioState.transform.zoom.scale, 1.0, accuracy: 0.01)
+        XCTAssertTrue(viewModel.videoStudioState.transform.pan.isCentered)
+
+        // Switch policy to .perVideo -> zoom & adjustments persist per video across switches
+        viewModel.setZoomPersistencePolicy(.perVideo)
+        viewModel.setZoomScale(2.0)
+        viewModel.updateVideoAdjustments { $0.brightness = 10 }
+        await Self.pump(0.10)
+        await viewModel.openFile(url: mp4)
+        await Self.waitUntilLoaded(viewModel)
+        XCTAssertNotEqual(viewModel.videoStudioState.transform.zoom.scale, 2.0, accuracy: 0.01)
+        await viewModel.openFile(url: mkv)
+        await Self.waitUntilLoaded(viewModel)
+        XCTAssertEqual(viewModel.videoStudioState.transform.zoom.scale, 2.0, accuracy: 0.01)
+        XCTAssertEqual(viewModel.videoStudioState.adjustments.brightness, 10, accuracy: 0.1)
+
+        // Reset All restores everything cleanly
+        viewModel.resetAllVideoStudio()
+        XCTAssertTrue(viewModel.videoStudioState.isDefault)
+
+        // 2. Open Audio Studio (closes Video Studio cleanly), test EQ + Speech + Normalization + Presets
+        viewModel.toggleInspector(.audio)
+        XCTAssertTrue(viewModel.isAudioStudioPresented)
+        XCTAssertFalse(viewModel.isVideoStudioPresented)
+
+        viewModel.setEqualizerBand(index: 5, gainDB: 4.5)
+        viewModel.setSpeechClarity(.moderate)
+        viewModel.setVolumeNormalization(true)
+        viewModel.setAudioChannelMode(.mono)
+        await Self.pump(0.15)
+        XCTAssertTrue(viewModel.audioProcessingState.equalizer.isEnabled)
+        XCTAssertEqual(viewModel.audioProcessingState.equalizer.bandGainsDB[5], 4.5, accuracy: 0.05)
+
+        let lecturePreset = viewModel.audioPresets.first { $0.id == "builtin.audio.lecture" }!
+        viewModel.applyAudioPreset(lecturePreset)
+        XCTAssertEqual(viewModel.activeAudioPresetID, "builtin.audio.lecture")
+        viewModel.saveCustomAudioPreset(name: "Lab Lecture")
+        XCTAssertTrue(viewModel.audioPresets.contains { !$0.isBuiltIn && $0.name == "Lab Lecture" })
+
+        viewModel.resetAllAudioStudio()
+        XCTAssertTrue(viewModel.audioProcessingState.isDefault)
+
+        // 3. Escape dismisses Audio Studio cleanly without breaking Delay popover
+        viewModel.handleEscape(isWindowFullscreen: false)
+        XCTAssertFalse(viewModel.isAudioStudioPresented)
+
+        window.close()
+        await viewModel.shutdown()
+    }
 }

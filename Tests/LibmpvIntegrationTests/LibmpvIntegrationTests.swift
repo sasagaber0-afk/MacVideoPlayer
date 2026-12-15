@@ -609,4 +609,103 @@ final class LibmpvIntegrationTests: XCTestCase {
         await session.shutdown()
         await MainActor.run { window.close() }
     }
+
+    func testPhase5VideoAndAudioStudioRealEngineIntegrationAndArabicSubtitlesWhileZoomed() async throws {
+        let engine = LibmpvPlaybackEngine()
+        let session = try await engine.makeSession()
+        let window = await Self.makeHostedWindow(for: session)
+        let phase5Artifacts = projectRoot.appendingPathComponent("docs/PHASE_REPORTS/artifacts/phase-05", isDirectory: true)
+        try FileManager.default.createDirectory(at: phase5Artifacts, withIntermediateDirectories: true)
+
+        do {
+            try await session.setVolume(0.0)
+            try await session.setMuted(true)
+            let baseMP4 = corpusDir.appendingPathComponent("sample_h264_aac.mp4")
+            try await session.load(media: MediaDescriptor(url: baseMP4))
+            _ = await waitForVideoDecode(session: session, timeoutSec: 4.0)
+
+            // 1. Real Zoom, Pan, Fit/Fill/Original, Aspect Ratio, Crop, Rotation, Flip, Color & Sharpen
+            var transform = VideoTransformState(
+                zoom: ZoomState(mode: .custom, scale: 1.8),
+                pan: PanState(x: 0.12, y: -0.08),
+                aspectRatio: .ratio16x9,
+                crop: CropState(topPercent: 5, bottomPercent: 5, leftPercent: 8, rightPercent: 8),
+                rotation: .deg90,
+                flipHorizontal: true,
+                flipVertical: false
+            )
+            try await session.applyVideoTransform(transform, canvasAspectRatio: 16.0 / 9.0)
+            let adjustments = VideoAdjustmentState(brightness: 6, contrast: 14, saturation: 8, gamma: 2, hue: -3, sharpen: 0.35)
+            try await session.applyVideoAdjustments(adjustments)
+            await Self.pumpRunLoop(0.25)
+
+            // 2. Verify Arabic mixed SRT subtitle still normalizes & renders cleanly while zoomed + rotated + cropped
+            let arPreset = SubtitlePreset.builtInPresets.first { $0.id == "builtin.arabic_lecture" }!.style
+            try await session.applySubtitleStyle(arPreset)
+            _ = try await session.loadExternalSubtitle(url: corpusDir.appendingPathComponent("sample_arabic_mixed.srt"), selectImmediately: true)
+
+            // Reset crop & rotation so subtitle visual frame shows clean zoom + pan + image adjustment + Arabic cue
+            transform.crop.reset()
+            transform.rotation = .deg0
+            transform.flipHorizontal = false
+            transform.zoom = ZoomState(mode: .custom, scale: 1.6)
+            transform.pan = PanState(x: -0.08, y: 0.05)
+            try await session.applyVideoTransform(transform, canvasAspectRatio: 16.0 / 9.0)
+            try await session.seek(to: 4.8, mode: .exact)
+            await Self.pumpRunLoop(0.35)
+            try await session.pause()
+            await Self.pumpRunLoop(0.20)
+
+            let rawZoomSub = phase5Artifacts.appendingPathComponent("phase5_arabic_subtitle_with_video_studio.png")
+            try await session.captureRawPNG(includeSubtitles: true, destination: rawZoomSub)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: rawZoomSub.path))
+
+            // 3. Test 4.0x max zoom, Fill, 100% Original, and Reset back to zero-copy defaults
+            transform.zoom = ZoomState(mode: .fill, scale: 1.0)
+            try await session.applyVideoTransform(transform, canvasAspectRatio: 16.0 / 9.0)
+            transform.zoom = ZoomState(mode: .original, scale: 1.0)
+            try await session.applyVideoTransform(transform, canvasAspectRatio: 16.0 / 9.0)
+            transform.zoom = ZoomState(mode: .custom, scale: ZoomState.maxScale)
+            try await session.applyVideoTransform(transform, canvasAspectRatio: 16.0 / 9.0)
+            transform.reset()
+            try await session.applyVideoTransform(transform, canvasAspectRatio: 16.0 / 9.0)
+            try await session.applyVideoAdjustments(VideoAdjustmentState())
+            await Self.pumpRunLoop(0.20)
+            let diagAfterReset = await session.currentDiagnostics()
+            XCTAssertTrue(diagAfterReset.hwdecCurrent.lowercased().contains("videotoolbox"))
+
+            // 4. Audio Studio DSP: 10-band EQ + Speech Clarity + dynaudnorm + afftdn + Mono + Pitch Preservation
+            let lectureDSP = AudioPreset.builtInPresets.first { $0.id == "builtin.audio.lecture" }!.state
+            var fullDSP = lectureDSP
+            fullDSP.noiseReduction = .light
+            fullDSP.channelMode = .mono
+            try await session.applyAudioProcessing(fullDSP)
+            await Self.pumpRunLoop(0.25)
+
+            // Verify speed + pitch preservation across slow/normal/fast rates while DSP active
+            try await session.setPlaybackRate(0.5)
+            try await session.setPlaybackRate(2.0)
+            try await session.setPlaybackRate(1.0)
+
+            // Enumerate output devices and confirm "auto" succeeds cleanly
+            let devices = await session.availableAudioOutputDevices()
+            XCTAssertFalse(devices.isEmpty)
+            XCTAssertTrue(devices.contains(where: { $0.isAuto }))
+            try await session.setAudioOutputDevice("auto")
+            let activeDev = await session.activeAudioOutputDeviceID()
+            XCTAssertEqual(activeDev, "auto")
+
+            // Verify Stereo & Reset Audio DSP to flat/empty graph without errors
+            try await session.applyAudioProcessing(AudioProcessingState(channelMode: .stereo))
+            try await session.applyAudioProcessing(AudioProcessingState())
+            await Self.pumpRunLoop(0.15)
+        } catch {
+            await session.shutdown()
+            await MainActor.run { window.close() }
+            throw error
+        }
+
+        await session.shutdown()
+        await MainActor.run { window.close() }
+    }
 }

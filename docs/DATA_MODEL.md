@@ -90,7 +90,7 @@ erDiagram
 | `VideoPreference` | `id: TEXT (UUID)` | `scopeKind` (`media`/`profile`/`global`), `mediaItemId?`, `profileId?`, `presetName`, `brightness`, `contrast`, `saturation`, `gamma`, `hue`, `sharpness`, `zoomFactor`, `panX`, `panY`, `aspectRatioOverride`, `rotationDegrees`, `cropRectString?`, `flipHorizontal`, `flipVertical` | Unique constraint per `(scopeKind, mediaItemId, profileId)` |
 | `PlaybackProfile` | `id: TEXT (UUID)` | `name` (`Cinema`/`Lecture`/`Medical Study`/`Minimal`/`Custom`), `isBuiltIn`, `defaultSpeed`, `seekForwardSec`, `seekBackwardSec`, `preferredLayoutMode`, `panelsStateJSON`, `updatedAt` | Referenced by scoped preference tables |
 | `StudyProfile` | `id: TEXT (UUID)` | `name`, `defaultSpeedPresetsJSON`, `blindReviewEnabled`, `autoPauseOnNote`, `preferredPanelsJSON`, `skipIntroSec?`, `skipOutroSec?`, `updatedAt` | Never overwrites per-video notes/bookmarks |
-| `UserSetting` | `key: TEXT (PK)` | `valueJSON`, `updatedAt` | Appearance, accent color, shortcuts, watched folders config, cache limits |
+| `UserSetting` | `key: TEXT (PK)` | `valueJSON`, `updatedAt` | Appearance, accent color, shortcuts, watched folders config, cache limits; Phase 4–5 also store `subtitle_presets`, `video_subtitle_styles`, `video_presets`, `video_studio_preferences`, `audio_presets`, `audio_studio_preferences`, `zoom_persistence_policy_v1`, and profile payloads via GRDB migrations `v1`–`v5` |
 
 ---
 

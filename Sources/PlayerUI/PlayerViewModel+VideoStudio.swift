@@ -1,0 +1,372 @@
+import Domain
+import Foundation
+import Persistence
+import Playback
+
+extension PlayerViewModel {
+    public var currentCanvasAspectRatio: Double? {
+        guard canvasSize.width > 10, canvasSize.height > 10 else { return nil }
+        return Double(canvasSize.width / canvasSize.height)
+    }
+
+    public var isVideoStyleModifiedFromPreset: Bool {
+        guard let presetID = activeVideoPresetID,
+              let preset = videoPresets.first(where: { $0.id == presetID }) else {
+            return false
+        }
+        return preset.state != videoStudioState
+    }
+
+    public func loadVideoStudioState(for url: URL? = nil) async {
+        if let presets = try? database?.fetchVideoPresets(), !presets.isEmpty {
+            videoPresets = presets
+        } else {
+            videoPresets = VideoPreset.builtInPresets
+        }
+        if let policy = try? database?.loadZoomPersistencePolicy() {
+            zoomPersistencePolicy = policy
+        }
+
+        let profile = (try? database?.loadProfileVideoStudioState()) ?? ("builtin.video.standard", VideoStudioState())
+        var resolvedPresetID: String?
+        var resolvedState: VideoStudioState
+
+        switch zoomPersistencePolicy {
+        case .resetOnNewVideo:
+            if let url,
+               let perVideo = try? database?.fetchVideoStudioPreference(mediaKey: url.absoluteString) {
+                resolvedPresetID = perVideo.presetID
+                resolvedState = perVideo.state
+            } else {
+                resolvedPresetID = profile.presetID
+                resolvedState = profile.state
+            }
+            // Always reset zoom & pan when opening another video unless user explicitly opted into perVideo/profile zoom persistence.
+            resolvedState.transform.zoom = ZoomState()
+            resolvedState.transform.pan = PanState()
+        case .perVideo:
+            if let url,
+               let perVideo = try? database?.fetchVideoStudioPreference(mediaKey: url.absoluteString) {
+                resolvedPresetID = perVideo.presetID
+                resolvedState = perVideo.state
+            } else {
+                resolvedPresetID = "builtin.video.standard"
+                resolvedState = VideoStudioState()
+            }
+        case .profile:
+            resolvedPresetID = profile.presetID
+            resolvedState = profile.state
+        }
+
+        activeVideoPresetID = resolvedPresetID
+        videoStudioState = resolvedState
+        await applyVideoStudioToEngine(resolvedState)
+    }
+
+    public func setZoomPersistencePolicy(_ policy: ZoomPersistencePolicy) {
+        zoomPersistencePolicy = policy
+        try? database?.saveZoomPersistencePolicy(policy)
+        if policy == .profile {
+            try? database?.saveProfileVideoStudioState(presetID: activeVideoPresetID, state: videoStudioState)
+        } else if policy == .perVideo {
+            persistCurrentVideoStudioState()
+        }
+        showHUD(symbol: "arrow.triangle.2.circlepath", text: "Zoom Policy: \(policy.displayTitle)")
+    }
+
+    public func zoomIn(step: Double = ZoomState.defaultStep, anchorNormalized: (x: Double, y: Double)? = nil) {
+        let next = ZoomState.clamp(videoStudioState.transform.zoom.scale + step)
+        setZoomScale(next, anchorNormalized: anchorNormalized, showBadgeHUD: true)
+    }
+
+    public func zoomOut(step: Double = ZoomState.defaultStep, anchorNormalized: (x: Double, y: Double)? = nil) {
+        let next = ZoomState.clamp(videoStudioState.transform.zoom.scale - step)
+        setZoomScale(next, anchorNormalized: anchorNormalized, showBadgeHUD: true)
+    }
+
+    public func setZoomScale(
+        _ scale: Double,
+        anchorNormalized: (x: Double, y: Double)? = nil,
+        showBadgeHUD: Bool = false
+    ) {
+        let oldScale = videoStudioState.transform.zoom.scale
+        let clampedScale = ZoomState.clamp(scale)
+        var next = videoStudioState
+        let anchor = anchorNormalized ?? (0.5, 0.5)
+        let targetMode: ZoomPresetMode = (abs(clampedScale - 1.0) < 0.005 && (next.transform.zoom.mode == .custom || next.transform.zoom.mode == .fit))
+            ? .fit
+            : (next.transform.zoom.mode == .fit && abs(clampedScale - 1.0) >= 0.005 ? .custom : next.transform.zoom.mode)
+        next.transform.zoom = ZoomState(mode: targetMode, scale: clampedScale)
+        next.transform.pan = ZoomPanGeometry.zoomAroundAnchor(
+            currentScale: oldScale,
+            newScale: clampedScale,
+            currentPan: next.transform.pan,
+            anchorNormalized: anchor,
+            mode: targetMode
+        )
+        commitVideoStudioState(next)
+        if showBadgeHUD {
+            showHUD(symbol: "magnifyingglass", text: "Zoom \(next.transform.zoom.percentageLabel)")
+        }
+    }
+
+    public func setZoomMode(_ mode: ZoomPresetMode) {
+        var next = videoStudioState
+        switch mode {
+        case .fit:
+            next.transform.zoom = ZoomState(mode: .fit, scale: 1.0)
+            next.transform.pan = PanState()
+        case .fill:
+            next.transform.zoom = ZoomState(mode: .fill, scale: 1.0)
+            next.transform.pan = ZoomPanGeometry.clampedPan(next.transform.pan, forScale: 1.0, mode: .fill)
+        case .fitToWidth, .fitToHeight:
+            next.transform.zoom = ZoomState(mode: mode, scale: 1.0)
+            next.transform.pan = PanState()
+        case .original:
+            next.transform.zoom = ZoomState(mode: .original, scale: 1.0)
+            next.transform.pan = ZoomPanGeometry.clampedPan(next.transform.pan, forScale: 1.0, mode: .original)
+        case .custom:
+            next.transform.zoom.mode = .custom
+        }
+        commitVideoStudioState(next)
+        showHUD(symbol: "arrow.up.left.and.arrow.down.right", text: mode.displayTitle)
+    }
+
+    public func panBy(deltaNormalized: (x: Double, y: Double)) {
+        var next = videoStudioState
+        let raw = PanState(
+            x: next.transform.pan.x + deltaNormalized.x,
+            y: next.transform.pan.y + deltaNormalized.y
+        )
+        next.transform.pan = ZoomPanGeometry.clampedPan(
+            raw,
+            forScale: next.transform.zoom.scale,
+            mode: next.transform.zoom.mode
+        )
+        commitVideoStudioState(next)
+    }
+
+    public func setPan(_ pan: PanState) {
+        var next = videoStudioState
+        next.transform.pan = ZoomPanGeometry.clampedPan(
+            pan,
+            forScale: next.transform.zoom.scale,
+            mode: next.transform.zoom.mode
+        )
+        commitVideoStudioState(next)
+    }
+
+    public func resetPan() {
+        var next = videoStudioState
+        next.transform.pan = PanState()
+        commitVideoStudioState(next)
+        showHUD(symbol: "viewfinder", text: "Pan Centered")
+    }
+
+    public func resetZoomAndPan() {
+        var next = videoStudioState
+        next.transform.zoom = ZoomState(mode: .fit, scale: 1.0)
+        next.transform.pan = PanState()
+        commitVideoStudioState(next)
+        showHUD(symbol: "1.magnifyingglass", text: "Zoom Reset (Fit)")
+    }
+
+    public func setAspectRatio(_ aspect: AspectRatioMode) {
+        var next = videoStudioState
+        next.transform.aspectRatio = aspect
+        commitVideoStudioState(next)
+        showHUD(symbol: "aspectratio", text: "Aspect: \(aspect.displayTitle)")
+    }
+
+    public func updateCrop(_ mutate: (inout CropState) -> Void) {
+        var next = videoStudioState
+        var crop = next.transform.crop
+        mutate(&crop)
+        next.transform.crop = crop.clamped()
+        commitVideoStudioState(next)
+    }
+
+    public func resetCrop() {
+        var next = videoStudioState
+        next.transform.crop.reset()
+        commitVideoStudioState(next)
+        showHUD(symbol: "crop", text: "Crop Reset")
+    }
+
+    public func rotateClockwise() {
+        setRotation(videoStudioState.transform.rotation.rotatedClockwise())
+    }
+
+    public func rotateCounterclockwise() {
+        setRotation(videoStudioState.transform.rotation.rotatedCounterclockwise())
+    }
+
+    public func setRotation(_ rotation: VideoRotation) {
+        var next = videoStudioState
+        next.transform.rotation = rotation
+        commitVideoStudioState(next)
+        showHUD(symbol: "rotate.right", text: "Rotation \(rotation.displayTitle)")
+    }
+
+    public func toggleFlipHorizontal() {
+        var next = videoStudioState
+        next.transform.flipHorizontal.toggle()
+        commitVideoStudioState(next)
+        showHUD(symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right", text: next.transform.flipHorizontal ? "Flipped Horizontally" : "Horizontal Flip Off")
+    }
+
+    public func toggleFlipVertical() {
+        var next = videoStudioState
+        next.transform.flipVertical.toggle()
+        commitVideoStudioState(next)
+        showHUD(symbol: "arrow.up.and.down.righttriangle.up.righttriangle.down", text: next.transform.flipVertical ? "Flipped Vertically" : "Vertical Flip Off")
+    }
+
+    public func updateVideoAdjustments(_ mutate: (inout VideoAdjustmentState) -> Void) {
+        var next = videoStudioState
+        var adj = next.adjustments
+        mutate(&adj)
+        next.adjustments = adj.clamped()
+        commitVideoStudioState(next)
+    }
+
+    public func resetVideoAdjustments() {
+        var next = videoStudioState
+        next.adjustments.reset()
+        commitVideoStudioState(next)
+        showHUD(symbol: "slider.horizontal.3", text: "Image Adjustments Reset")
+    }
+
+    public func resetAllVideoStudio() {
+        if let key = currentMediaKey {
+            try? database?.deleteVideoStudioPreference(mediaKey: key)
+        }
+        activeVideoPresetID = "builtin.video.standard"
+        let clean = VideoStudioState()
+        videoStudioState = clean
+        Task {
+            await applyVideoStudioToEngine(clean)
+        }
+        if zoomPersistencePolicy == .profile {
+            try? database?.saveProfileVideoStudioState(presetID: activeVideoPresetID, state: clean)
+        }
+        showHUD(symbol: "arrow.counterclockwise", text: "Video Restored to Original")
+    }
+
+    public func applyVideoPreset(_ preset: VideoPreset) {
+        activeVideoPresetID = preset.id
+        videoStudioState = preset.state
+        Task {
+            await applyVideoStudioToEngine(preset.state)
+        }
+        persistCurrentVideoStudioState()
+        showHUD(symbol: "tv", text: "Video Preset: \(preset.name)")
+    }
+
+    public func saveCustomVideoPreset(name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let preset = VideoPreset(name: trimmed, isBuiltIn: false, state: videoStudioState)
+        try? database?.saveCustomVideoPreset(preset)
+        if let updated = try? database?.fetchVideoPresets() {
+            videoPresets = updated
+        }
+        activeVideoPresetID = preset.id
+        persistCurrentVideoStudioState()
+        showHUD(symbol: "bookmark.fill", text: "Saved Video Preset: \(trimmed)")
+    }
+
+    public func renameCustomVideoPreset(id: String, newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        try? database?.renameCustomVideoPreset(id: id, newName: trimmed)
+        if let updated = try? database?.fetchVideoPresets() {
+            videoPresets = updated
+        }
+    }
+
+    public func deleteCustomVideoPreset(id: String) {
+        try? database?.deleteCustomVideoPreset(id: id)
+        if activeVideoPresetID == id {
+            activeVideoPresetID = nil
+        }
+        if let updated = try? database?.fetchVideoPresets() {
+            videoPresets = updated
+        }
+    }
+
+    public func restoreBuiltInVideoPresets() {
+        try? database?.restoreBuiltInVideoPresets()
+        if let updated = try? database?.fetchVideoPresets() {
+            videoPresets = updated
+        }
+        showHUD(symbol: "arrow.counterclockwise", text: "Built-in Video Presets Restored")
+    }
+
+    public func saveCurrentVideoStateAsProfile() {
+        try? database?.saveProfileVideoStudioState(presetID: activeVideoPresetID, state: videoStudioState)
+        showHUD(symbol: "person.crop.circle.badge.checkmark", text: "Saved Default Video Profile")
+    }
+
+    public func updateCanvasSize(_ size: CGSize) {
+        guard size.width > 10, size.height > 10 else { return }
+        if abs(canvasSize.width - size.width) < 1 && abs(canvasSize.height - size.height) < 1 {
+            return
+        }
+        canvasSize = size
+        if videoStudioState.transform.zoom.mode == .fitToWidth || videoStudioState.transform.zoom.mode == .fitToHeight {
+            let current = videoStudioState
+            Task {
+                await applyVideoStudioToEngine(current)
+            }
+        }
+    }
+
+    private func commitVideoStudioState(_ next: VideoStudioState) {
+        let old = videoStudioState
+        videoStudioState = next
+        persistCurrentVideoStudioState()
+        let transformChanged = old.transform != next.transform
+        let adjustmentsChanged = old.adjustments != next.adjustments
+        let aspect = currentCanvasAspectRatio
+        Task {
+            if transformChanged {
+                do {
+                    try await session?.applyVideoTransform(next.transform, canvasAspectRatio: aspect)
+                } catch {
+                    self.lastErrorBanner = error.localizedDescription
+                }
+            }
+            if adjustmentsChanged {
+                do {
+                    try await session?.applyVideoAdjustments(next.adjustments)
+                } catch {
+                    self.lastErrorBanner = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func applyVideoStudioToEngine(_ state: VideoStudioState) async {
+        do {
+            try await session?.applyVideoTransform(state.transform, canvasAspectRatio: currentCanvasAspectRatio)
+            try await session?.applyVideoAdjustments(state.adjustments)
+        } catch {
+            lastErrorBanner = error.localizedDescription
+        }
+    }
+
+    private func persistCurrentVideoStudioState() {
+        if zoomPersistencePolicy == .profile {
+            try? database?.saveProfileVideoStudioState(presetID: activeVideoPresetID, state: videoStudioState)
+        }
+        guard let key = currentMediaKey else { return }
+        var stateToSave = videoStudioState
+        if zoomPersistencePolicy == .resetOnNewVideo {
+            // Keep adjustments/aspect/crop/rotation per-video, while not carrying zoom/pan unless policy permits.
+            stateToSave.transform.zoom = ZoomState()
+            stateToSave.transform.pan = PanState()
+        }
+        try? database?.saveVideoStudioPreference(mediaKey: key, presetID: activeVideoPresetID, state: stateToSave)
+    }
+}

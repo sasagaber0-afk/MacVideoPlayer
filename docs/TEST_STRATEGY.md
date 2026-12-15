@@ -65,6 +65,8 @@ Tracked via `Spike/TestCorpus/generate_corpus.sh` and `Spike/TestCorpus/MANIFEST
 
 ## 4. Performance & Reliability Baseline Policy
 
+*Note (Phase 5):* Automated test coverage now spans 31 tests across `DomainAndPersistenceTests` (16), `LibmpvIntegrationTests` (8), and `AppPresentationTests` (7), plus `Phase1Bench` Release benchmarks with `caffeinate -d -i` display-awake execution.
+
 Targets are anchored to real Phase 0/1 measurements on Apple M1 (8 GB) rather than arbitrary guesses:
 - Track cold launch time, open-to-first-frame latency, accurate seek latency, 1080p/4K CPU % and VideoToolbox activation, RSS delta across repeated open/close cycles, and 87-minute long-playback stability.
 - Any >20% regression against established Phase 1 baselines blocks subsequent phase gates until investigated.

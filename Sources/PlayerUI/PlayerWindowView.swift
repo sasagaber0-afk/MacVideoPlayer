@@ -34,6 +34,8 @@ public struct PlayerWindowView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var systemColorScheme
     @State private var isDropTargeted = false
+    @State private var dragStartPan: PanState?
+    @State private var magnifyStartScale: Double?
 
     public init(
         viewModel: PlayerViewModel,
@@ -65,6 +67,16 @@ public struct PlayerWindowView: View {
 
             if viewModel.isSubtitleStudioPresented && viewModel.layoutMode != .minimal {
                 SubtitleStudioView(viewModel: viewModel)
+                    .transition(.move(edge: .trailing))
+            }
+
+            if viewModel.isVideoStudioPresented && viewModel.layoutMode != .minimal {
+                VideoStudioView(viewModel: viewModel)
+                    .transition(.move(edge: .trailing))
+            }
+
+            if viewModel.isAudioStudioPresented && viewModel.layoutMode != .minimal {
+                AudioStudioView(viewModel: viewModel)
                     .transition(.move(edge: .trailing))
             }
 
@@ -121,10 +133,7 @@ public struct PlayerWindowView: View {
 
                 Button {
                     withAnimation(MVPDesignTokens.Motion.interactiveSpring(reduceMotion: reduceMotion)) {
-                        viewModel.isSubtitleStudioPresented.toggle()
-                        if viewModel.isSubtitleStudioPresented {
-                            viewModel.isQueuePresented = false
-                        }
+                        viewModel.toggleInspector(.subtitle)
                     }
                 } label: {
                     Label("Subtitle Studio", systemImage: "textformat.size")
@@ -134,10 +143,27 @@ public struct PlayerWindowView: View {
 
                 Button {
                     withAnimation(MVPDesignTokens.Motion.interactiveSpring(reduceMotion: reduceMotion)) {
-                        viewModel.isQueuePresented.toggle()
-                        if viewModel.isQueuePresented {
-                            viewModel.isSubtitleStudioPresented = false
-                        }
+                        viewModel.toggleInspector(.video)
+                    }
+                } label: {
+                    Label("Video Studio", systemImage: "slider.horizontal.3")
+                }
+                .help("Open Video Studio (⌥⌘V)")
+                .accessibilityIdentifier("toolbar.videoStudio")
+
+                Button {
+                    withAnimation(MVPDesignTokens.Motion.interactiveSpring(reduceMotion: reduceMotion)) {
+                        viewModel.toggleInspector(.audio)
+                    }
+                } label: {
+                    Label("Audio Studio", systemImage: "waveform")
+                }
+                .help("Open Audio Studio (⌥⌘A)")
+                .accessibilityIdentifier("toolbar.audioStudio")
+
+                Button {
+                    withAnimation(MVPDesignTokens.Motion.interactiveSpring(reduceMotion: reduceMotion)) {
+                        viewModel.toggleInspector(.queue)
                     }
                 } label: {
                     Label("Queue", systemImage: "list.and.film")
@@ -178,98 +204,173 @@ public struct PlayerWindowView: View {
     }
 
     private var mainCanvasArea: some View {
-        ZStack(alignment: .bottom) {
-            Color.black.ignoresSafeArea()
+        let zoom = viewModel.videoStudioState.transform.zoom
+        let pan = viewModel.videoStudioState.transform.pan
+        let isZoomedOrPanned = abs(zoom.scale - 1.0) >= 0.01 || zoom.mode != .fit || !pan.isCentered
+        let canPanOnCanvas = zoom.scale > 1.001 || zoom.mode == .fill || zoom.mode == .original || zoom.mode == .fitToWidth || zoom.mode == .fitToHeight
 
-            if let renderHost = viewModel.renderHost {
-                VideoSurfaceContainerView(renderHost: renderHost)
-                    .ignoresSafeArea()
-            }
+        return GeometryReader { geo in
+            ZStack(alignment: .bottom) {
+                Color.black.ignoresSafeArea()
 
-            if viewModel.state.media == nil {
-                Color(nsColor: .windowBackgroundColor).ignoresSafeArea()
-            } else if viewModel.renderHost != nil {
-                // Transparent pointer catcher purely on canvas area below controls
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onContinuousHover { phase in
-                        switch phase {
-                        case .active:
+                if let renderHost = viewModel.renderHost {
+                    VideoSurfaceContainerView(renderHost: renderHost)
+                        .ignoresSafeArea()
+                }
+
+                if viewModel.state.media == nil {
+                    Color(nsColor: .windowBackgroundColor).ignoresSafeArea()
+                } else if viewModel.renderHost != nil {
+                    // Transparent pointer catcher purely on canvas area below controls
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onContinuousHover { phase in
+                            switch phase {
+                            case .active:
+                                viewModel.notifyUserActivity(showControls: true)
+                            case .ended:
+                                break
+                            }
+                        }
+                        .gesture(
+                            DragGesture(minimumDistance: 6)
+                                .onChanged { value in
+                                    guard canPanOnCanvas else { return }
+                                    if dragStartPan == nil {
+                                        dragStartPan = viewModel.videoStudioState.transform.pan
+                                    }
+                                    guard let start = dragStartPan else { return }
+                                    let w = max(200.0, Double(geo.size.width))
+                                    let h = max(200.0, Double(geo.size.height))
+                                    // Moving pointer right reveals left side of zoomed video if mpv pan-x increases cleanly, or moves image with finger:
+                                    let dx = Double(value.translation.width) / w
+                                    let dy = Double(value.translation.height) / h
+                                    viewModel.setPan(PanState(x: start.x + dx, y: start.y + dy))
+                                }
+                                .onEnded { _ in
+                                    dragStartPan = nil
+                                }
+                        )
+                        .simultaneousGesture(
+                            MagnifyGesture()
+                                .onChanged { value in
+                                    if magnifyStartScale == nil {
+                                        magnifyStartScale = viewModel.videoStudioState.transform.zoom.scale
+                                    }
+                                    guard let base = magnifyStartScale else { return }
+                                    viewModel.setZoomScale(base * value.magnification)
+                                }
+                                .onEnded { _ in
+                                    magnifyStartScale = nil
+                                }
+                        )
+                        .onTapGesture(count: 2) {
+                            if viewModel.preferences.doubleClickTogglesFullscreen {
+                                NSApp.keyWindow?.toggleFullScreen(nil)
+                            }
+                        }
+                        .onTapGesture(count: 1) {
                             viewModel.notifyUserActivity(showControls: true)
-                        case .ended:
-                            break
                         }
-                    }
-                    .onTapGesture(count: 2) {
-                        if viewModel.preferences.doubleClickTogglesFullscreen {
-                            NSApp.keyWindow?.toggleFullScreen(nil)
+                        .contextMenu {
+                            canvasContextMenu
                         }
-                    }
-                    .onTapGesture(count: 1) {
-                        viewModel.notifyUserActivity(showControls: true)
-                    }
-                    .contextMenu {
-                        canvasContextMenu
-                    }
-            }
+                }
 
-            if viewModel.state.media == nil {
-                emptyStateView
-            }
+                if viewModel.state.media == nil {
+                    emptyStateView
+                }
 
-            if viewModel.state.status == .loading || viewModel.state.status == .buffering {
-                ProgressView()
-                    .controlSize(.regular)
-                    .padding(MVPDesignTokens.Spacing.md)
-                    .mvpGlassSurface(in: Circle(), interactive: false)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-                    .allowsHitTesting(false)
-            }
+                if viewModel.state.status == .loading || viewModel.state.status == .buffering {
+                    ProgressView()
+                        .controlSize(.regular)
+                        .padding(MVPDesignTokens.Spacing.md)
+                        .mvpGlassSurface(in: Circle(), interactive: false)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                        .allowsHitTesting(false)
+                }
 
-            if let hud = viewModel.hudMessage {
-                VStack {
-                    if #available(macOS 26.0, *) {
-                        GlassEffectContainer(spacing: 8) {
+                if viewModel.state.media != nil && isZoomedOrPanned {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            zoomStatusChip(zoom: zoom)
+                        }
+                        Spacer()
+                    }
+                    .padding(.top, viewModel.layoutMode == .standard ? 54 : 18)
+                    .padding(.trailing, MVPDesignTokens.Spacing.lg)
+                }
+
+                if let hud = viewModel.hudMessage {
+                    VStack {
+                        if #available(macOS 26.0, *) {
+                            GlassEffectContainer(spacing: 8) {
+                                TransientHUDChip(message: hud)
+                            }
+                        } else {
                             TransientHUDChip(message: hud)
                         }
-                    } else {
-                        TransientHUDChip(message: hud)
+                        Spacer()
                     }
-                    Spacer()
-                }
-                .padding(.top, viewModel.layoutMode == .standard ? 56 : 24)
-                .allowsHitTesting(false)
-                .transition(.opacity)
-            }
-
-            if let errorMessage = viewModel.lastErrorBanner {
-                errorOverlay(message: errorMessage)
-                    .padding(.bottom, 108)
-                    .padding(.horizontal, MVPDesignTokens.Spacing.xl)
-            }
-
-            if viewModel.state.media != nil && (viewModel.isControlsVisible || viewModel.state.status != .playing) {
-                FloatingTransportBarView(
-                    viewModel: viewModel,
-                    onOpenSubtitlePanel: onOpenSubtitlePanel,
-                    onToggleFullscreen: {
-                        NSApp.keyWindow?.toggleFullScreen(nil)
-                    }
-                )
-                .padding(.horizontal, MVPDesignTokens.Spacing.lg)
-                .padding(.bottom, MVPDesignTokens.Spacing.lg)
-                .transition(.opacity)
-            }
-
-            if isDropTargeted {
-                RoundedRectangle(cornerRadius: MVPDesignTokens.Radius.lg)
-                    .strokeBorder(Color.accentColor, lineWidth: 3)
-                    .background(Color.accentColor.opacity(0.10))
-                    .padding(MVPDesignTokens.Spacing.md)
+                    .padding(.top, viewModel.layoutMode == .standard ? 56 : 24)
                     .allowsHitTesting(false)
+                    .transition(.opacity)
+                }
+
+                if let errorMessage = viewModel.lastErrorBanner {
+                    errorOverlay(message: errorMessage)
+                        .padding(.bottom, 108)
+                        .padding(.horizontal, MVPDesignTokens.Spacing.xl)
+                }
+
+                if viewModel.state.media != nil && (viewModel.isControlsVisible || viewModel.state.status != .playing) {
+                    FloatingTransportBarView(
+                        viewModel: viewModel,
+                        onOpenSubtitlePanel: onOpenSubtitlePanel,
+                        onToggleFullscreen: {
+                            NSApp.keyWindow?.toggleFullScreen(nil)
+                        }
+                    )
+                    .padding(.horizontal, MVPDesignTokens.Spacing.lg)
+                    .padding(.bottom, MVPDesignTokens.Spacing.lg)
+                    .transition(.opacity)
+                }
+
+                if isDropTargeted {
+                    RoundedRectangle(cornerRadius: MVPDesignTokens.Radius.lg)
+                        .strokeBorder(Color.accentColor, lineWidth: 3)
+                        .background(Color.accentColor.opacity(0.10))
+                        .padding(MVPDesignTokens.Spacing.md)
+                        .allowsHitTesting(false)
+                }
             }
+            .onAppear { viewModel.updateCanvasSize(geo.size) }
+            .onChange(of: geo.size) { _, newSize in viewModel.updateCanvasSize(newSize) }
+            .animation(MVPDesignTokens.Motion.controlsFade(reduceMotion: reduceMotion), value: viewModel.isControlsVisible)
         }
-        .animation(MVPDesignTokens.Motion.controlsFade(reduceMotion: reduceMotion), value: viewModel.isControlsVisible)
+    }
+
+    private func zoomStatusChip(zoom: ZoomState) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.caption2.weight(.semibold))
+            Text(zoom.mode == .fit ? zoom.percentageLabel : "\(zoom.mode.displayTitle) \(zoom.percentageLabel)")
+                .font(.caption.monospacedDigit().weight(.semibold))
+            Button {
+                viewModel.resetZoomAndPan()
+            } label: {
+                Text("Reset")
+                    .font(.caption2.weight(.semibold))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Color.accentColor)
+            .accessibilityIdentifier("canvas.resetZoomChipButton")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .mvpGlassSurface(in: Capsule(), interactive: true)
+        .accessibilityIdentifier("canvas.zoomBadge")
     }
 
     @ViewBuilder

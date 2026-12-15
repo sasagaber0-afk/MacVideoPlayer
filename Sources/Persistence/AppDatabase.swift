@@ -173,6 +173,56 @@ public final class AppDatabase: @unchecked Sendable {
             }
         }
 
+        migrator.registerMigration("v5_phase5_audio_video_studio") { db in
+            try db.create(table: "video_presets") { t in
+                t.column("id", .text).primaryKey()
+                t.column("name", .text).notNull()
+                t.column("isBuiltIn", .boolean).notNull().defaults(to: false)
+                t.column("stateJSON", .text).notNull()
+                t.column("updatedAt", .datetime).notNull()
+            }
+
+            try db.create(table: "video_studio_preferences") { t in
+                t.column("mediaKey", .text).primaryKey()
+                t.column("presetID", .text)
+                t.column("stateJSON", .text).notNull()
+                t.column("updatedAt", .datetime).notNull()
+            }
+
+            try db.create(table: "audio_presets") { t in
+                t.column("id", .text).primaryKey()
+                t.column("name", .text).notNull()
+                t.column("isBuiltIn", .boolean).notNull().defaults(to: false)
+                t.column("stateJSON", .text).notNull()
+                t.column("updatedAt", .datetime).notNull()
+            }
+
+            try db.create(table: "audio_studio_preferences") { t in
+                t.column("mediaKey", .text).primaryKey()
+                t.column("presetID", .text)
+                t.column("stateJSON", .text).notNull()
+                t.column("updatedAt", .datetime).notNull()
+            }
+
+            for preset in VideoPreset.builtInPresets {
+                let data = try JSONEncoder().encode(preset.state)
+                let json = String(decoding: data, as: UTF8.self)
+                try db.execute(
+                    sql: "INSERT INTO video_presets (id, name, isBuiltIn, stateJSON, updatedAt) VALUES (?, ?, 1, ?, ?)",
+                    arguments: [preset.id, preset.name, json, preset.updatedAt]
+                )
+            }
+
+            for preset in AudioPreset.builtInPresets {
+                let data = try JSONEncoder().encode(preset.state)
+                let json = String(decoding: data, as: UTF8.self)
+                try db.execute(
+                    sql: "INSERT INTO audio_presets (id, name, isBuiltIn, stateJSON, updatedAt) VALUES (?, ?, 1, ?, ?)",
+                    arguments: [preset.id, preset.name, json, preset.updatedAt]
+                )
+            }
+        }
+
         return migrator
     }
 
@@ -488,4 +538,308 @@ public final class AppDatabase: @unchecked Sendable {
             )
         }
     }
+
+    // MARK: - Phase 5 Video Studio Persistence
+
+    public func fetchVideoPresets() throws -> [VideoPreset] {
+        try dbWriter.read { db in
+            let rows = try Row.fetchAll(db, sql: "SELECT * FROM video_presets ORDER BY isBuiltIn DESC, name ASC")
+            return rows.compactMap { row in
+                guard let id: String = row["id"],
+                      let name: String = row["name"],
+                      let json: String = row["stateJSON"],
+                      let data = json.data(using: .utf8),
+                      let state = try? JSONDecoder().decode(VideoStudioState.self, from: data) else {
+                    return nil
+                }
+                return VideoPreset(
+                    id: id,
+                    name: name,
+                    isBuiltIn: row["isBuiltIn"] ?? false,
+                    state: state,
+                    updatedAt: row["updatedAt"] ?? Date()
+                )
+            }
+        }
+    }
+
+    public func saveCustomVideoPreset(_ preset: VideoPreset) throws {
+        guard !preset.isBuiltIn else { return }
+        let data = try JSONEncoder().encode(preset.state)
+        let json = String(decoding: data, as: UTF8.self)
+        try dbWriter.write { db in
+            try db.execute(
+                sql: """
+                INSERT INTO video_presets (id, name, isBuiltIn, stateJSON, updatedAt)
+                VALUES (?, ?, 0, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET name=excluded.name, stateJSON=excluded.stateJSON, updatedAt=excluded.updatedAt
+                WHERE video_presets.isBuiltIn = 0
+                """,
+                arguments: [preset.id, preset.name, json, preset.updatedAt]
+            )
+        }
+    }
+
+    public func renameCustomVideoPreset(id: String, newName: String) throws {
+        try dbWriter.write { db in
+            try db.execute(
+                sql: "UPDATE video_presets SET name = ?, updatedAt = ? WHERE id = ? AND isBuiltIn = 0",
+                arguments: [newName, Date(), id]
+            )
+        }
+    }
+
+    public func deleteCustomVideoPreset(id: String) throws {
+        try dbWriter.write { db in
+            try db.execute(sql: "DELETE FROM video_presets WHERE id = ? AND isBuiltIn = 0", arguments: [id])
+        }
+    }
+
+    public func restoreBuiltInVideoPresets() throws {
+        try dbWriter.write { db in
+            for preset in VideoPreset.builtInPresets {
+                let data = try JSONEncoder().encode(preset.state)
+                let json = String(decoding: data, as: UTF8.self)
+                try db.execute(
+                    sql: """
+                    INSERT INTO video_presets (id, name, isBuiltIn, stateJSON, updatedAt)
+                    VALUES (?, ?, 1, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET name=excluded.name, stateJSON=excluded.stateJSON, updatedAt=excluded.updatedAt
+                    """,
+                    arguments: [preset.id, preset.name, json, Date()]
+                )
+            }
+        }
+    }
+
+    public func fetchVideoStudioPreference(mediaKey: String) throws -> (presetID: String?, state: VideoStudioState)? {
+        try dbWriter.read { db in
+            guard let row = try Row.fetchOne(db, sql: "SELECT * FROM video_studio_preferences WHERE mediaKey = ?", arguments: [mediaKey]),
+                  let json: String = row["stateJSON"],
+                  let data = json.data(using: .utf8),
+                  let state = try? JSONDecoder().decode(VideoStudioState.self, from: data) else {
+                return nil
+            }
+            return (row["presetID"], state)
+        }
+    }
+
+    public func saveVideoStudioPreference(mediaKey: String, presetID: String?, state: VideoStudioState) throws {
+        if state.isDefault && presetID == nil {
+            try deleteVideoStudioPreference(mediaKey: mediaKey)
+            return
+        }
+        let data = try JSONEncoder().encode(state)
+        let json = String(decoding: data, as: UTF8.self)
+        try dbWriter.write { db in
+            try db.execute(
+                sql: """
+                INSERT INTO video_studio_preferences (mediaKey, presetID, stateJSON, updatedAt)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(mediaKey) DO UPDATE SET
+                    presetID=excluded.presetID, stateJSON=excluded.stateJSON, updatedAt=excluded.updatedAt
+                """,
+                arguments: [mediaKey, presetID, json, Date()]
+            )
+        }
+    }
+
+    public func deleteVideoStudioPreference(mediaKey: String) throws {
+        try dbWriter.write { db in
+            try db.execute(sql: "DELETE FROM video_studio_preferences WHERE mediaKey = ?", arguments: [mediaKey])
+        }
+    }
+
+    public func loadProfileVideoStudioState() throws -> (presetID: String?, state: VideoStudioState) {
+        try dbWriter.read { db in
+            guard let json = try String.fetchOne(db, sql: "SELECT value FROM app_metadata WHERE key = ?", arguments: ["active_video_profile_v1"]),
+                  let data = json.data(using: .utf8),
+                  let payload = try? JSONDecoder().decode(VideoProfilePayload.self, from: data) else {
+                return ("builtin.video.standard", VideoStudioState())
+            }
+            return (payload.presetID, payload.state)
+        }
+    }
+
+    public func saveProfileVideoStudioState(presetID: String?, state: VideoStudioState) throws {
+        let data = try JSONEncoder().encode(VideoProfilePayload(presetID: presetID, state: state))
+        let json = String(decoding: data, as: UTF8.self)
+        try dbWriter.write { db in
+            try db.execute(
+                sql: """
+                INSERT INTO app_metadata (key, value, updatedAt) VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value, updatedAt=excluded.updatedAt
+                """,
+                arguments: ["active_video_profile_v1", json, Date()]
+            )
+        }
+    }
+
+    public func loadZoomPersistencePolicy() throws -> ZoomPersistencePolicy {
+        try dbWriter.read { db in
+            guard let raw = try String.fetchOne(db, sql: "SELECT value FROM app_metadata WHERE key = ?", arguments: ["zoom_persistence_policy_v1"]),
+                  let policy = ZoomPersistencePolicy(rawValue: raw) else {
+                return .resetOnNewVideo
+            }
+            return policy
+        }
+    }
+
+    public func saveZoomPersistencePolicy(_ policy: ZoomPersistencePolicy) throws {
+        try dbWriter.write { db in
+            try db.execute(
+                sql: """
+                INSERT INTO app_metadata (key, value, updatedAt) VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value, updatedAt=excluded.updatedAt
+                """,
+                arguments: ["zoom_persistence_policy_v1", policy.rawValue, Date()]
+            )
+        }
+    }
+
+    // MARK: - Phase 5 Audio Studio Persistence
+
+    public func fetchAudioPresets() throws -> [AudioPreset] {
+        try dbWriter.read { db in
+            let rows = try Row.fetchAll(db, sql: "SELECT * FROM audio_presets ORDER BY isBuiltIn DESC, name ASC")
+            return rows.compactMap { row in
+                guard let id: String = row["id"],
+                      let name: String = row["name"],
+                      let json: String = row["stateJSON"],
+                      let data = json.data(using: .utf8),
+                      let state = try? JSONDecoder().decode(AudioProcessingState.self, from: data) else {
+                    return nil
+                }
+                return AudioPreset(
+                    id: id,
+                    name: name,
+                    isBuiltIn: row["isBuiltIn"] ?? false,
+                    state: state,
+                    updatedAt: row["updatedAt"] ?? Date()
+                )
+            }
+        }
+    }
+
+    public func saveCustomAudioPreset(_ preset: AudioPreset) throws {
+        guard !preset.isBuiltIn else { return }
+        let data = try JSONEncoder().encode(preset.state)
+        let json = String(decoding: data, as: UTF8.self)
+        try dbWriter.write { db in
+            try db.execute(
+                sql: """
+                INSERT INTO audio_presets (id, name, isBuiltIn, stateJSON, updatedAt)
+                VALUES (?, ?, 0, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET name=excluded.name, stateJSON=excluded.stateJSON, updatedAt=excluded.updatedAt
+                WHERE audio_presets.isBuiltIn = 0
+                """,
+                arguments: [preset.id, preset.name, json, preset.updatedAt]
+            )
+        }
+    }
+
+    public func renameCustomAudioPreset(id: String, newName: String) throws {
+        try dbWriter.write { db in
+            try db.execute(
+                sql: "UPDATE audio_presets SET name = ?, updatedAt = ? WHERE id = ? AND isBuiltIn = 0",
+                arguments: [newName, Date(), id]
+            )
+        }
+    }
+
+    public func deleteCustomAudioPreset(id: String) throws {
+        try dbWriter.write { db in
+            try db.execute(sql: "DELETE FROM audio_presets WHERE id = ? AND isBuiltIn = 0", arguments: [id])
+        }
+    }
+
+    public func restoreBuiltInAudioPresets() throws {
+        try dbWriter.write { db in
+            for preset in AudioPreset.builtInPresets {
+                let data = try JSONEncoder().encode(preset.state)
+                let json = String(decoding: data, as: UTF8.self)
+                try db.execute(
+                    sql: """
+                    INSERT INTO audio_presets (id, name, isBuiltIn, stateJSON, updatedAt)
+                    VALUES (?, ?, 1, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET name=excluded.name, stateJSON=excluded.stateJSON, updatedAt=excluded.updatedAt
+                    """,
+                    arguments: [preset.id, preset.name, json, Date()]
+                )
+            }
+        }
+    }
+
+    public func fetchAudioStudioPreference(mediaKey: String) throws -> (presetID: String?, state: AudioProcessingState)? {
+        try dbWriter.read { db in
+            guard let row = try Row.fetchOne(db, sql: "SELECT * FROM audio_studio_preferences WHERE mediaKey = ?", arguments: [mediaKey]),
+                  let json: String = row["stateJSON"],
+                  let data = json.data(using: .utf8),
+                  let state = try? JSONDecoder().decode(AudioProcessingState.self, from: data) else {
+                return nil
+            }
+            return (row["presetID"], state)
+        }
+    }
+
+    public func saveAudioStudioPreference(mediaKey: String, presetID: String?, state: AudioProcessingState) throws {
+        if state.isDefault && presetID == nil {
+            try deleteAudioStudioPreference(mediaKey: mediaKey)
+            return
+        }
+        let data = try JSONEncoder().encode(state)
+        let json = String(decoding: data, as: UTF8.self)
+        try dbWriter.write { db in
+            try db.execute(
+                sql: """
+                INSERT INTO audio_studio_preferences (mediaKey, presetID, stateJSON, updatedAt)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(mediaKey) DO UPDATE SET
+                    presetID=excluded.presetID, stateJSON=excluded.stateJSON, updatedAt=excluded.updatedAt
+                """,
+                arguments: [mediaKey, presetID, json, Date()]
+            )
+        }
+    }
+
+    public func deleteAudioStudioPreference(mediaKey: String) throws {
+        try dbWriter.write { db in
+            try db.execute(sql: "DELETE FROM audio_studio_preferences WHERE mediaKey = ?", arguments: [mediaKey])
+        }
+    }
+
+    public func loadProfileAudioStudioState() throws -> (presetID: String?, state: AudioProcessingState) {
+        try dbWriter.read { db in
+            guard let json = try String.fetchOne(db, sql: "SELECT value FROM app_metadata WHERE key = ?", arguments: ["active_audio_profile_v1"]),
+                  let data = json.data(using: .utf8),
+                  let payload = try? JSONDecoder().decode(AudioProfilePayload.self, from: data) else {
+                return ("builtin.audio.standard", AudioProcessingState())
+            }
+            return (payload.presetID, payload.state)
+        }
+    }
+
+    public func saveProfileAudioStudioState(presetID: String?, state: AudioProcessingState) throws {
+        let data = try JSONEncoder().encode(AudioProfilePayload(presetID: presetID, state: state))
+        let json = String(decoding: data, as: UTF8.self)
+        try dbWriter.write { db in
+            try db.execute(
+                sql: """
+                INSERT INTO app_metadata (key, value, updatedAt) VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value, updatedAt=excluded.updatedAt
+                """,
+                arguments: ["active_audio_profile_v1", json, Date()]
+            )
+        }
+    }
+}
+
+private struct VideoProfilePayload: Codable {
+    var presetID: String?
+    var state: VideoStudioState
+}
+
+private struct AudioProfilePayload: Codable {
+    var presetID: String?
+    var state: AudioProcessingState
 }

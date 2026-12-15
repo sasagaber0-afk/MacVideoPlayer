@@ -46,6 +46,13 @@ public enum Phase2ShortcutCatalog {
                 ShortcutItem(key: "⌥⌘ M", description: "Toggle Minimal Mode"),
                 ShortcutItem(key: "H", description: "Show / Hide Playback Controls"),
                 ShortcutItem(key: "⌥⌘ Q", description: "Toggle Up Next Queue"),
+                ShortcutItem(key: "⌥⌘ S", description: "Toggle Subtitle Studio"),
+                ShortcutItem(key: "⌥⌘ V", description: "Toggle Video Studio"),
+                ShortcutItem(key: "⌥⌘ A", description: "Toggle Audio Studio"),
+                ShortcutItem(key: "⌘ = / ⌘ −", description: "Zoom In / Zoom Out"),
+                ShortcutItem(key: "⌘ 0", description: "Reset Zoom & Pan"),
+                ShortcutItem(key: "⌥⌘ 1 / ⌥⌘ 2", description: "Fit to Window / Fill Window"),
+                ShortcutItem(key: "⌥⌘ R", description: "Rotate Video 90° Clockwise"),
                 ShortcutItem(key: "⇧⌘ S", description: "Capture Video Screenshot"),
                 ShortcutItem(key: "Esc", description: "Exit Fullscreen / Overlay Mode")
             ]

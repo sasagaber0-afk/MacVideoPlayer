@@ -137,7 +137,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var openQueue = false
         var openDelay = false
         var openSubtitleStudio = false
+        var openVideoStudio = false
+        var openAudioStudio = false
         var subPresetID: String?
+        var videoPresetID: String?
+        var audioPresetID: String?
+        var videoTabArg: String?
+        var audioTabArg: String?
+        var cropArg: String?
+        var zoomScaleArg: Double?
+        var panArg: String?
+        var rotateArg: Int?
+        var brightnessArg: Double?
+        var contrastArg: Double?
         var showControls = false
         var speedArg: Double?
         var exitAfterSec: Double?
@@ -169,8 +181,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 openDelay = true; idx += 1
             case "--open-subtitle-studio":
                 openSubtitleStudio = true; idx += 1
+            case "--open-video-studio":
+                openVideoStudio = true; idx += 1
+            case "--open-audio-studio":
+                openAudioStudio = true; idx += 1
             case "--sub-preset":
                 if idx + 1 < args.count { subPresetID = args[idx + 1]; idx += 2 } else { idx += 1 }
+            case "--video-preset":
+                if idx + 1 < args.count { videoPresetID = args[idx + 1]; idx += 2 } else { idx += 1 }
+            case "--audio-preset":
+                if idx + 1 < args.count { audioPresetID = args[idx + 1]; idx += 2 } else { idx += 1 }
+            case "--video-tab":
+                if idx + 1 < args.count { videoTabArg = args[idx + 1]; idx += 2 } else { idx += 1 }
+            case "--audio-tab":
+                if idx + 1 < args.count { audioTabArg = args[idx + 1]; idx += 2 } else { idx += 1 }
+            case "--crop":
+                if idx + 1 < args.count { cropArg = args[idx + 1]; idx += 2 } else { idx += 1 }
+            case "--zoom":
+                if idx + 1 < args.count { zoomScaleArg = Double(args[idx + 1]); idx += 2 } else { idx += 1 }
+            case "--pan":
+                if idx + 1 < args.count { panArg = args[idx + 1]; idx += 2 } else { idx += 1 }
+            case "--rotate":
+                if idx + 1 < args.count { rotateArg = Int(args[idx + 1]); idx += 2 } else { idx += 1 }
+            case "--brightness":
+                if idx + 1 < args.count { brightnessArg = Double(args[idx + 1]); idx += 2 } else { idx += 1 }
+            case "--contrast":
+                if idx + 1 < args.count { contrastArg = Double(args[idx + 1]); idx += 2 } else { idx += 1 }
             case "--show-controls":
                 showControls = true; idx += 1
             case "--smoke-exit-after":
@@ -224,6 +260,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if openSubtitleStudio {
                 viewModel.isSubtitleStudioPresented = true
             }
+            if openVideoStudio {
+                viewModel.isVideoStudioPresented = true
+                if let videoTabArg { viewModel.selectedVideoStudioTabRaw = videoTabArg }
+            }
+            if openAudioStudio {
+                viewModel.isAudioStudioPresented = true
+                if let audioTabArg { viewModel.selectedAudioStudioTabRaw = audioTabArg }
+                await viewModel.refreshAudioOutputDevices()
+            }
 
             if let openPath {
                 await viewModel.openFile(url: URL(fileURLWithPath: openPath))
@@ -242,6 +287,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                let preset = viewModel.subtitlePresets.first(where: { $0.id == subPresetID }) {
                 viewModel.applySubtitlePreset(preset)
                 try? await Task.sleep(for: .milliseconds(250))
+            }
+            if let videoPresetID,
+               let preset = viewModel.videoPresets.first(where: { $0.id == videoPresetID }) {
+                viewModel.applyVideoPreset(preset)
+            }
+            if let audioPresetID,
+               let preset = viewModel.audioPresets.first(where: { $0.id == audioPresetID }) {
+                viewModel.applyAudioPreset(preset)
+            }
+            if let cropArg {
+                let parts = cropArg.split(separator: ",").compactMap { Double($0) }
+                if parts.count == 4 {
+                    viewModel.updateCrop {
+                        $0.topPercent = parts[0]
+                        $0.bottomPercent = parts[1]
+                        $0.leftPercent = parts[2]
+                        $0.rightPercent = parts[3]
+                    }
+                }
+            }
+            if let zoomScaleArg {
+                viewModel.setZoomScale(zoomScaleArg)
+            }
+            if let panArg {
+                let parts = panArg.split(separator: ",").compactMap { Double($0) }
+                if parts.count == 2 {
+                    viewModel.setPan(PanState(x: parts[0], y: parts[1]))
+                }
+            }
+            if let rotateArg, let rot = VideoRotation(rawValue: rotateArg) {
+                viewModel.setRotation(rot)
+            }
+            if brightnessArg != nil || contrastArg != nil {
+                viewModel.updateVideoAdjustments { adj in
+                    if let b = brightnessArg { adj.brightness = b }
+                    if let c = contrastArg { adj.contrast = c }
+                }
             }
             if let seekSec {
                 await viewModel.seek(to: seekSec, mode: .exact)
@@ -566,14 +648,24 @@ struct MacVideoPlayerApp: App {
                 .keyboardShortcut("h", modifiers: [])
 
                 Button("Toggle Up Next Queue") {
-                    appDelegate.viewModel.isQueuePresented.toggle()
+                    appDelegate.viewModel.toggleInspector(.queue)
                 }
                 .keyboardShortcut("q", modifiers: [.command, .option])
 
                 Button("Toggle Subtitle Studio") {
-                    appDelegate.viewModel.isSubtitleStudioPresented.toggle()
+                    appDelegate.viewModel.toggleInspector(.subtitle)
                 }
                 .keyboardShortcut("s", modifiers: [.command, .option])
+
+                Button("Toggle Video Studio") {
+                    appDelegate.viewModel.toggleInspector(.video)
+                }
+                .keyboardShortcut("v", modifiers: [.command, .option])
+
+                Button("Toggle Audio Studio") {
+                    appDelegate.viewModel.toggleInspector(.audio)
+                }
+                .keyboardShortcut("a", modifiers: [.command, .option])
 
                 Divider()
 
@@ -583,6 +675,60 @@ struct MacVideoPlayerApp: App {
                         appDelegate.viewModel.isDiagnosticsPresented = true
                     }
                 }
+            }
+
+            CommandMenu("Video") {
+                Button("Zoom In") {
+                    appDelegate.viewModel.zoomIn()
+                }
+                .keyboardShortcut("=", modifiers: .command)
+                .disabled(appDelegate.viewModel.state.media == nil)
+
+                Button("Zoom Out") {
+                    appDelegate.viewModel.zoomOut()
+                }
+                .keyboardShortcut("-", modifiers: .command)
+                .disabled(appDelegate.viewModel.state.media == nil)
+
+                Button("Reset Zoom & Pan") {
+                    appDelegate.viewModel.resetZoomAndPan()
+                }
+                .keyboardShortcut("0", modifiers: .command)
+                .disabled(appDelegate.viewModel.state.media == nil)
+
+                Divider()
+
+                Button("Fit to Window") {
+                    appDelegate.viewModel.setZoomMode(.fit)
+                }
+                .keyboardShortcut("1", modifiers: [.command, .option])
+
+                Button("Fill Window") {
+                    appDelegate.viewModel.setZoomMode(.fill)
+                }
+                .keyboardShortcut("2", modifiers: [.command, .option])
+
+                Button("100% Original Size") {
+                    appDelegate.viewModel.setZoomMode(.original)
+                }
+
+                Divider()
+
+                Button("Rotate 90° Clockwise") {
+                    appDelegate.viewModel.rotateClockwise()
+                }
+                .keyboardShortcut("r", modifiers: [.command, .option])
+                .disabled(appDelegate.viewModel.state.media == nil)
+
+                Button("Flip Horizontal") {
+                    appDelegate.viewModel.toggleFlipHorizontal()
+                }
+                .disabled(appDelegate.viewModel.state.media == nil)
+
+                Button("Reset All Video Adjustments") {
+                    appDelegate.viewModel.resetAllVideoStudio()
+                }
+                .disabled(appDelegate.viewModel.state.media == nil)
             }
 
             CommandGroup(after: .help) {

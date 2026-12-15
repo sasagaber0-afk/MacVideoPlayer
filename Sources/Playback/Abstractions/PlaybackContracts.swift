@@ -47,6 +47,15 @@ public protocol PlaybackSession: AnyObject, Sendable {
     func setSubtitleDelay(_ seconds: TimeInterval) async throws
     func applySubtitleStyle(_ style: SubtitleStyle) async throws
     func setSecondarySubtitlePosition(_ percent: Int) async throws
+
+    // Phase 5 — Video Studio & Audio Studio
+    func applyVideoTransform(_ transform: VideoTransformState, canvasAspectRatio: Double?) async throws
+    func applyVideoAdjustments(_ adjustments: VideoAdjustmentState) async throws
+    func applyAudioProcessing(_ processing: AudioProcessingState) async throws
+    func availableAudioOutputDevices() async -> [AudioOutputDevice]
+    func activeAudioOutputDeviceID() async -> String
+    func setAudioOutputDevice(_ deviceID: String) async throws
+
     /// Returns to the engine's default audio/subtitle track selection (and visible subtitles).
     func restoreDefaultTrackSelection() async throws
     /// Suspends until the current file's tracks are available (or the timeout elapses).

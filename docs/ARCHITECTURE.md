@@ -83,11 +83,13 @@ public protocol PlaybackSession: AnyObject, Sendable {
     func applySubtitleStyle(_ style: SubtitleStyle) async throws
     func setSecondarySubtitlePosition(_ topPercent: Int) async throws
 
-    // Audio & Video DSP
-    func setAudioDelay(_ seconds: TimeInterval) async throws
-    func applyAudioSettings(_ settings: AudioStudioConfiguration) async throws
-    func applyVideoSettings(_ settings: VideoStudioConfiguration) async throws
-    func resetVideoAndAudioFilters() async throws
+    // Audio & Video DSP (Implemented in Phase 5)
+    func applyVideoTransform(_ transform: VideoTransformState, canvasAspectRatio: Double?) async throws
+    func applyVideoAdjustments(_ adjustments: VideoAdjustmentState) async throws
+    func applyAudioProcessing(_ processing: AudioProcessingState) async throws
+    func availableAudioOutputDevices() async -> [AudioOutputDevice]
+    func activeAudioOutputDeviceID() async -> String
+    func setAudioOutputDevice(_ deviceID: String) async throws
 
     // Utilities & Diagnostics
     func captureScreenshot(includeSubtitles: Bool, destination: URL) async throws

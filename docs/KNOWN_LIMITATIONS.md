@@ -44,3 +44,12 @@ All limitations observed in Phases 0–4 are recorded honestly without concealme
 4. **Hardened Runtime `@rpath` Leaf Matching:** `Scripts/package_app.sh` normalizes FFmpeg major-SONAME symlinks into real files whose filename matches `LC_ID_DYLIB` (`@rpath/libavcodec.63.dylib`, etc.) because macOS Hardened Runtime `dyld` rejects mismatched symlink leaf names (`libavcodec.63.dylib` -> `libavcodec.63.24.100.dylib`).
 5. **Picture-in-Picture (`AVPictureInPictureController`):** Apple's native PiP controller expects `AVPlayerLayer` or `AVSampleBufferDisplayLayer`, not `CAOpenGLLayer`. Deferred for Phase 10 evaluation.
 6. **Zero AI in Current Scope:** Automatic transcription, AI summaries, AI flashcards, and AI semantic search are strictly excluded from Phases 1–13.
+
+---
+
+## 4. Phase 5 Audio & Video Studio Technical Findings
+
+1. **Video Flip & Hardware Decode Interaction (`vf=lavfi=[hflip/vflip]`):** `libmpv` does not allow negative `video-scale-x` (`rc=-9`). Horizontal and vertical flips therefore route through FFmpeg's `lavfi` filters (`hflip`, `vflip`) only while a flip toggle is active. When both flips are off (default), `vf` is cleared back to `""` so zero-copy `videotoolbox` rendering resumes automatically.
+2. **Crop Precision (`video-crop`):** `libmpv` rejects fractional percentage crop strings (`-9`); `CropState.mpvVideoCropString` rounds percentages to whole integers (`80%x80%+5%+10%`).
+3. **Speech Clarity & Noise Reduction Scope:** Speech Clarity uses deterministic FFmpeg `highpass`, parametric `equalizer`, and `acompressor`; Noise Reduction uses stationary FFT spectral subtraction (`afftdn`) plus automatic peak limiting (`alimiter`). Neither claims neural source separation.
+4. **Audio Output Device Enumeration:** `AudioOutputDevice.parseMpvDeviceListJSON` deduplicates duplicate `avfoundation/*` mirror entries when a matching `coreaudio/*` UID exists. Audible headphone/Bluetooth/HDMI output switching cannot be verified in an agent session and requires manual listening verification.
