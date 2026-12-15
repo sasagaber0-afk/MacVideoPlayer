@@ -1,0 +1,14 @@
+{
+  "originHash" : "140d300b7367fad199816cd726eabffbb1ee5418c3dced2548a4c84a3ed32a44",
+  "pins" : [
+    {
+      "identity" : "vlckit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://code.videolan.org/videolan/VLCKit.git",
+      "state" : {
+        "revision" : "84c293abe04ffdbeba8a2de9cab5f199be2cbebd"
+      }
+    }
+  ],
+  "version" : 3
+}

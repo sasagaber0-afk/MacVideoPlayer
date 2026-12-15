@@ -1,0 +1,111 @@
+# MacVideoPlayer — Local Data Architecture & SQLite Schema
+
+**Persistence Engine Candidate:** SQLite via `GRDB.swift` (`v7.12.1`, MIT License — see [ADR-003](decisions/ADR-003-persistence-sqlite-grdb.md))  
+**Target Implementation Phase:** Phase 3 (lightweight per-media track preferences) → Phase 6 (full relational Study Mode schema & migrations)
+
+---
+
+## 1. Core Data-Integrity Principles
+
+1. **Path-independent identity:** Every `MediaItem` receives an immutable UUID primary key (`id`). Moving or renaming a video file updates `MediaLocation` via a relinking workflow without losing notes, bookmarks, chapters, flashcards, transcript links, or resume position.
+2. **Never delete original user media:** Removing a record from the library deletes database rows and cached thumbnails only. Original files on disk or removable drives are never trashed or modified.
+3. **Security-scoped bookmarks:** Store macOS security-scoped bookmark `Data` blobs in `MediaLocation` and watched-folder records so access persists cleanly across launches under App Sandbox.
+4. **Direct playback without import:** Opening a video directly does not pollute the curated library unless the user imports it or enables history/resume tracking; transient/direct playback records are flagged cleanly (`isLibraryMember`).
+5. **Migration & crash safety:** WAL journaling (`PRAGMA journal_mode = WAL`), `PRAGMA foreign_keys = ON`, atomic transactions for multi-table edits, forward-only numbered `DatabaseMigrator` migrations, and user-initiated export/backup + restore with pre-restore safety snapshot.
+6. **Zero AI schema or placeholders:** `Flashcard`, `ReviewQueueItem`, `TranscriptDocument`, `QuestionMarker`, and `Chapter` store strictly user-authored or imported data.
+
+---
+
+## 2. Entity Relationship Overview
+
+```mermaid
+erDiagram
+    MediaItem ||--o{ MediaLocation : "has locations"
+    MediaItem ||--o| MediaMetadata : "has metadata"
+    MediaItem ||--o| ResumePosition : "tracks resume"
+    MediaItem ||--o{ PlaybackHistory : "logs plays"
+    MediaItem ||--o{ Chapter : "has chapters"
+    MediaItem ||--o{ Bookmark : "has bookmarks"
+    MediaItem ||--o{ StudyNote : "has notes"
+    MediaItem ||--o{ StudySession : "logs study"
+    MediaItem ||--o{ TranscriptDocument : "has transcripts"
+    TranscriptDocument ||--o{ TranscriptSegment : "contains"
+    MediaItem ||--o{ QuestionMarker : "has questions"
+    MediaItem ||--o{ Flashcard : "links flashcards"
+    TranscriptSegment ||--o{ Flashcard : "optional source"
+    MediaItem ||--o{ ReviewQueueItem : "queued in"
+    MediaItem ||--o{ ABLoopPreset : "has loops"
+    MediaItem ||--o| SubtitlePreference : "overrides subs"
+    MediaItem ||--o| AudioPreference : "overrides audio"
+    MediaItem ||--o| VideoPreference : "overrides video"
+    MediaItem ||--o{ ThumbnailCacheEntry : "caches thumbs"
+    Playlist ||--o{ PlaylistEntry : "orders"
+    MediaItem ||--o{ PlaylistEntry : "appears in"
+    Collection ||--o{ CollectionItem : "organizes"
+    MediaItem ||--o{ CollectionItem : "member of"
+    StudyProfile ||--o{ MediaItem : "optional default"
+    PlaybackProfile ||--o{ UserSetting : "stores presets"
+```
+
+---
+
+## 3. Complete Entity Catalog (All 26 Domain Entities)
+
+### 3.1 Media Identity & Library Entities
+
+| Entity | Primary Key | Key Columns | Foreign Keys & Indexes |
+|---|---|---|---|
+| `MediaItem` | `id: TEXT (UUID)` | `title`, `contentFingerprint` (partial SHA-256 head+tail+size for relinking/duplicate detection), `isLibraryMember`, `isFavorite`, `mediaType`, `createdAt`, `updatedAt` | `INDEX(contentFingerprint)`, `INDEX(isFavorite)` |
+| `MediaLocation` | `id: TEXT (UUID)` | `mediaItemId`, `urlString`, `volumeUUID`, `relativePath`, `securityBookmarkData: BLOB?`, `availabilityState` (`available`/`offline`/`missing`), `lastVerifiedAt`, `isPrimary` | `FK mediaItemId → MediaItem(id) ON DELETE CASCADE`; `INDEX(mediaItemId, isPrimary)`, `UNIQUE(urlString)` |
+| `MediaMetadata` | `mediaItemId: TEXT (PK/FK)` | `durationSec`, `width`, `height`, `fps`, `videoCodec`, `videoProfile`, `bitDepth`, `audioCodec`, `audioChannels`, `containerFormat`, `fileSizeBytes`, `hasHDR`, `embeddedTrackSummaryJSON` | `FK mediaItemId → MediaItem(id) ON DELETE CASCADE` |
+| `PlaybackHistory` | `id: TEXT (UUID)` | `mediaItemId`, `startedAt`, `endedAt`, `watchedSeconds`, `completed` | `FK mediaItemId → MediaItem(id) ON DELETE CASCADE`; `INDEX(startedAt DESC)` |
+| `ResumePosition` | `mediaItemId: TEXT (PK/FK)` | `positionSec`, `durationSec`, `updatedAt`, `isCompleted` | `FK mediaItemId → MediaItem(id) ON DELETE CASCADE`; `INDEX(updatedAt DESC)` |
+| `Playlist` | `id: TEXT (UUID)` | `name`, `repeatMode`, `shuffleEnabled`, `createdAt`, `updatedAt` | — |
+| `PlaylistEntry` | `id: TEXT (UUID)` | `playlistId`, `mediaItemId`, `sortOrder`, `addedAt` | `FK playlistId → Playlist(id) ON DELETE CASCADE`, `FK mediaItemId → MediaItem(id) ON DELETE CASCADE`; `INDEX(playlistId, sortOrder)` |
+| `Collection` | `id: TEXT (UUID)` | `parentId?`, `name`, `kind` (`course`/`subject`/`custom`), `colorToken`, `sortOrder`, `createdAt` | `FK parentId → Collection(id) ON DELETE CASCADE`; `INDEX(parentId, sortOrder)` |
+| `CollectionItem` | `collectionId, mediaItemId` | `sortOrder`, `addedAt` | `FK collectionId → Collection(id) ON DELETE CASCADE`, `FK mediaItemId → MediaItem(id) ON DELETE CASCADE` |
+| `ThumbnailCacheEntry` | `id: TEXT (UUID)` | `mediaItemId`, `timestampSec`, `width`, `height`, `relativeCachePath`, `byteSize`, `lastAccessedAt` | `FK mediaItemId → MediaItem(id) ON DELETE CASCADE`; `UNIQUE(mediaItemId, timestampSec, width)` |
+
+### 3.2 Study Mode & Transcript Entities (100% User-Authored / Imported)
+
+| Entity | Primary Key | Key Columns | Foreign Keys & Indexes |
+|---|---|---|---|
+| `Chapter` | `id: TEXT (UUID)` | `mediaItemId`, `source` (`embedded`/`user`), `title`, `startSec`, `endSec?`, `sortOrder`, `isHidden` | `FK mediaItemId → MediaItem(id) ON DELETE CASCADE`; `INDEX(mediaItemId, startSec)` |
+| `Bookmark` | `id: TEXT (UUID)` | `mediaItemId`, `timestampSec`, `title`, `description`, `category`, `colorToken`, `createdAt`, `updatedAt` | `FK mediaItemId → MediaItem(id) ON DELETE CASCADE`; `INDEX(mediaItemId, timestampSec)` |
+| `StudyNote` | `id: TEXT (UUID)` | `mediaItemId`, `timestampSec`, `endTimestampSec?`, `title`, `bodyMarkdown`, `category`, `tagsJSON`, `colorToken`, `chapterId?`, `bookmarkId?`, `transcriptSegmentId?`, `createdAt`, `updatedAt` | `FK mediaItemId → MediaItem(id) ON DELETE CASCADE`, optional nullable FKs with `ON DELETE SET NULL`; `INDEX(mediaItemId, timestampSec)` + FTS5 virtual table `StudyNoteFTS` |
+| `StudySession` | `id: TEXT (UUID)` | `mediaItemId`, `studyProfileId?`, `startedAt`, `endedAt?`, `activeSeconds`, `notesCreatedCount`, `flashcardsReviewedCount` | `FK mediaItemId → MediaItem(id) ON DELETE CASCADE` |
+| `TranscriptDocument` | `id: TEXT (UUID)` | `mediaItemId`, `title`, `sourceFormat` (`srt`/`vtt`/`txt`/`manual`), `sourceFilename?`, `languageCode`, `syncOffsetSec`, `createdAt`, `updatedAt` | `FK mediaItemId → MediaItem(id) ON DELETE CASCADE` |
+| `TranscriptSegment` | `id: TEXT (UUID)` | `documentId`, `sequenceIndex`, `startSec`, `endSec`, `text`, `isEditedByUser` | `FK documentId → TranscriptDocument(id) ON DELETE CASCADE`; `INDEX(documentId, startSec)` + FTS5 virtual table `TranscriptSegmentFTS` |
+| `QuestionMarker` | `id: TEXT (UUID)` | `mediaItemId`, `timestampSec`, `promptText`, `answerText?`, `markerKind` (`question`/`review_important`), `status` (`unresolved`/`reviewed`), `tagsJSON`, `createdAt` | `FK mediaItemId → MediaItem(id) ON DELETE CASCADE`; `INDEX(mediaItemId, timestampSec)` |
+| `Flashcard` | `id: TEXT (UUID)` | `mediaItemId`, `transcriptSegmentId?`, `timestampSec`, `frontText`, `backText`, `tagsJSON`, `blindReviewDefaultHidden`, `createdAt`, `updatedAt` | `FK mediaItemId → MediaItem(id) ON DELETE CASCADE`, `FK transcriptSegmentId → TranscriptSegment(id) ON DELETE SET NULL`; `INDEX(mediaItemId, timestampSec)` |
+| `ReviewQueueItem` | `id: TEXT (UUID)` | `mediaItemId`, `targetKind` (`media`/`segment`/`question`/`flashcard`), `targetId`, `status` (`queued`/`in_review`/`mastered`), `priorityOrder`, `dueDate?`, `lastReviewedAt?`, `reviewCount` | `FK mediaItemId → MediaItem(id) ON DELETE CASCADE`; `INDEX(status, dueDate)` |
+| `ABLoopPreset` | `id: TEXT (UUID)` | `mediaItemId`, `label`, `startSec`, `endSec`, `repeatCountLimit?`, `createdAt` | `FK mediaItemId → MediaItem(id) ON DELETE CASCADE`; `INDEX(mediaItemId)` |
+
+### 3.3 Preferences, Profiles & Settings Entities
+
+| Entity | Primary Key | Key Columns | Foreign Keys & Notes |
+|---|---|---|---|
+| `SubtitlePreference` | `id: TEXT (UUID)` | `scopeKind` (`media`/`profile`/`global`), `mediaItemId?`, `profileId?`, `enabled`, `primaryTrackSelector`, `secondaryTrackSelector?`, `delaySec`, `presetName`, `fontFamily`, `fontSize`, `fontWeight`, `textColorHex`, `outlineWidth`, `outlineColorHex`, `shadowOpacity`, `backgroundOpacity`, `backgroundColorHex`, `verticalMarginPt`, `horizontalMarginPt`, `lineSpacing`, `alignment`, `maxLineWidthPercent`, `secondaryStyleJSON?` | Unique constraint per `(scopeKind, mediaItemId, profileId)` |
+| `AudioPreference` | `id: TEXT (UUID)` | `scopeKind` (`media`/`profile`/`global`), `mediaItemId?`, `profileId?`, `trackSelector`, `delaySec`, `volume`, `isMuted`, `channelMode` (`auto`/`stereo`/`mono`), `eqPresetName`, `eqBandsJSON`, `normalizeLoudness`, `speechClarityEnabled`, `noiseReductionEnabled`, `pitchCorrectionEnabled`, `outputDeviceUID?` | Unique constraint per `(scopeKind, mediaItemId, profileId)` |
+| `VideoPreference` | `id: TEXT (UUID)` | `scopeKind` (`media`/`profile`/`global`), `mediaItemId?`, `profileId?`, `presetName`, `brightness`, `contrast`, `saturation`, `gamma`, `hue`, `sharpness`, `zoomFactor`, `panX`, `panY`, `aspectRatioOverride`, `rotationDegrees`, `cropRectString?`, `flipHorizontal`, `flipVertical` | Unique constraint per `(scopeKind, mediaItemId, profileId)` |
+| `PlaybackProfile` | `id: TEXT (UUID)` | `name` (`Cinema`/`Lecture`/`Medical Study`/`Minimal`/`Custom`), `isBuiltIn`, `defaultSpeed`, `seekForwardSec`, `seekBackwardSec`, `preferredLayoutMode`, `panelsStateJSON`, `updatedAt` | Referenced by scoped preference tables |
+| `StudyProfile` | `id: TEXT (UUID)` | `name`, `defaultSpeedPresetsJSON`, `blindReviewEnabled`, `autoPauseOnNote`, `preferredPanelsJSON`, `skipIntroSec?`, `skipOutroSec?`, `updatedAt` | Never overwrites per-video notes/bookmarks |
+| `UserSetting` | `key: TEXT (PK)` | `valueJSON`, `updatedAt` | Appearance, accent color, shortcuts, watched folders config, cache limits |
+
+---
+
+## 4. Relinking & Duplicate Detection Strategy
+
+- **Identity matching on file move/rename:**
+  1. Primary check: resolve `securityBookmarkData` (`URL(resolvingBookmarkData:options:)` handles Finder moves/renames on the same APFS/HFS+ volume automatically!).
+  2. Fallback check (cross-volume or copy): compare `fileSizeBytes` + `contentFingerprint` (SHA-256 of first 64 KB + middle 64 KB + last 64 KB + exact byte length) so relinking matches reliably in < 5 ms even on 4 GB lectures.
+- **Duplicate reporting:** Group `MediaItem` rows sharing identical `contentFingerprint` and surface them in a user-controlled inspection sheet. Never delete duplicates automatically.
+
+---
+
+## 5. Backup, Export & Restore Format
+
+- **Full backup bundle (`.mvpbak` / ZIP directory):**
+  - `manifest.json` (schema version, app version, export timestamp, checksums).
+  - Consistent SQLite snapshot (`GRDB Database.backup(to:)`) excluding regenerable `ThumbnailCacheEntry` image blobs.
+- **Portable study export:** Markdown (`.md`) and structured JSON export for Notes, Bookmarks, Chapters, Flashcards, and Question Markers per video or per Collection.

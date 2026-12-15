@@ -1,0 +1,19 @@
+[Script Info]
+Title: Bilingual Arabic-English Medical Subtitle Test
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+WrapStyle: 0
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: LectureBidi,Geeza Pro,64,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,2,80,80,70,1
+Style: TopEnglish,Helvetica Neue,44,&H00B8E8FF,&H000000FF,&H00101010,&H80000000,0,0,0,0,100,100,0,0,1,2,1,8,80,80,50,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.20,0:00:02.00,LectureBidi,,0,0,0,,الترشيح الكبيبي الطبيعي في الكلى السليمة (Nephron)
+Dialogue: 0,0:00:02.00,0:00:04.00,LectureBidi,,0,0,0,,يتم حساب معدل eGFR بوحدة mL/min/1.73m² في مرضى CKD (Stage 3b)\Nضغط الدم المستهدف < 130/80 mmHg
+Dialogue: 0,0:00:02.00,0:00:04.00,TopEnglish,,0,0,0,,ASS Top Alignment Verification: HbA1c 6.5% | ACR < 30 mg/g
+Dialogue: 0,0:00:04.00,0:00:06.00,LectureBidi,,0,0,0,,علاج ACEi / ARB يقلل Proteinuria بنسبة 30%-40%

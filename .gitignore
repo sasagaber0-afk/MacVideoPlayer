@@ -1,0 +1,30 @@
+# Swift & Xcode build artifacts
+.build/
+.swiftpm/
+DerivedData/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xcuserstate
+*.moved-aside
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# macOS clutter
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon
+
+# Generated binary test media (regenerated via Spike/TestCorpus/generate_corpus.sh)
+Spike/TestCorpus/*.mp4
+Spike/TestCorpus/*.mkv
+Spike/TestCorpus/*.mov
+Spike/TestCorpus/*.webm
+Spike/TestCorpus/*.ts
+
+# Local spike build caches or logs
+Spike/**/.build/
+Spike/**/.swiftpm/
+Spike/**/build/
+*.log
