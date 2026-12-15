@@ -3,6 +3,7 @@ import Combine
 import Darwin
 import Domain
 import Foundation
+import MediaPlayer
 import Persistence
 import Playback
 import PlayerUI
@@ -139,6 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         win.toolbarStyle = .unified
         win.isReleasedWhenClosed = false
         bindWindowModes(to: win)
+        configureMediaKeyHandlers()
         win.contentViewController = NSHostingController(
             rootView: PlayerWindowView(
                 viewModel: viewModel,
@@ -192,6 +194,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         .store(in: &windowModeCancellables)
     }
 
+    private func configureMediaKeyHandlers() {
+        let center = MPRemoteCommandCenter.shared()
+        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            guard let self, self.viewModel.preferences.mediaKeysEnabled else { return .commandFailed }
+            Task { @MainActor in await self.viewModel.togglePlayPause() }
+            return .success
+        }
+        center.playCommand.addTarget { [weak self] _ in
+            guard let self, self.viewModel.preferences.mediaKeysEnabled else { return .commandFailed }
+            Task { @MainActor in await self.viewModel.play() }
+            return .success
+        }
+        center.pauseCommand.addTarget { [weak self] _ in
+            guard let self, self.viewModel.preferences.mediaKeysEnabled else { return .commandFailed }
+            Task { @MainActor in await self.viewModel.pause() }
+            return .success
+        }
+        center.nextTrackCommand.addTarget { [weak self] _ in
+            guard let self, self.viewModel.preferences.mediaKeysEnabled else { return .commandFailed }
+            Task { @MainActor in await self.viewModel.nextItem() }
+            return .success
+        }
+        center.previousTrackCommand.addTarget { [weak self] _ in
+            guard let self, self.viewModel.preferences.mediaKeysEnabled else { return .commandFailed }
+            Task { @MainActor in await self.viewModel.previousItem() }
+            return .success
+        }
+    }
+
     private func handleCLIArgumentsIfNeeded() {
         guard !launchArgsHandled else { return }
         launchArgsHandled = true
@@ -220,6 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var miniPlayerArg = false
         var alwaysOnTopArg = false
         var borderlessArg = false
+        var oledArg = false
         var openBlindReview = false
         var seedStudyDemo = false
         var studyTabArg: String?
@@ -290,6 +322,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 alwaysOnTopArg = true; idx += 1
             case "--borderless":
                 borderlessArg = true; idx += 1
+            case "--oled":
+                oledArg = true; idx += 1
             case "--study-tab":
                 if idx + 1 < args.count { studyTabArg = args[idx + 1]; idx += 2 } else { idx += 1 }
             case "--study-width":
@@ -353,9 +387,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let appearanceArg {
                 switch appearanceArg.lowercased() {
                 case "dark": viewModel.updatePreferences { $0.appearance = .dark }
+                case "oled": viewModel.updatePreferences { $0.appearance = .oled }
                 case "light": viewModel.updatePreferences { $0.appearance = .light }
                 default: viewModel.updatePreferences { $0.appearance = .system }
                 }
+            }
+            if oledArg {
+                viewModel.updatePreferences { $0.appearance = .oled }
             }
             if let layoutArg, let mode = WindowLayoutMode(rawValue: layoutArg.lowercased()) {
                 viewModel.setLayoutMode(mode)
@@ -656,6 +694,16 @@ struct MacVideoPlayerApp: App {
                     set: { _ in appDelegate.viewModel.toggleBorderlessWindow() }
                 ))
                 .keyboardShortcut("b", modifiers: [.control, .command])
+
+                Divider()
+
+                Menu("Sleep Timer") {
+                    ForEach(SleepTimerOption.allCases) { opt in
+                        Button(opt.displayTitle) {
+                            appDelegate.viewModel.setSleepTimer(opt)
+                        }
+                    }
+                }
 
                 Divider()
 

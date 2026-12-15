@@ -179,3 +179,11 @@ MacVideoPlayer/
 - **Domain (`NetworkStreamModels.swift`, `PlayerDomainModels.swift`):** `NetworkURLValidator` (HTTP/HTTPS/HLS/DASH/RTSP/NAS + credential/token sanitization), `NetworkPlaybackStatus`, `WindowLayoutMode.miniPlayer`, and `M3UPlaylistParser(includeRemoteURLs:)`.
 - **Playback (`LibmpvPlaybackSession.swift`):** Passes `media.url.absoluteString` for remote streams while keeping `tls-verify=yes` enabled.
 - **PlayerUI & App (`OpenNetworkStreamSheetView.swift`, `PlayerViewModel+NetworkAndWindow.swift`, `MacVideoPlayerApp.swift`):** Combine-bound `NSWindow` transitions for Floating Mini Player (`⌃⌘M`), Always-on-Top (`⌃⌘T`), and Borderless (`⌃⌘B`) without recreating `VideoRenderHost`.
+
+---
+
+## Phase 11 Additions — Customization, Profiles & QoL
+
+- **Domain (`CustomizationModels.swift`, `PlayerDomainModels.swift`):** `AppAppearancePreference.oled`, `AppAccentColorPreference`, `MaterialFallbackPreference`, `ScrollWheelBehavior`, `PlaybackProfileRecord`, `ShortcutConflictDetector`, `SleepTimerOption`, `MediaSkipRangeRecord`.
+- **Persistence (`CustomizationRepository.swift`, `AppDatabase.swift` `v10`):** Protected built-in profile seeding & CRUD + per-media manual skip ranges.
+- **PlayerUI & App (`PlayerViewModel+Customization.swift`, `SettingsView.swift`, `PlayerWindowView.swift`, `MacVideoPlayerApp.swift`):** Profile application preserving per-video study data, `MPRemoteCommandCenter` media keys, Sleep Timer countdown, and floating Skip Intro/Outro chip.

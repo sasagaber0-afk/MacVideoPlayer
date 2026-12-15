@@ -710,6 +710,41 @@ public final class AppDatabase: @unchecked Sendable {
             try db.create(index: "idx_library_collection_items_media", on: "library_collection_items", columns: ["mediaItemID"])
         }
 
+        migrator.registerMigration("v10_phase11_customization_profiles") { db in
+            try db.create(table: "playback_profiles") { t in
+                t.column("id", .text).primaryKey()
+                t.column("name", .text).notNull()
+                t.column("isBuiltIn", .boolean).notNull().defaults(to: false)
+                t.column("payloadJSON", .text).notNull()
+                t.column("createdAt", .datetime).notNull()
+                t.column("updatedAt", .datetime).notNull()
+            }
+
+            try db.create(table: "media_skip_ranges") { t in
+                t.column("mediaItemID", .text).primaryKey().references("media_items", onDelete: .cascade)
+                t.column("introStartSec", .double)
+                t.column("introEndSec", .double)
+                t.column("outroStartSec", .double)
+                t.column("outroEndSec", .double)
+                t.column("updatedAt", .datetime).notNull()
+            }
+
+            let encoder = JSONEncoder()
+            let now = Date()
+            for profile in PlaybackProfileRecord.builtInProfiles {
+                if let data = try? encoder.encode(profile),
+                   let json = String(data: data, encoding: .utf8) {
+                    try db.execute(
+                        sql: """
+                        INSERT OR IGNORE INTO playback_profiles (id, name, isBuiltIn, payloadJSON, createdAt, updatedAt)
+                        VALUES (?, ?, 1, ?, ?, ?)
+                        """,
+                        arguments: [profile.id, profile.name, json, now, now]
+                    )
+                }
+            }
+        }
+
         return migrator
     }
 

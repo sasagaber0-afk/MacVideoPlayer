@@ -58,8 +58,21 @@ public struct PlayerWindowView: View {
         }
         switch viewModel.preferences.appearance {
         case .system: return nil
-        case .dark: return .dark
+        case .dark, .oled: return .dark
         case .light: return .light
+        }
+    }
+
+    private var effectiveAccentColor: Color? {
+        switch viewModel.preferences.accentColor {
+        case .system: nil
+        case .blue: .blue
+        case .indigo: .indigo
+        case .teal: .teal
+        case .mint: .mint
+        case .orange: .orange
+        case .rose: .pink
+        case .purple: .purple
         }
     }
 
@@ -94,6 +107,8 @@ public struct PlayerWindowView: View {
             }
         }
         .preferredColorScheme(effectiveColorScheme)
+        .tint(effectiveAccentColor)
+        .background(viewModel.preferences.appearance == .oled ? Color.black : Color.clear)
         .frame(minWidth: 760, minHeight: 480)
         .task {
             if viewModel.renderHost == nil {
@@ -407,6 +422,53 @@ public struct PlayerWindowView: View {
                     .padding(.vertical, 6)
                     .mvpGlassSurface(in: Capsule(), interactive: true)
                     .padding(.top, 18)
+                }
+
+                if let skip = viewModel.activeSkipRange?.activeSkipTarget(at: viewModel.state.currentTime) {
+                    VStack {
+                        Spacer()
+                        HStack {
+                            Spacer()
+                            Button {
+                                Task { await viewModel.skipActiveIntroOrOutro() }
+                            } label: {
+                                Label(skip.label, systemImage: "forward.end.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                            }
+                            .buttonStyle(.plain)
+                            .mvpGlassSurface(in: Capsule(), interactive: true)
+                            .accessibilityIdentifier("player.skipIntroOutroButton")
+                            .padding(.trailing, 20)
+                            .padding(.bottom, 92)
+                        }
+                    }
+                }
+
+                if viewModel.sleepTimerOption != .off {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            HStack(spacing: 5) {
+                                Image(systemName: "moon.zzz.fill")
+                                if let rem = viewModel.sleepTimerRemainingSeconds {
+                                    Text(TimecodeFormatter.format(rem))
+                                        .monospacedDigit()
+                                } else {
+                                    Text("End of Video")
+                                }
+                            }
+                            .font(.caption2.weight(.medium))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .mvpGlassSurface(in: Capsule(), interactive: false)
+                            .padding(.top, 16)
+                            .padding(.trailing, 16)
+                        }
+                        Spacer()
+                    }
+                    .allowsHitTesting(false)
                 }
 
                 if viewModel.layoutMode == .miniPlayer {

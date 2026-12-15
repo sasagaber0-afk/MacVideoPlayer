@@ -75,6 +75,7 @@ extension PlayerViewModel {
             savedABLoops = try database.fetchABLoopPresets(mediaItemID: mediaID)
             stagedABLoop = savedABLoops.first
             loadTranscriptState(for: mediaID)
+            loadMediaSkipRange(for: mediaID)
             resetTimelineForMediaSwitch()
             persistenceWarningBanner = nil
         } catch {
@@ -95,6 +96,7 @@ extension PlayerViewModel {
         savedABLoops = []
         stagedABLoop = nil
         clearTranscriptState()
+        clearMediaSkipRange()
         resetTimelineForMediaSwitch()
     }
 
@@ -942,7 +944,7 @@ extension PlayerViewModel {
         let manifest = try DatabaseBackupService.createBackup(
             from: database,
             destinationBundleURL: destinationBundleURL,
-            appVersion: "0.10.0"
+            appVersion: "0.11.0"
         )
         showHUD(symbol: "externaldrive.badge.checkmark", text: "Backup saved (.mvpbak)")
         return manifest

@@ -125,3 +125,10 @@ erDiagram
 - **`watched_folders`:** User-selected folders with `securityBookmarkData`, `isRecursive`, `isEnabled`, `lastScannedAt`.
 - **`library_collections` & `library_collection_items`:** Hierarchical `course` → `subject` (via `parentID`), `collection`, and `playlist` organization without modifying original media paths.
 - **Indexes:** `idx_media_items_library_title`, `idx_media_items_favorite`, `idx_media_items_fingerprint_size`, `idx_library_collections_kind_parent`, `idx_library_collection_items_media`. Backed by `DatabaseBackupService` (`maxSupportedSchemaMigrations = 9`).
+
+---
+
+## Phase 11 Additions — Customization & QoL (`v10_phase11_customization_profiles`)
+
+- **`playback_profiles`:** Stores `id`, `name`, `isBuiltIn` (4 protected built-ins: `Cinema`, `Lecture`, `Medical Study`, `Minimal`), and `payloadJSON`.
+- **`media_skip_ranges`:** Per-media `introStartSec`/`introEndSec` and `outroStartSec`/`outroEndSec` (`ON DELETE CASCADE` to `media_items`). Backed by `DatabaseBackupService` (`maxSupportedSchemaMigrations = 10`).

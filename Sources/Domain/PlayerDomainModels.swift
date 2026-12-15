@@ -87,6 +87,7 @@ public enum RepeatMode: String, Codable, Sendable, CaseIterable {
 public enum AppAppearancePreference: String, Codable, Sendable, CaseIterable, Identifiable {
     case system
     case dark
+    case oled
     case light
 
     public var id: String { rawValue }
@@ -95,6 +96,7 @@ public enum AppAppearancePreference: String, Codable, Sendable, CaseIterable, Id
         switch self {
         case .system: "System"
         case .dark: "Dark"
+        case .oled: "OLED Pure Black"
         case .light: "Light"
         }
     }
@@ -268,6 +270,14 @@ public struct PlayerPreferences: Codable, Sendable, Equatable {
     public var doubleClickTogglesFullscreen: Bool
     public var resumePlaybackBehavior: Bool
     public var showHoverThumbnails: Bool
+    public var accentColor: AppAccentColorPreference
+    public var materialFallback: MaterialFallbackPreference
+    public var scrollWheelBehavior: ScrollWheelBehavior
+    public var mediaKeysEnabled: Bool
+    public var globalShortcutsOptIn: Bool
+    public var autoSkipManualIntroOutro: Bool
+    public var activeProfileID: String?
+    public var customShortcuts: [ShortcutAction: CustomShortcutBinding]
 
     public init(
         preferredPlaybackSpeed: Double = 1.0,
@@ -281,7 +291,15 @@ public struct PlayerPreferences: Codable, Sendable, Equatable {
         appearance: AppAppearancePreference = .dark,
         doubleClickTogglesFullscreen: Bool = true,
         resumePlaybackBehavior: Bool = true,
-        showHoverThumbnails: Bool = true
+        showHoverThumbnails: Bool = true,
+        accentColor: AppAccentColorPreference = .system,
+        materialFallback: MaterialFallbackPreference = .liquidGlass,
+        scrollWheelBehavior: ScrollWheelBehavior = .volume,
+        mediaKeysEnabled: Bool = true,
+        globalShortcutsOptIn: Bool = false,
+        autoSkipManualIntroOutro: Bool = false,
+        activeProfileID: String? = nil,
+        customShortcuts: [ShortcutAction: CustomShortcutBinding] = [:]
     ) {
         self.preferredPlaybackSpeed = PlaybackSpeedPreset.clamp(preferredPlaybackSpeed)
         self.preservePitch = preservePitch
@@ -295,6 +313,14 @@ public struct PlayerPreferences: Codable, Sendable, Equatable {
         self.doubleClickTogglesFullscreen = doubleClickTogglesFullscreen
         self.resumePlaybackBehavior = resumePlaybackBehavior
         self.showHoverThumbnails = showHoverThumbnails
+        self.accentColor = accentColor
+        self.materialFallback = materialFallback
+        self.scrollWheelBehavior = scrollWheelBehavior
+        self.mediaKeysEnabled = mediaKeysEnabled
+        self.globalShortcutsOptIn = globalShortcutsOptIn
+        self.autoSkipManualIntroOutro = autoSkipManualIntroOutro
+        self.activeProfileID = activeProfileID
+        self.customShortcuts = customShortcuts
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -310,6 +336,14 @@ public struct PlayerPreferences: Codable, Sendable, Equatable {
         case doubleClickTogglesFullscreen
         case resumePlaybackBehavior
         case showHoverThumbnails
+        case accentColor
+        case materialFallback
+        case scrollWheelBehavior
+        case mediaKeysEnabled
+        case globalShortcutsOptIn
+        case autoSkipManualIntroOutro
+        case activeProfileID
+        case customShortcuts
     }
 
     public init(from decoder: Decoder) throws {
@@ -326,7 +360,15 @@ public struct PlayerPreferences: Codable, Sendable, Equatable {
             appearance: try c.decodeIfPresent(AppAppearancePreference.self, forKey: .appearance) ?? .dark,
             doubleClickTogglesFullscreen: try c.decodeIfPresent(Bool.self, forKey: .doubleClickTogglesFullscreen) ?? true,
             resumePlaybackBehavior: try c.decodeIfPresent(Bool.self, forKey: .resumePlaybackBehavior) ?? true,
-            showHoverThumbnails: try c.decodeIfPresent(Bool.self, forKey: .showHoverThumbnails) ?? true
+            showHoverThumbnails: try c.decodeIfPresent(Bool.self, forKey: .showHoverThumbnails) ?? true,
+            accentColor: try c.decodeIfPresent(AppAccentColorPreference.self, forKey: .accentColor) ?? .system,
+            materialFallback: try c.decodeIfPresent(MaterialFallbackPreference.self, forKey: .materialFallback) ?? .liquidGlass,
+            scrollWheelBehavior: try c.decodeIfPresent(ScrollWheelBehavior.self, forKey: .scrollWheelBehavior) ?? .volume,
+            mediaKeysEnabled: try c.decodeIfPresent(Bool.self, forKey: .mediaKeysEnabled) ?? true,
+            globalShortcutsOptIn: try c.decodeIfPresent(Bool.self, forKey: .globalShortcutsOptIn) ?? false,
+            autoSkipManualIntroOutro: try c.decodeIfPresent(Bool.self, forKey: .autoSkipManualIntroOutro) ?? false,
+            activeProfileID: try c.decodeIfPresent(String.self, forKey: .activeProfileID),
+            customShortcuts: try c.decodeIfPresent([ShortcutAction: CustomShortcutBinding].self, forKey: .customShortcuts) ?? [:]
         )
     }
 }

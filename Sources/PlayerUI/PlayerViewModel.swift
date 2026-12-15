@@ -135,6 +135,14 @@ public final class PlayerViewModel: ObservableObject {
     var preMiniPlayerAlwaysOnTop: Bool?
     var lastRequestedStreamURL: URL?
     var networkRetryTask: Task<Void, Never>?
+    // Phase 11 Customization & QoL state (logic in PlayerViewModel+Customization.swift)
+    @Published public internal(set) var playbackProfiles: [PlaybackProfileRecord] = PlaybackProfileRecord.builtInProfiles
+    @Published public var sleepTimerOption: SleepTimerOption = .off
+    @Published public internal(set) var sleepTimerRemainingSeconds: TimeInterval?
+    @Published public internal(set) var activeSkipRange: MediaSkipRangeRecord?
+    @Published public internal(set) var shortcutConflicts: [ShortcutConflict] = []
+    var sleepTimerTask: Task<Void, Never>?
+    var lastAutoSkippedSignature: String?
     // Phase 3 track state (logic lives in PlayerViewModel+Tracks.swift)
     @Published public internal(set) var sidecarCandidates: [SidecarSubtitleCandidate] = []
     @Published public internal(set) var externalSubtitleSources: [TrackID: SubtitleSourceKind] = [:]
@@ -187,6 +195,10 @@ public final class PlayerViewModel: ObservableObject {
         if let aPresets = try? database?.fetchAudioPresets(), !aPresets.isEmpty {
             self.audioPresets = aPresets
         }
+        if let profiles = try? database?.fetchPlaybackProfiles(), !profiles.isEmpty {
+            self.playbackProfiles = profiles
+        }
+        self.shortcutConflicts = ShortcutConflictDetector.conflicts(in: self.preferences.customShortcuts)
         if let recovery = database?.interruptedRestoreRecovery {
             self.persistenceWarningBanner = recovery.userMessage
         }
@@ -1037,6 +1049,8 @@ public final class PlayerViewModel: ObservableObject {
         libraryPosterTasks.removeAll()
         networkRetryTask?.cancel()
         networkRetryTask = nil
+        sleepTimerTask?.cancel()
+        sleepTimerTask = nil
         await timelineThumbnailService.cancelPendingExtractions()
         removeSleepObservers()
 

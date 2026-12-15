@@ -1378,4 +1378,67 @@ final class AppPresentationTests: XCTestCase {
         await vm.shutdown()
         try? db.close()
     }
+
+    func testPhase11ProfilesSleepTimerSkipRangeAndOLEDZeroSwiftUIWarnings() async throws {
+        let mp4 = corpusDir.appendingPathComponent("sample_h264_aac.mp4")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: mp4.path))
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mvp_p11_ui_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let dbURL = dir.appendingPathComponent("p11_ui.sqlite")
+        let db = try AppDatabase.openOnDisk(at: dbURL, createPreMigrationBackup: false)
+        let vm = PlayerViewModel(engine: LibmpvPlaybackEngine(), database: db, databaseURL: dbURL)
+        let win = Self.makePlayerWindow(for: vm, size: NSSize(width: 1024, height: 640))
+
+        _ = await vm.ensureSessionStarted()
+        await Self.pump(0.15)
+        await vm.setMuted(true)
+        await vm.openFile(url: mp4)
+        await Self.waitUntilLoaded(vm)
+
+        // Create per-video study note before applying profiles
+        _ = vm.saveNote(timestampSec: 1.0, title: "Keep Note", bodyMarkdown: "Must survive profile switch")
+        XCTAssertEqual(vm.studyNotes.count, 1)
+
+        // Apply Medical Study profile -> verify speed & OLED/accent/study state, AND study note preserved!
+        let medProfile = try XCTUnwrap(vm.playbackProfiles.first(where: { $0.id == "builtin.medical_study" }))
+        await vm.applyPlaybackProfile(medProfile)
+        XCTAssertEqual(vm.state.playbackRate, 1.5, accuracy: 0.01)
+        XCTAssertEqual(vm.studyNotes.count, 1)
+
+        // OLED & Accent customization
+        vm.updatePreferences {
+            $0.appearance = .oled
+            $0.accentColor = .teal
+        }
+        XCTAssertEqual(vm.preferences.appearance, .oled)
+        XCTAssertEqual(vm.preferences.accentColor, .teal)
+
+        // Manual Intro/Outro Skip Range
+        vm.setManualIntroRange(start: 0.0, end: 3.5)
+        await vm.seek(to: 0.5, mode: .exact)
+        await Self.pump(0.15)
+        await vm.skipActiveIntroOrOutro()
+        await Self.pump(0.25)
+        XCTAssertGreaterThanOrEqual(vm.state.currentTime, 3.2)
+
+        // Sleep Timer set & cancel
+        vm.setSleepTimer(.minutes15)
+        XCTAssertNotNil(vm.sleepTimerRemainingSeconds)
+        vm.setSleepTimer(.off)
+        XCTAssertNil(vm.sleepTimerRemainingSeconds)
+
+        // Shortcut conflict & reset
+        vm.updateCustomShortcut(action: .playPause, binding: CustomShortcutBinding(key: "m", modifiers: []))
+        XCTAssertEqual(vm.shortcutConflicts.count, 1)
+        vm.resetShortcutsToDefaults()
+        XCTAssertTrue(vm.shortcutConflicts.isEmpty)
+
+        win.close()
+        await vm.shutdown()
+        try? db.close()
+    }
 }

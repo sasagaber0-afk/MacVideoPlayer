@@ -8,6 +8,7 @@ public struct SettingsView: View {
     @ObservedObject public var viewModel: PlayerViewModel
     @State private var pendingRestoreURL: URL?
     @State private var backupStatusMessage: String?
+    @State private var newProfileName: String = ""
 
     public init(viewModel: PlayerViewModel) {
         self.viewModel = viewModel
@@ -172,6 +173,46 @@ public struct SettingsView: View {
                             }
                         )
                     )
+
+                    Picker(
+                        "Accent Color",
+                        selection: Binding(
+                            get: { viewModel.preferences.accentColor },
+                            set: { val in
+                                viewModel.updatePreferences { $0.accentColor = val }
+                            }
+                        )
+                    ) {
+                        ForEach(AppAccentColorPreference.allCases) { accent in
+                            Text(accent.displayTitle).tag(accent)
+                        }
+                    }
+
+                    Picker(
+                        "Control Surface Material",
+                        selection: Binding(
+                            get: { viewModel.preferences.materialFallback },
+                            set: { val in
+                                viewModel.updatePreferences { $0.materialFallback = val }
+                            }
+                        )
+                    ) {
+                        ForEach(MaterialFallbackPreference.allCases) { mat in
+                            Text(mat.displayTitle).tag(mat)
+                        }
+                    }
+
+                    Picker(
+                        "Sleep Timer",
+                        selection: Binding(
+                            get: { viewModel.sleepTimerOption },
+                            set: { opt in viewModel.setSleepTimer(opt) }
+                        )
+                    ) {
+                        ForEach(SleepTimerOption.allCases) { opt in
+                            Text(opt.displayTitle).tag(opt)
+                        }
+                    }
                 }
 
                 Section {
@@ -190,6 +231,97 @@ public struct SettingsView: View {
                 .tabItem {
                     Label("Shortcuts", systemImage: "keyboard")
                 }
+
+            Form {
+                Section("Viewing & Study Profiles") {
+                    ForEach(viewModel.playbackProfiles) { profile in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(profile.name)
+                                    .font(.body.weight(viewModel.preferences.activeProfileID == profile.id ? .semibold : .regular))
+                                Text("\(PlaybackSpeedPreset.format(profile.playbackSpeed)) • \(profile.layoutMode.displayTitle) • \(profile.appearance.displayTitle)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Apply") {
+                                Task { await viewModel.applyPlaybackProfile(profile) }
+                            }
+                            .controlSize(.small)
+                            Button("Duplicate") {
+                                _ = viewModel.duplicateProfile(profile)
+                            }
+                            .controlSize(.small)
+                            if !profile.isBuiltIn {
+                                Button("Delete", role: .destructive) {
+                                    viewModel.deleteCustomProfile(profile)
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+
+                    HStack {
+                        TextField("New profile name…", text: $newProfileName)
+                            .textFieldStyle(.roundedBorder)
+                        Button("Save Current") {
+                            _ = viewModel.createCustomProfile(name: newProfileName)
+                            newProfileName = ""
+                        }
+                        .disabled(newProfileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+
+                    Button("Restore Built-in Profiles") {
+                        viewModel.restoreBuiltInProfiles()
+                    }
+                    .font(.caption)
+                }
+
+                Section("Input, Scroll Wheel & Media Keys") {
+                    Picker(
+                        "Scroll Wheel Over Video",
+                        selection: Binding(
+                            get: { viewModel.preferences.scrollWheelBehavior },
+                            set: { val in viewModel.updatePreferences { $0.scrollWheelBehavior = val } }
+                        )
+                    ) {
+                        ForEach(ScrollWheelBehavior.allCases) { opt in
+                            Text(opt.displayTitle).tag(opt)
+                        }
+                    }
+
+                    Toggle(
+                        "Respond to Mac Media Keys (Play/Pause/Next/Prev)",
+                        isOn: Binding(
+                            get: { viewModel.preferences.mediaKeysEnabled },
+                            set: { val in viewModel.updatePreferences { $0.mediaKeysEnabled = val } }
+                        )
+                    )
+
+                    Toggle(
+                        "Opt-In Global Shortcuts (Requires Accessibility Permission)",
+                        isOn: Binding(
+                            get: { viewModel.preferences.globalShortcutsOptIn },
+                            set: { val in viewModel.updatePreferences { $0.globalShortcutsOptIn = val } }
+                        )
+                    )
+
+                    if !viewModel.shortcutConflicts.isEmpty {
+                        Text("Shortcut conflict detected: \(viewModel.shortcutConflicts.map(\.displayLabel).joined(separator: ", "))")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+
+                    Button("Reset Custom Shortcuts to Defaults") {
+                        viewModel.resetShortcutsToDefaults()
+                    }
+                    .font(.caption)
+                }
+            }
+            .formStyle(.grouped)
+            .tabItem {
+                Label("Profiles & Input", systemImage: "slider.horizontal.3")
+            }
 
             Form {
                 Section("Study Session Behavior") {
@@ -229,6 +361,12 @@ public struct SettingsView: View {
                             }
                         }
                         .accessibilityIdentifier("settings.backup.restore")
+
+                        if let dbURL = viewModel.databaseURL {
+                            Button("Reveal Data Folder") {
+                                NSWorkspace.shared.activateFileViewerSelecting([dbURL])
+                            }
+                        }
                     }
 
                     Text("Backups archive personal study notes, bookmarks, chapters, flashcards, and preferences via a consistent SQLite snapshot. Original media files are not copied.")
