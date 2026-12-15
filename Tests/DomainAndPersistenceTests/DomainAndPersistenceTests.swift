@@ -22,7 +22,7 @@ final class DomainAndPersistenceTests: XCTestCase {
 
     func testGRDBMigrationsAndUpsertTransactions() throws {
         let db = try AppDatabase.makeInMemory()
-        XCTAssertEqual(try db.schemaVersionCount(), 2)
+        XCTAssertEqual(try db.schemaVersionCount(), 3)
 
         let session1 = RecentMediaSessionRecord(
             urlString: "file:///tmp/lecture1.mp4",
@@ -128,5 +128,178 @@ final class DomainAndPersistenceTests: XCTestCase {
         XCTAssertFalse(ResumePositionPolicy.shouldResume(position: 4.9, duration: 100))
         XCTAssertTrue(ResumePositionPolicy.shouldResume(position: 25.0, duration: 100))
         XCTAssertFalse(ResumePositionPolicy.shouldResume(position: 96.0, duration: 100))
+    }
+
+    func testTrackPresentationNeverInventsMetadata() {
+        let emptyTrack = MediaTrack(engineTrackID: 3, kind: .audio)
+        XCTAssertNil(emptyTrack.languageDisplayName)
+        XCTAssertNil(emptyTrack.formatLabel)
+        XCTAssertNil(emptyTrack.channelDescription)
+        XCTAssertNil(emptyTrack.sampleRateDescription)
+        XCTAssertEqual(emptyTrack.menuTitle, "Track 3")
+        XCTAssertEqual(emptyTrack.menuDetail, "")
+
+        let richAudio = MediaTrack(
+            engineTrackID: 1,
+            kind: .audio,
+            languageCode: "eng",
+            title: "English Stereo",
+            codec: "aac",
+            isDefault: true,
+            channelCount: 2,
+            channelLayout: "stereo",
+            sampleRate: 48000
+        )
+        XCTAssertEqual(richAudio.menuTitle, "English Stereo")
+        XCTAssertTrue(richAudio.menuDetail.contains("AAC"))
+        XCTAssertTrue(richAudio.menuDetail.contains("Stereo"))
+        XCTAssertTrue(richAudio.menuDetail.contains("48 kHz"))
+        XCTAssertTrue(richAudio.menuDetail.contains("Default"))
+
+        let bitmapSub = MediaTrack(
+            engineTrackID: 4,
+            kind: .subtitle,
+            languageCode: "eng",
+            codec: "hdmv_pgs_subtitle",
+            isForced: true
+        )
+        XCTAssertEqual(bitmapSub.subtitleFormatKind, .bitmap)
+        XCTAssertTrue(bitmapSub.menuDetail.contains("PGS (bitmap)"))
+        XCTAssertTrue(bitmapSub.menuDetail.contains("image-based"))
+        XCTAssertTrue(bitmapSub.menuDetail.contains("Forced"))
+    }
+
+    func testTrackFingerprintAndMatcherTiersAndOrdinal() {
+        let t1 = MediaTrack(engineTrackID: 10, kind: .audio, languageCode: "ara", title: "Commentary", codec: "aac", channelCount: 2)
+        let t2 = MediaTrack(engineTrackID: 11, kind: .audio, languageCode: "ara", title: "Commentary", codec: "aac", channelCount: 2)
+        let t3 = MediaTrack(engineTrackID: 12, kind: .audio, languageCode: "eng", title: "Main", codec: "ac3", channelCount: 6)
+        let tracks = [t1, t2, t3]
+
+        let fpSecond = TrackFingerprint.make(for: t2, among: tracks)
+        XCTAssertEqual(fpSecond.ordinal, 1)
+
+        // Simulated reload where engine IDs shift (10,11,12 -> 1,2,3)
+        let reloaded = [
+            MediaTrack(engineTrackID: 1, kind: .audio, languageCode: "ara", title: "Commentary", codec: "aac", channelCount: 2),
+            MediaTrack(engineTrackID: 2, kind: .audio, languageCode: "ara", title: "Commentary", codec: "aac", channelCount: 2),
+            MediaTrack(engineTrackID: 3, kind: .audio, languageCode: "eng", title: "Main", codec: "ac3", channelCount: 6)
+        ]
+        let matchedExact = TrackMatcher.match(fpSecond, in: reloaded)
+        XCTAssertEqual(matchedExact?.track.engineTrackID, 2)
+        XCTAssertEqual(matchedExact?.quality, .exact)
+
+        // Tier 2 approximate match (re-encoded Main track from ac3 6ch to aac 2ch)
+        let fpMain = TrackFingerprint.make(for: t3, among: tracks)
+        let reencoded = [
+            MediaTrack(engineTrackID: 1, kind: .audio, languageCode: "eng", title: "Main", codec: "aac", channelCount: 2)
+        ]
+        let matchedApprox = TrackMatcher.match(fpMain, in: reencoded)
+        XCTAssertEqual(matchedApprox?.track.engineTrackID, 1)
+        XCTAssertEqual(matchedApprox?.quality, .approximate)
+
+        // Unmatched track returns nil cleanly
+        let unmatched = TrackMatcher.match(fpMain, in: [
+            MediaTrack(engineTrackID: 1, kind: .audio, languageCode: "fra", title: "Dub", codec: "opus", channelCount: 2)
+        ])
+        XCTAssertNil(unmatched)
+    }
+
+    func testSidecarSubtitleMatcherRulesAndAmbiguity() {
+        let dir = URL(fileURLWithPath: "/tmp/Lectures", isDirectory: true)
+        let files = [
+            "Lecture.mp4",
+            "Lecture.SRT",
+            "Lecture.ar.srt",
+            "Lecture.en.sdh.vtt",
+            "Lecture.mp4.ass",
+            "Lecture 2.srt",
+            "Lecture.final.srt",
+            "Unrelated.srt",
+            "Lecture.txt"
+        ]
+        let candidates = SidecarSubtitleMatcher.candidates(mediaFileName: "Lecture.mp4", directory: dir, directoryFileNames: files)
+        XCTAssertEqual(candidates.count, 4)
+        XCTAssertEqual(Set(candidates.filter(\.isExactName).map(\.displayName)), ["Lecture.SRT", "Lecture.mp4.ass"])
+
+        if case let .ambiguous(list) = SidecarSubtitleMatcher.decide(candidates) {
+            XCTAssertEqual(list.count, 4)
+        } else {
+            XCTFail("Expected ambiguous decision when multiple sidecar candidates exist")
+        }
+
+        if case let .unique(arPick) = SidecarSubtitleMatcher.decide(candidates, preferredLanguages: ["ara"]) {
+            XCTAssertEqual(arPick.displayName, "Lecture.ar.srt")
+        } else {
+            XCTFail("Expected unique match for ara -> Lecture.ar.srt")
+        }
+
+        let single = SidecarSubtitleMatcher.candidates(mediaFileName: "Solo.mp4", directory: dir, directoryFileNames: ["Solo.ar.ssa"])
+        if case let .unique(pick) = SidecarSubtitleMatcher.decide(single) {
+            XCTAssertEqual(pick.languageTag, "ar")
+        } else {
+            XCTFail("Expected unique single sidecar")
+        }
+    }
+
+    func testSyncDelayNormalizationAndFormatting() {
+        XCTAssertEqual(SyncDelay.normalize(999), 60)
+        XCTAssertEqual(SyncDelay.normalize(-999), -60)
+        XCTAssertEqual(SyncDelay.normalize(.nan), 0)
+        XCTAssertEqual(SyncDelay.normalize(0.1 + 0.1 + 0.1), 0.3)
+        XCTAssertEqual(SyncDelay.format(0), "0 ms")
+        XCTAssertEqual(SyncDelay.format(0.25), "+250 ms")
+        XCTAssertEqual(SyncDelay.format(-0.15), "-150 ms")
+    }
+
+    func testMigrationUpgradeFromV2ToV3AndTrackPreferencePersistence() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("mvp-p3-mig-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let dbURL = tmpDir.appendingPathComponent("upgrade.sqlite")
+
+        // Create genuine v2 database with Phase 1 session + Phase 2 preferences
+        do {
+            let v2 = try AppDatabase.openOnDisk(at: dbURL, migrateUpTo: "v2_phase2_preferences")
+            XCTAssertEqual(try v2.schemaVersionCount(), 2)
+            try v2.upsertRecentSession(RecentMediaSessionRecord(
+                urlString: "file:///tmp/neph.mp4",
+                title: "Nephrology",
+                lastPositionSeconds: 412,
+                durationSeconds: 5220
+            ))
+            try v2.savePreferences(PlayerPreferences(preferredPlaybackSpeed: 1.75, shortSeekInterval: 10))
+        }
+
+        // Open with full v3 migrator: Phase 1/2 data preserved + v3 structured columns work
+        let v3 = try AppDatabase.openOnDisk(at: dbURL)
+        XCTAssertEqual(try v3.schemaVersionCount(), 3)
+        XCTAssertEqual(try v3.fetchRecentSession(urlString: "file:///tmp/neph.mp4")?.lastPositionSeconds, 412)
+        XCTAssertEqual(try v3.loadPreferences().preferredPlaybackSpeed, 1.75)
+        XCTAssertEqual(try v3.loadPreferences().shortSeekInterval, 10)
+
+        let audioFP = TrackFingerprint(kind: .audio, language: "ara", title: "Arabic Mono", codec: "aac", channelCount: 1, ordinal: 0)
+        let extRef = ExternalSubtitleRef(path: "/tmp/sub.ar.srt", bookmark: Data([1, 2, 3]))
+        let pref = MediaTrackPreference(
+            mediaKey: "file:///tmp/neph.mp4",
+            fileSize: 123456,
+            audio: .track(audioFP),
+            subtitle: .external(extRef),
+            subtitlesEnabled: false,
+            audioDelay: -0.25,
+            subtitleDelay: 0.4
+        )
+        try v3.saveTrackPreference(pref)
+        XCTAssertEqual(try v3.trackPreferenceCount(), 1)
+
+        let loaded = try v3.fetchTrackPreference(mediaKey: "file:///tmp/neph.mp4")
+        XCTAssertEqual(loaded?.audio, .track(audioFP))
+        XCTAssertEqual(loaded?.subtitle, .external(extRef))
+        XCTAssertEqual(loaded?.subtitlesEnabled, false)
+        XCTAssertEqual(loaded?.audioDelay, -0.25)
+        XCTAssertEqual(loaded?.subtitleDelay, 0.4)
+
+        try v3.deleteTrackPreference(mediaKey: "file:///tmp/neph.mp4")
+        XCTAssertNil(try v3.fetchTrackPreference(mediaKey: "file:///tmp/neph.mp4"))
+        XCTAssertEqual(try v3.trackPreferenceCount(), 0)
     }
 }

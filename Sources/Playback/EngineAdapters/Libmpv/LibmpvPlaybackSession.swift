@@ -134,6 +134,11 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
             self.currentState.chapters = []
             try? self.setString("ab-loop-a", "no")
             try? self.setString("ab-loop-b", "no")
+            // Delays are global mpv options; reset so one file's sync never leaks into the next.
+            try? self.setDouble("audio-delay", 0)
+            try? self.setDouble("sub-delay", 0)
+            self.currentState.audioDelay = 0
+            self.currentState.subtitleDelay = 0
             self.publishState(force: true)
         }
 
@@ -329,7 +334,11 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     public func selectAudioTrack(_ id: TrackID?) async throws {
         try await onWorker {
             if let id {
-                try self.setInt64("aid", Int64(id.rawValue))
+                guard self.currentState.audioTracks.contains(where: { $0.id == id }) else {
+                    throw PlaybackError.trackSelectionFailed("audio track \(id.rawValue) is not available in this file")
+                }
+                let rc = self.setPropertyStringRC("aid", String(id.rawValue))
+                guard rc >= 0 else { throw PlaybackError.trackSelectionFailed(self.errorMessage(rc)) }
             } else {
                 try self.setString("aid", "no")
             }
@@ -342,12 +351,67 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
         try await onWorker {
             let prop = slot == .primary ? "sid" : "secondary-sid"
             if let id {
-                try self.setInt64(prop, Int64(id.rawValue))
+                guard self.currentState.subtitleTracks.contains(where: { $0.id == id }) else {
+                    throw PlaybackError.trackSelectionFailed("subtitle track \(id.rawValue) is not available in this file")
+                }
+                let rc = self.setPropertyStringRC(prop, String(id.rawValue))
+                guard rc >= 0 else { throw PlaybackError.trackSelectionFailed(self.errorMessage(rc)) }
             } else {
                 try self.setString(prop, "no")
             }
             self.refreshTracksAndMetadata()
             self.publishState(force: true)
+        }
+    }
+
+    public func setAudioDelay(_ seconds: TimeInterval) async throws {
+        try await onWorker {
+            let value = SyncDelay.normalize(seconds)
+            try self.setDouble("audio-delay", value)
+            self.currentState.audioDelay = value
+            self.publishState(force: true)
+        }
+    }
+
+    public func setSubtitleDelay(_ seconds: TimeInterval) async throws {
+        try await onWorker {
+            let value = SyncDelay.normalize(seconds)
+            try self.setDouble("sub-delay", value)
+            self.currentState.subtitleDelay = value
+            self.publishState(force: true)
+        }
+    }
+
+    public func restoreDefaultTrackSelection() async throws {
+        try await onWorker {
+            try self.setString("aid", "auto")
+            try self.setString("sid", "auto")
+            try self.setString("secondary-sid", "no")
+            try self.setFlag("sub-visibility", true)
+            try self.setDouble("audio-delay", 0)
+            try self.setDouble("sub-delay", 0)
+            self.currentState.audioDelay = 0
+            self.currentState.subtitleDelay = 0
+            self.currentState.isSubtitlesVisible = true
+            self.refreshTracksAndMetadata()
+            self.publishState(force: true)
+        }
+    }
+
+    public func waitUntilMediaReady(timeout: TimeInterval) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let ready = await onWorkerValue { self.hasLoadedCurrentMedia }
+            if ready { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return await onWorkerValue { self.hasLoadedCurrentMedia }
+    }
+
+    public func currentSubtitleText() async -> String? {
+        await onWorkerValue {
+            guard let t = self.getString("sub-text"), !t.isEmpty else { return nil }
+            return t
         }
     }
 
@@ -387,19 +451,40 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
         }
     }
 
-    public func loadExternalSubtitle(url: URL, selectImmediately: Bool) async throws {
-        try await onWorker {
+    @discardableResult
+    public func loadExternalSubtitle(url: URL, selectImmediately: Bool) async throws -> TrackID {
+        try await onWorkerValueThrowing {
             guard FileManager.default.fileExists(atPath: url.path) else {
                 throw PlaybackError.subtitleLoadFailed("File not found: \(url.path)")
             }
-            let mode = selectImmediately ? "select" : "auto"
+            guard SidecarSubtitleMatcher.subtitleExtensions.contains(url.pathExtension.lowercased()) else {
+                throw PlaybackError.subtitleLoadFailed("Unsupported subtitle format “.\(url.pathExtension)”. Use SRT, VTT, ASS or SSA.")
+            }
+            let beforeIDs = Set(self.currentState.subtitleTracks.map(\.engineTrackID))
+            let previouslyActive = self.currentState.activePrimarySubtitleID
+            // "cached" re-selects an identical file instead of creating a duplicate track.
+            let mode = selectImmediately ? "cached" : "auto"
             let rc = self.executeCommand(["sub-add", url.path, mode])
             guard rc >= 0 else {
                 throw PlaybackError.subtitleLoadFailed(self.errorMessage(rc))
             }
             self.refreshTracksAndMetadata()
+            let added = self.currentState.subtitleTracks.first {
+                $0.isExternal && !beforeIDs.contains($0.engineTrackID)
+            } ?? self.currentState.subtitleTracks.first {
+                $0.isExternal && $0.externalURL?.standardizedFileURL.path == url.standardizedFileURL.path
+            }
+            guard let added else {
+                throw PlaybackError.subtitleLoadFailed("“\(url.lastPathComponent)” contains no readable subtitle cues.")
+            }
+            if !selectImmediately, let previouslyActive {
+                // Defensive: "auto" must never change the active subtitle.
+                _ = self.setPropertyStringRC("sid", String(previouslyActive.rawValue))
+                self.refreshTracksAndMetadata()
+            }
             self.publishState(force: true)
             self.eventContinuation.yield(.tracksChanged)
+            return added.id
         }
     }
 
@@ -482,7 +567,12 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
                 audioCodec: (self.hasLoadedCurrentMedia && self.hasPlaybackStarted ? self.getString("audio-codec-name") : nil) ?? "—",
                 pixelFormat: self.getString("video-params/pixelformat") ?? "—",
                 droppedFrameCount: self.getInt64("frame-drop-count") ?? 0,
-                recentLogs: self.recentLogs
+                recentLogs: self.recentLogs,
+                audioOutputDriver: self.getString("current-ao") ?? "—",
+                audioOutputDevice: self.getString("audio-device") ?? "—",
+                audioOutputParams: self.getString("audio-out-params/samplerate").map { rate in
+                    "\(rate) Hz · \(self.getString("audio-out-params/hr-channels") ?? self.getString("audio-out-params/channels") ?? "?") · \(self.getString("audio-out-params/format") ?? "?")"
+                } ?? "—"
             )
         }
     }
@@ -497,7 +587,8 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
 
         mpv_set_option_string(handle, "vo", "libmpv")
         mpv_set_option_string(handle, "hwdec", "videotoolbox")
-        mpv_set_option_string(handle, "ao", "coreaudio")
+        // Fall back to mpv's avfoundation AO when CoreAudio AudioUnit rejects channel-layout tag 6619138 (-50) on macOS 27.
+        mpv_set_option_string(handle, "ao", "coreaudio,avfoundation")
         mpv_set_option_string(handle, "keep-open", "yes")
         mpv_set_option_string(handle, "audio-pitch-correction", "yes")
         mpv_set_option_string(handle, "sub-auto", "no")
@@ -525,6 +616,8 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
         mpv_observe_property(handle, 0, "sub-visibility", MPV_FORMAT_FLAG)
         mpv_observe_property(handle, 0, "hwdec-current", MPV_FORMAT_STRING)
         mpv_observe_property(handle, 0, "track-list/count", MPV_FORMAT_INT64)
+        mpv_observe_property(handle, 0, "audio-delay", MPV_FORMAT_DOUBLE)
+        mpv_observe_property(handle, 0, "sub-delay", MPV_FORMAT_DOUBLE)
 
         wakeupSource.setEventHandler { [weak self] in
             self?.drainEventsOnWorker()
@@ -642,6 +735,16 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
                 currentState.playbackRate = PlaybackSpeedPreset.clamp(ptr.pointee)
                 publishState(force: true)
             }
+        case "audio-delay":
+            if prop.format == MPV_FORMAT_DOUBLE, let ptr = prop.data?.assumingMemoryBound(to: Double.self) {
+                currentState.audioDelay = SyncDelay.normalize(ptr.pointee)
+                publishState(force: true)
+            }
+        case "sub-delay":
+            if prop.format == MPV_FORMAT_DOUBLE, let ptr = prop.data?.assumingMemoryBound(to: Double.self) {
+                currentState.subtitleDelay = SyncDelay.normalize(ptr.pointee)
+                publishState(force: true)
+            }
         case "sub-visibility":
             if prop.format == MPV_FORMAT_FLAG, let ptr = prop.data?.assumingMemoryBound(to: Int32.self) {
                 currentState.isSubtitlesVisible = (ptr.pointee != 0)
@@ -699,6 +802,9 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
             let isDef = getFlag("track-list/\(i)/default") ?? false
             let isForced = getFlag("track-list/\(i)/forced") ?? false
             let extFilename = getString("track-list/\(i)/external-filename")
+            let chCount = getInt64("track-list/\(i)/demux-channel-count").map(Int.init)
+            let chLayout = getString("track-list/\(i)/demux-channels")
+            let sRate = getInt64("track-list/\(i)/demux-samplerate").map(Int.init)
 
             if typeStr == "audio" {
                 let t = MediaTrack(
@@ -709,7 +815,10 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
                     codec: codec,
                     isExternal: isExt,
                     isDefault: isDef,
-                    isForced: isForced
+                    isForced: isForced,
+                    channelCount: chCount,
+                    channelLayout: chLayout,
+                    sampleRate: sRate
                 )
                 audio.append(t)
                 if currentAID == trackID { activeAudio = t.id }
@@ -847,6 +956,23 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
                 }
             }
         }
+    }
+
+    private func onWorkerValueThrowing<T: Sendable>(_ block: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { cont in
+            workerQueue.async {
+                do {
+                    cont.resume(returning: try block())
+                } catch {
+                    cont.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    private func setPropertyStringRC(_ name: String, _ value: String) -> Int32 {
+        guard let handle = mpv else { return Int32(MPV_ERROR_UNINITIALIZED.rawValue) }
+        return mpv_set_property_string(handle, name, value)
     }
 
     private func onWorkerVoid(_ block: @escaping @Sendable () -> Void) async {

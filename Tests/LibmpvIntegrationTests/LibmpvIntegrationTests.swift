@@ -316,4 +316,233 @@ final class LibmpvIntegrationTests: XCTestCase {
         await session.shutdown()
         await MainActor.run { window.close() }
     }
+
+    func testPhase3AudioAndSubtitleTracksExternalFormatsAndDelays() async throws {
+        let engine = LibmpvPlaybackEngine()
+        let session = try await engine.makeSession()
+        let window = await Self.makeHostedWindow(for: session)
+
+        do {
+            try await session.setVolume(0.0)
+            try await session.setMuted(true)
+
+            // 1. Multi-audio (3 tracks) + multi-sub (4 tracks) MKV discovery & safe track switching
+            let multiMKV = corpusDir.appendingPathComponent("p3_multi_audio_sub.mkv")
+            try await session.load(media: MediaDescriptor(url: multiMKV))
+            let diag = await waitForVideoDecode(session: session, timeoutSec: 4.0)
+            XCTAssertNotEqual(diag.videoCodec, "—")
+            let loadedReady = await session.waitUntilMediaReady(timeout: 3.0)
+            XCTAssertTrue(loadedReady)
+
+            // Record actual audio output backend reported on host hardware (e.g. avfoundation)
+            let postDiag = await session.currentDiagnostics()
+            print("Phase3 AudioOutput probe: driver=\(postDiag.audioOutputDriver) dev=\(postDiag.audioOutputDevice) params=\(postDiag.audioOutputParams)")
+
+            let s0 = await session.currentState()
+            XCTAssertEqual(s0.audioTracks.count, 3)
+            XCTAssertEqual(s0.subtitleTracks.count, 4)
+
+            // Validate real metadata from FFmpeg stream tags & demux params
+            XCTAssertEqual(s0.audioTracks[0].languageCode, "eng")
+            XCTAssertEqual(s0.audioTracks[0].channelCount, 2)
+            XCTAssertEqual(s0.audioTracks[1].languageCode, "ara")
+            XCTAssertEqual(s0.audioTracks[1].channelCount, 1)
+            XCTAssertEqual(s0.audioTracks[1].sampleRate, 44100)
+            XCTAssertEqual(s0.audioTracks[2].languageCode, "fra")
+            XCTAssertEqual(s0.audioTracks[2].channelCount, 6)
+            XCTAssertEqual(s0.audioTracks[2].codec, "ac3")
+
+            // Seek to 4.0s and switch audio tracks without resetting playback position
+            try await session.seek(to: 4.0, mode: .exact)
+            await Self.pumpRunLoop(0.25)
+            let timeBeforeSwitch = await session.currentState().currentTime
+
+            for track in s0.audioTracks {
+                try await session.selectAudioTrack(track.id)
+                let st = await session.currentState()
+                XCTAssertEqual(st.activeAudioTrackID, track.id)
+                XCTAssertGreaterThan(st.currentTime, 2.5, "Switching audio track unexpectedly reset playback position from \(timeBeforeSwitch)")
+            }
+            try await session.selectAudioTrack(nil)
+            let clearedAudio = await session.currentState().activeAudioTrackID
+            XCTAssertNil(clearedAudio)
+            try await session.selectAudioTrack(s0.audioTracks[0].id)
+
+            // Invalid track IDs throw typed trackSelectionFailed without disturbing playback
+            do {
+                try await session.selectAudioTrack(TrackID(999))
+                XCTFail("Expected trackSelectionFailed for invalid audio TrackID(999)")
+            } catch let err as PlaybackError {
+                if case .trackSelectionFailed = err {} else { XCTFail("Unexpected error: \(err)") }
+            }
+            do {
+                try await session.selectSubtitleTrack(TrackID(999), slot: .primary)
+                XCTFail("Expected trackSelectionFailed for invalid subtitle TrackID(999)")
+            } catch let err as PlaybackError {
+                if case .trackSelectionFailed = err {} else { XCTFail("Unexpected error: \(err)") }
+            }
+
+            // Embedded subtitle track switching + visibility disable/enable
+            try await session.seek(to: 1.5, mode: .exact)
+            try await session.pause()
+            await Self.pumpRunLoop(0.25)
+            for sub in s0.subtitleTracks {
+                try await session.selectSubtitleTrack(sub.id, slot: .primary)
+                await Self.pumpRunLoop(0.15)
+                let curSubID = await session.currentState().activePrimarySubtitleID
+                XCTAssertEqual(curSubID, sub.id)
+                let subTxt = await session.currentSubtitleText()
+                XCTAssertNotNil(subTxt, "Expected rendered cue text at 1.5s for embedded track \(sub.menuTitle)")
+            }
+            try await session.setSubtitlesVisible(false)
+            let hiddenVis = await session.currentState().isSubtitlesVisible
+            XCTAssertFalse(hiddenVis)
+            try await session.setSubtitlesVisible(true)
+            try await session.selectSubtitleTrack(nil, slot: .primary)
+            let clearedSubID = await session.currentState().activePrimarySubtitleID
+            XCTAssertNil(clearedSubID)
+
+            // Audio & Subtitle Delays (+, -, reset) and cue timing verification
+            try await session.selectSubtitleTrack(s0.subtitleTracks[0].id, slot: .primary)
+            try await session.seek(to: 1.0, mode: .exact) // cue 1 is 0.5..3.0s
+            await Self.pumpRunLoop(0.35)
+            let subBeforeDelay = await session.currentSubtitleText()
+            XCTAssertNotNil(subBeforeDelay)
+
+            // Delay subtitles by +2.0s -> cue 1 now starts at 2.5s, so text at 1.0s disappears
+            try await session.setSubtitleDelay(2.0)
+            await Self.pumpRunLoop(0.2)
+            let delayPosState = await session.currentState().subtitleDelay
+            let delayedSubText = await session.currentSubtitleText()
+            XCTAssertEqual(delayPosState, 2.0)
+            XCTAssertNil(delayedSubText)
+
+            // Reset & negative delay
+            try await session.setSubtitleDelay(-0.2)
+            await Self.pumpRunLoop(0.2)
+            let delayNegState = await session.currentState().subtitleDelay
+            XCTAssertEqual(delayNegState, -0.2)
+            try await session.setSubtitleDelay(0)
+
+            try await session.setAudioDelay(0.35)
+            let aDelayPos = await session.currentState().audioDelay
+            XCTAssertEqual(aDelayPos, 0.35)
+            try await session.setAudioDelay(-0.25)
+            let aDelayNeg = await session.currentState().audioDelay
+            XCTAssertEqual(aDelayNeg, -0.25)
+            try await session.setAudioDelay(0)
+
+            // 2. MKV with NO metadata must leave metadata nil (never fabricate)
+            let noMetaMKV = corpusDir.appendingPathComponent("p3_no_metadata.mkv")
+            try await session.load(media: MediaDescriptor(url: noMetaMKV))
+            _ = await waitForVideoDecode(session: session, timeoutSec: 4.0)
+            let noMetaState = await session.currentState()
+            XCTAssertEqual(noMetaState.audioTracks.count, 2)
+            XCTAssertEqual(noMetaState.subtitleTracks.count, 2)
+            XCTAssertNil(noMetaState.audioTracks[0].languageCode)
+            XCTAssertNil(noMetaState.subtitleTracks[0].languageCode)
+
+            // 3. External SRT, VTT, ASS, SSA loading, cue verification & unloading
+            let tinyMP4 = corpusDir.appendingPathComponent("p3_tiny.mp4")
+            for extName in ["p3_arabic_only.srt", "p3_arabic_only.vtt", "sample_arabic_mixed.ass", "p3_mixed_medical.ssa"] {
+                try await session.load(media: MediaDescriptor(url: tinyMP4))
+                _ = await waitForVideoDecode(session: session, timeoutSec: 4.0)
+                let subID = try await session.loadExternalSubtitle(url: corpusDir.appendingPathComponent(extName), selectImmediately: true)
+                try await session.seek(to: 1.5, mode: .exact)
+                await Self.pumpRunLoop(0.35)
+                try await session.pause()
+                await Self.pumpRunLoop(0.15)
+                let cueText = await session.currentSubtitleText()
+                XCTAssertNotNil(cueText, "Missing cue for \(extName)")
+                try await session.removeExternalSubtitle(subID)
+                let stillHasSub = await session.currentState().subtitleTracks.contains(where: { $0.id == subID })
+                XCTAssertFalse(stillHasSub)
+            }
+
+            // 4. Malformed & unsupported subtitle files reject cleanly without breaking playback
+            try await session.load(media: MediaDescriptor(url: tinyMP4))
+            _ = await waitForVideoDecode(session: session, timeoutSec: 4.0)
+            do {
+                _ = try await session.loadExternalSubtitle(url: corpusDir.appendingPathComponent("p3_malformed.srt"), selectImmediately: true)
+                XCTFail("Expected subtitleLoadFailed for malformed .srt")
+            } catch let err as PlaybackError {
+                if case .subtitleLoadFailed = err {} else { XCTFail("Unexpected error: \(err)") }
+            }
+            do {
+                _ = try await session.loadExternalSubtitle(url: corpusDir.appendingPathComponent("p3_unsupported.txt"), selectImmediately: true)
+                XCTFail("Expected subtitleLoadFailed for .txt")
+            } catch let err as PlaybackError {
+                if case .subtitleLoadFailed = err {} else { XCTFail("Unexpected error: \(err)") }
+            }
+
+            // 5. restoreDefaultTrackSelection resets delays & selection
+            try await session.load(media: MediaDescriptor(url: multiMKV))
+            _ = await waitForVideoDecode(session: session, timeoutSec: 4.0)
+            try await session.setAudioDelay(0.4)
+            try await session.setSubtitleDelay(-0.4)
+            try await session.setSubtitlesVisible(false)
+            try await session.restoreDefaultTrackSelection()
+            let resetSt = await session.currentState()
+            XCTAssertEqual(resetSt.audioDelay, 0)
+            XCTAssertEqual(resetSt.subtitleDelay, 0)
+            XCTAssertTrue(resetSt.isSubtitlesVisible)
+        } catch {
+            await session.shutdown()
+            await MainActor.run { window.close() }
+            throw error
+        }
+
+        await session.shutdown()
+        await MainActor.run { window.close() }
+    }
+
+    func testPhase3RapidTrackSwitchingAndLongPlayback() async throws {
+        let engine = LibmpvPlaybackEngine()
+        let session = try await engine.makeSession()
+        let window = await Self.makeHostedWindow(for: session)
+
+        do {
+            try await session.setVolume(0.0)
+            try await session.setMuted(true)
+            let multiMKV = corpusDir.appendingPathComponent("p3_multi_audio_sub.mkv")
+            try await session.load(media: MediaDescriptor(url: multiMKV))
+            _ = await waitForVideoDecode(session: session, timeoutSec: 4.0)
+            let st0 = await session.currentState()
+            XCTAssertEqual(st0.audioTracks.count, 3)
+            XCTAssertEqual(st0.subtitleTracks.count, 4)
+
+            // 18 rapid audio & subtitle switches while advancing across multi-track file
+            try await session.seek(to: 3.0, mode: .exact)
+            for i in 0..<18 {
+                let a = st0.audioTracks[i % st0.audioTracks.count]
+                let s = st0.subtitleTracks[i % st0.subtitleTracks.count]
+                try await session.selectAudioTrack(a.id)
+                try await session.selectSubtitleTrack(s.id, slot: .primary)
+            }
+            let stAfter = await session.currentState()
+            XCTAssertGreaterThan(stAfter.currentTime, 2.0)
+
+            // Long 87m Nephrology lecture + seeks + external subtitle add/remove/delay
+            if FileManager.default.fileExists(atPath: realLectureURL.path) {
+                try await session.load(media: MediaDescriptor(url: realLectureURL))
+                _ = await waitForVideoDecode(session: session, timeoutSec: 5.0)
+                if FileManager.default.fileExists(atPath: realLectureSRTURL.path) {
+                    let extID = try await session.loadExternalSubtitle(url: realLectureSRTURL, selectImmediately: true)
+                    for pos in [25.0, 900.0, 2700.0, 4200.0] {
+                        try await session.seek(to: pos, mode: .exact)
+                        await Self.pumpRunLoop(0.06)
+                    }
+                    try await session.setSubtitleDelay(0.5)
+                    try await session.removeExternalSubtitle(extID)
+                }
+            }
+        } catch {
+            await session.shutdown()
+            await MainActor.run { window.close() }
+            throw error
+        }
+
+        await session.shutdown()
+        await MainActor.run { window.close() }
+    }
 }

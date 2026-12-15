@@ -28,6 +28,10 @@ public struct DiagnosticsSheetView: View {
                 GridRow { Text("TLS Verification").foregroundStyle(.secondary); Text(viewModel.diagnostics.tlsVerifyEnabled ? "Enabled (SecureTransport)" : "Disabled") }
                 GridRow { Text("Video Codec").foregroundStyle(.secondary); Text(viewModel.diagnostics.videoCodec) }
                 GridRow { Text("Audio Codec").foregroundStyle(.secondary); Text(viewModel.diagnostics.audioCodec) }
+                GridRow { Text("Audio Output").foregroundStyle(.secondary); Text("\(viewModel.diagnostics.audioOutputDriver) (\(viewModel.diagnostics.audioOutputDevice))") }
+                GridRow { Text("Audio Stream").foregroundStyle(.secondary); Text(viewModel.diagnostics.audioOutputParams) }
+                GridRow { Text("Sync Delays").foregroundStyle(.secondary); Text("Audio \(SyncDelay.format(viewModel.state.audioDelay)) · Sub \(SyncDelay.format(viewModel.state.subtitleDelay))") }
+                GridRow { Text("Subtitle Source").foregroundStyle(.secondary); Text(viewModel.subtitleSourceDescription ?? "None") }
                 GridRow { Text("Pixel Format").foregroundStyle(.secondary); Text(viewModel.diagnostics.pixelFormat) }
                 GridRow { Text("Dropped Frames").foregroundStyle(.secondary); Text("\(viewModel.diagnostics.droppedFrameCount)") }
             }

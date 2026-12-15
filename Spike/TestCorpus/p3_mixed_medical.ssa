@@ -1,0 +1,12 @@
+[Script Info]
+Title: Phase 3 SSA fixture
+ScriptType: v4.00
+
+[V4 Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, TertiaryColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, AlphaLevel, Encoding
+Style: Default,Geeza Pro,28,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,1,2,1,2,20,20,30,0,178
+
+[Events]
+Format: Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: Marked=0,0:00:00.50,0:00:03.00,Default,,0,0,0,,معدل eGFR أقل من 60 mL/min/1.73m²
+Dialogue: Marked=0,0:00:03.50,0:00:06.00,Default,,0,0,0,,ضغط الدم 130/80 mmHg مع HbA1c 6.5%

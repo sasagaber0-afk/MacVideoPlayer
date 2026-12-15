@@ -9,6 +9,7 @@ public enum PlaybackError: Error, Sendable, Equatable, LocalizedError {
     case networkUnavailable(String)
     case engineInitializationFailed(String)
     case commandFailed(String)
+    case trackSelectionFailed(String)
 
     public var errorDescription: String? {
         switch self {
@@ -28,6 +29,8 @@ public enum PlaybackError: Error, Sendable, Equatable, LocalizedError {
             "Playback engine failed to initialize: \(detail)"
         case let .commandFailed(detail):
             "Playback command failed: \(detail)"
+        case let .trackSelectionFailed(detail):
+            "Could not select track: \(detail)"
         }
     }
 }

@@ -1,0 +1,11 @@
+1
+00:00:00,500 --> 00:00:03,000
+English cue 1: Glomerular filtration rate (eGFR)
+
+2
+00:00:03,500 --> 00:00:06,000
+English cue 2: Nephrotic vs nephritic syndrome
+
+3
+00:00:06,500 --> 00:00:09,000
+English cue 3: HbA1c < 6.5% target

@@ -69,7 +69,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.allowsMultipleSelection = false
         var types: [UTType] = []
         for ext in ["srt", "vtt", "ass", "ssa"] {
-            if let ut = UTType(filenameExtension: ext) { types.append(ut) }
+            if let ut = UTType(filenameExtension: ext) ?? UTType(filenameExtension: ext, conformingTo: .data) {
+                types.append(ut)
+            }
         }
         if !types.isEmpty { panel.allowedContentTypes = types }
         if panel.runModal() == .OK, let url = panel.url {
@@ -410,10 +412,116 @@ struct MacVideoPlayerApp: App {
 
                 Divider()
 
+                Menu("Audio Track") {
+                    Button {
+                        Task { await appDelegate.viewModel.selectAudioTrack(nil) }
+                    } label: {
+                        if appDelegate.viewModel.state.activeAudioTrackID == nil {
+                            Label("Audio Off", systemImage: "checkmark")
+                        } else {
+                            Text("Audio Off")
+                        }
+                    }
+                    ForEach(appDelegate.viewModel.state.audioTracks) { track in
+                        Button {
+                            Task { await appDelegate.viewModel.selectAudioTrack(track.id) }
+                        } label: {
+                            if track.id == appDelegate.viewModel.state.activeAudioTrackID {
+                                Label(track.menuLine, systemImage: "checkmark")
+                            } else {
+                                Text(track.menuLine)
+                            }
+                        }
+                    }
+                }
+                .disabled(appDelegate.viewModel.state.audioTracks.isEmpty)
+
+                Menu("Audio Delay: \(SyncDelay.format(appDelegate.viewModel.state.audioDelay))") {
+                    Button("Play Audio Earlier −100 ms") { Task { await appDelegate.viewModel.adjustAudioDelay(by: -SyncDelay.coarseStep) } }
+                    Button("Play Audio Earlier −10 ms") { Task { await appDelegate.viewModel.adjustAudioDelay(by: -SyncDelay.fineStep) } }
+                    Divider()
+                    Button("Play Audio Later +10 ms") { Task { await appDelegate.viewModel.adjustAudioDelay(by: SyncDelay.fineStep) } }
+                    Button("Play Audio Later +100 ms") { Task { await appDelegate.viewModel.adjustAudioDelay(by: SyncDelay.coarseStep) } }
+                    Divider()
+                    Button("Reset Audio Delay to 0 ms") { Task { await appDelegate.viewModel.resetAudioDelay() } }
+                        .disabled(appDelegate.viewModel.state.audioDelay == 0)
+                }
+                .disabled(appDelegate.viewModel.state.media == nil)
+
+                Divider()
+
                 Button(appDelegate.viewModel.state.isSubtitlesVisible ? "Hide Subtitles" : "Show Subtitles") {
                     Task { await appDelegate.viewModel.toggleSubtitlesVisible() }
                 }
                 .keyboardShortcut("s", modifiers: [])
+
+                Menu("Subtitle Track") {
+                    Button {
+                        Task { await appDelegate.viewModel.selectSubtitleTrack(nil, slot: .primary) }
+                    } label: {
+                        if appDelegate.viewModel.state.activePrimarySubtitleID == nil {
+                            Label("Off", systemImage: "checkmark")
+                        } else {
+                            Text("Off")
+                        }
+                    }
+                    ForEach(appDelegate.viewModel.state.subtitleTracks) { track in
+                        Button {
+                            Task { await appDelegate.viewModel.selectSubtitleTrack(track.id, slot: .primary) }
+                        } label: {
+                            if track.id == appDelegate.viewModel.state.activePrimarySubtitleID {
+                                Label(track.menuLine, systemImage: "checkmark")
+                            } else {
+                                Text(track.menuLine)
+                            }
+                        }
+                    }
+                    if !appDelegate.viewModel.sidecarCandidates.isEmpty {
+                        Divider()
+                        Section("Files Next to This Video") {
+                            ForEach(appDelegate.viewModel.sidecarCandidates) { candidate in
+                                Button("Load \(candidate.displayName)") {
+                                    Task { await appDelegate.viewModel.loadSidecarCandidate(candidate) }
+                                }
+                            }
+                        }
+                    }
+                }
+                .disabled(appDelegate.viewModel.state.media == nil)
+
+                if !appDelegate.viewModel.sidecarCandidates.isEmpty {
+                    Menu("Sidecar Subtitles (\(appDelegate.viewModel.sidecarCandidates.count))") {
+                        ForEach(appDelegate.viewModel.sidecarCandidates) { candidate in
+                            Button("Load \(candidate.displayName)") {
+                                Task { await appDelegate.viewModel.loadSidecarCandidate(candidate) }
+                            }
+                        }
+                    }
+                }
+
+                Button("Unload External Subtitle") {
+                    Task { await appDelegate.viewModel.unloadExternalSubtitle() }
+                }
+                .disabled(!appDelegate.viewModel.hasLoadedExternalSubtitle)
+
+                Menu("Subtitle Delay: \(SyncDelay.format(appDelegate.viewModel.state.subtitleDelay))") {
+                    Button("Show Subtitles Earlier −100 ms") { Task { await appDelegate.viewModel.adjustSubtitleDelay(by: -SyncDelay.coarseStep) } }
+                    Button("Show Subtitles Earlier −10 ms") { Task { await appDelegate.viewModel.adjustSubtitleDelay(by: -SyncDelay.fineStep) } }
+                    Divider()
+                    Button("Show Subtitles Later +10 ms") { Task { await appDelegate.viewModel.adjustSubtitleDelay(by: SyncDelay.fineStep) } }
+                    Button("Show Subtitles Later +100 ms") { Task { await appDelegate.viewModel.adjustSubtitleDelay(by: SyncDelay.coarseStep) } }
+                    Divider()
+                    Button("Reset Subtitle Delay to 0 ms") { Task { await appDelegate.viewModel.resetSubtitleDelay() } }
+                        .disabled(appDelegate.viewModel.state.subtitleDelay == 0)
+                }
+                .disabled(appDelegate.viewModel.state.media == nil)
+
+                Divider()
+
+                Button("Reset Audio & Subtitle Settings for This Video") {
+                    Task { await appDelegate.viewModel.resetTrackSettingsToDefault() }
+                }
+                .disabled(appDelegate.viewModel.state.media == nil)
             }
 
             CommandMenu("View") {
@@ -433,7 +541,7 @@ struct MacVideoPlayerApp: App {
                 .keyboardShortcut("m", modifiers: [.command, .option])
 
                 Button("Show / Hide Controls") {
-                    appDelegate.viewModel.isControlsVisible.toggle()
+                    appDelegate.viewModel.toggleControlsVisibility()
                 }
                 .keyboardShortcut("h", modifiers: [])
 

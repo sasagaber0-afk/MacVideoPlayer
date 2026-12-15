@@ -37,8 +37,20 @@ public protocol PlaybackSession: AnyObject, Sendable {
     func selectAudioTrack(_ id: TrackID?) async throws
     func selectSubtitleTrack(_ id: TrackID?, slot: SubtitleSlot) async throws
     func setSubtitlesVisible(_ visible: Bool) async throws
-    func loadExternalSubtitle(url: URL, selectImmediately: Bool) async throws
+    /// Loads an external subtitle file and returns the engine track it created.
+    @discardableResult
+    func loadExternalSubtitle(url: URL, selectImmediately: Bool) async throws -> TrackID
     func removeExternalSubtitle(_ id: TrackID) async throws
+    /// Audio/subtitle sync offsets in seconds. Positive audio delay plays audio later; positive subtitle
+    /// delay shows subtitles later. Values are clamped to ±60 s.
+    func setAudioDelay(_ seconds: TimeInterval) async throws
+    func setSubtitleDelay(_ seconds: TimeInterval) async throws
+    /// Returns to the engine's default audio/subtitle track selection (and visible subtitles).
+    func restoreDefaultTrackSelection() async throws
+    /// Suspends until the current file's tracks are available (or the timeout elapses).
+    func waitUntilMediaReady(timeout: TimeInterval) async -> Bool
+    /// Text of the subtitle cue currently displayed by the engine (diagnostics/tests).
+    func currentSubtitleText() async -> String?
     func setABLoop(a: TimeInterval?, b: TimeInterval?) async throws
 
     func captureRawPNG(includeSubtitles: Bool, destination: URL) async throws

@@ -250,40 +250,7 @@ public struct FloatingTransportBarView: View {
     }
 
     private var audioTrackMenu: some View {
-        Menu {
-            Button {
-                Task { await viewModel.selectAudioTrack(nil) }
-            } label: {
-                if viewModel.state.activeAudioTrackID == nil {
-                    Label("Disable Audio", systemImage: "checkmark")
-                } else {
-                    Text("Disable Audio")
-                }
-            }
-            if !viewModel.state.audioTracks.isEmpty {
-                Divider()
-                ForEach(viewModel.state.audioTracks) { track in
-                    Button {
-                        Task { await viewModel.selectAudioTrack(track.id) }
-                    } label: {
-                        if track.id == viewModel.state.activeAudioTrackID {
-                            Label(track.displayName, systemImage: "checkmark")
-                        } else {
-                            Text(track.displayName)
-                        }
-                    }
-                }
-            }
-        } label: {
-            Image(systemName: "waveform")
-                .frame(width: MVPDesignTokens.HitTarget.secondaryButtonSize, height: MVPDesignTokens.HitTarget.secondaryButtonSize)
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .disabled(viewModel.state.audioTracks.isEmpty)
-        .help(viewModel.state.audioTracks.isEmpty ? "No Audio Tracks Available" : "Select Audio Track")
-        .accessibilityIdentifier("player.audioTrackMenu")
-        .accessibilityLabel("Audio Tracks")
+        AudioTrackMenuView(viewModel: viewModel)
     }
 
     private var subtitleToggleButton: some View {
@@ -300,59 +267,7 @@ public struct FloatingTransportBarView: View {
     }
 
     private var subtitleTrackMenu: some View {
-        Menu {
-            Toggle(
-                "Show Subtitles (S)",
-                isOn: Binding(
-                    get: { viewModel.state.isSubtitlesVisible },
-                    set: { _ in Task { await viewModel.toggleSubtitlesVisible() } }
-                )
-            )
-            Section("Primary Subtitle") {
-                Button("Off") {
-                    Task { await viewModel.selectSubtitleTrack(nil, slot: .primary) }
-                }
-                ForEach(viewModel.state.subtitleTracks) { track in
-                    Button {
-                        Task { await viewModel.selectSubtitleTrack(track.id, slot: .primary) }
-                    } label: {
-                        if track.id == viewModel.state.activePrimarySubtitleID {
-                            Label(track.displayName, systemImage: "checkmark")
-                        } else {
-                            Text(track.displayName)
-                        }
-                    }
-                }
-            }
-            if viewModel.capabilities.supportsDualSubtitles {
-                Section("Secondary Subtitle") {
-                    Button("Off") {
-                        Task { await viewModel.selectSubtitleTrack(nil, slot: .secondary) }
-                    }
-                    ForEach(viewModel.state.subtitleTracks) { track in
-                        Button {
-                            Task { await viewModel.selectSubtitleTrack(track.id, slot: .secondary) }
-                        } label: {
-                            if track.id == viewModel.state.activeSecondarySubtitleID {
-                                Label(track.displayName, systemImage: "checkmark")
-                            } else {
-                                Text(track.displayName)
-                            }
-                        }
-                    }
-                }
-            }
-            Divider()
-            Button("Load External Subtitle…", action: onOpenSubtitlePanel)
-        } label: {
-            Image(systemName: "text.bubble")
-                .frame(width: MVPDesignTokens.HitTarget.secondaryButtonSize, height: MVPDesignTokens.HitTarget.secondaryButtonSize)
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .help("Subtitle Tracks & External Subtitles")
-        .accessibilityIdentifier("player.subtitleTrackMenu")
-        .accessibilityLabel("Subtitle Tracks")
+        SubtitleTrackMenuView(viewModel: viewModel, onOpenSubtitlePanel: onOpenSubtitlePanel)
     }
 
     private var actionsMenu: some View {

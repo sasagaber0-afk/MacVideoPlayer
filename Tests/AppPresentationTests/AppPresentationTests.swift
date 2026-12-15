@@ -90,10 +90,24 @@ final class AppPresentationTests: XCTestCase {
         await viewModel.play()
         XCTAssertEqual(viewModel.state.status, .playing)
 
-        // 2. Seeking, Volume, Mute
+        // 2. Seeking (configurable short & long intervals), Volume, Mute
         await viewModel.seek(to: 2.5, mode: .exact)
         await Self.pump(0.2)
         XCTAssertGreaterThanOrEqual(viewModel.state.currentTime, 2.0)
+        viewModel.updatePreferences { prefs in
+            prefs.shortSeekInterval = 1.0
+            prefs.longSeekInterval = 2.0
+        }
+        let beforeSeekShort = viewModel.state.currentTime
+        await viewModel.seekShort(forward: true)
+        await Self.pump(0.15)
+        XCTAssertGreaterThan(viewModel.state.currentTime, beforeSeekShort + 0.4)
+        await viewModel.seekLong(forward: false)
+        await Self.pump(0.15)
+        viewModel.updatePreferences { prefs in
+            prefs.shortSeekInterval = 5.0
+            prefs.longSeekInterval = 30.0
+        }
 
         await viewModel.setVolume(0.65)
         XCTAssertEqual(viewModel.state.volume, 0.65, accuracy: 0.02)
@@ -121,7 +135,7 @@ final class AppPresentationTests: XCTestCase {
         await Self.pump(0.15)
         XCTAssertEqual(viewModel.state.status, .paused)
 
-        // 5. A-B Loop cycle
+        // 5. A-B Loop explicit & cycleABLoop + Show/Hide Controls
         await viewModel.setABLoopA(at: 1.0)
         XCTAssertEqual(viewModel.state.abLoopA, 1.0)
         await viewModel.setABLoopB(at: 2.2)
@@ -129,6 +143,20 @@ final class AppPresentationTests: XCTestCase {
         await viewModel.clearABLoop()
         XCTAssertNil(viewModel.state.abLoopA)
         XCTAssertNil(viewModel.state.abLoopB)
+
+        await viewModel.cycleABLoop()
+        XCTAssertNotNil(viewModel.state.abLoopA)
+        XCTAssertNil(viewModel.state.abLoopB)
+        await viewModel.cycleABLoop()
+        XCTAssertNotNil(viewModel.state.abLoopB)
+        await viewModel.cycleABLoop()
+        XCTAssertNil(viewModel.state.abLoopA)
+        XCTAssertNil(viewModel.state.abLoopB)
+
+        viewModel.toggleControlsVisibility()
+        XCTAssertFalse(viewModel.isControlsVisible)
+        viewModel.toggleControlsVisibility()
+        XCTAssertTrue(viewModel.isControlsVisible)
 
         // 6. Track menus & subtitles on multitrack MKV
         let mkv = corpusDir.appendingPathComponent("sample_multitrack.mkv")
@@ -169,6 +197,13 @@ final class AppPresentationTests: XCTestCase {
         await viewModel.previousItem()
         await Self.waitUntilLoaded(viewModel)
         XCTAssertEqual(viewModel.queue.currentIndex, 0)
+        viewModel.toggleShuffle()
+        XCTAssertTrue(viewModel.queue.isShuffleEnabled)
+        await viewModel.nextItem(manual: true)
+        await Self.waitUntilLoaded(viewModel)
+        XCTAssertEqual(viewModel.queue.currentIndex, 1)
+        viewModel.toggleShuffle()
+        XCTAssertFalse(viewModel.queue.isShuffleEnabled)
 
         // 8. Screenshot capture to temp folder
         let shotURL = await viewModel.captureUserScreenshot(destinationDirectory: tmpDir)
@@ -215,18 +250,25 @@ final class AppPresentationTests: XCTestCase {
         _ = await viewModel.ensureSessionStarted()
         await Self.pump(0.15)
 
-        // Exercise SettingsView, ShortcutsReferenceSheet, DiagnosticsSheetView, QueueDrawerView hosting
-        let settingsHosting = NSHostingView(rootView: SettingsView(viewModel: viewModel))
-        settingsHosting.frame = NSRect(x: 0, y: 0, width: 500, height: 380)
-        settingsHosting.layoutSubtreeIfNeeded()
-
-        let shortcutsHosting = NSHostingView(rootView: ShortcutsReferenceSheet())
-        shortcutsHosting.frame = NSRect(x: 0, y: 0, width: 500, height: 480)
-        shortcutsHosting.layoutSubtreeIfNeeded()
-
-        let diagHosting = NSHostingView(rootView: DiagnosticsSheetView(viewModel: viewModel))
-        diagHosting.frame = NSRect(x: 0, y: 0, width: 520, height: 400)
-        diagHosting.layoutSubtreeIfNeeded()
+        // Exercise SettingsView, ShortcutsReferenceSheet, DiagnosticsSheetView, TrackMenus inside real NSWindows
+        let sheetWin = NSWindow(
+            contentRect: NSRect(x: 80, y: 80, width: 520, height: 480),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        sheetWin.isReleasedWhenClosed = false
+        for sheetView in [
+            AnyView(SettingsView(viewModel: viewModel)),
+            AnyView(ShortcutsReferenceSheet()),
+            AnyView(DiagnosticsSheetView(viewModel: viewModel)),
+            AnyView(HStack { AudioTrackMenuView(viewModel: viewModel); SubtitleTrackMenuView(viewModel: viewModel, onOpenSubtitlePanel: {}) })
+        ] {
+            let hosting = NSHostingView(rootView: sheetView)
+            sheetWin.contentView = hosting
+            hosting.layoutSubtreeIfNeeded()
+        }
+        sheetWin.close()
 
         // Test queue open/close, repeat, shuffle, preferences update + reset
         viewModel.isQueuePresented = true
@@ -257,5 +299,172 @@ final class AppPresentationTests: XCTestCase {
 
         window.close()
         await viewModel.shutdown()
+    }
+
+    func testPhase3SidecarAutoMatchAmbiguityManualOverrideAndUnload() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("mvp-p3-sidecar-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let tinySrc = corpusDir.appendingPathComponent("p3_tiny.mp4")
+        let arSrtSrc = corpusDir.appendingPathComponent("p3_arabic_only.srt")
+        let enSrtSrc = corpusDir.appendingPathComponent("p3_english.srt")
+        let ssaSrc = corpusDir.appendingPathComponent("p3_mixed_medical.ssa")
+
+        let soloDir = tmpDir.appendingPathComponent("solo", isDirectory: true)
+        try FileManager.default.createDirectory(at: soloDir, withIntermediateDirectories: true)
+        let soloVideo = soloDir.appendingPathComponent("Lecture.mp4")
+        let soloSub = soloDir.appendingPathComponent("Lecture.ar.srt")
+        try FileManager.default.copyItem(at: tinySrc, to: soloVideo)
+        try FileManager.default.copyItem(at: arSrtSrc, to: soloSub)
+
+        let db = try AppDatabase.makeInMemory()
+        let vm = PlayerViewModel(engine: LibmpvPlaybackEngine(), database: db)
+        let window = Self.makePlayerWindow(for: vm)
+        _ = await vm.ensureSessionStarted()
+        await Self.pump(0.15)
+        await vm.setMuted(true)
+
+        // 1. Unique sidecar auto-loads cleanly and shows visible source attribution
+        await vm.openFile(url: soloVideo)
+        await Self.waitUntilLoaded(vm)
+        await Self.pump(0.15)
+        XCTAssertTrue(vm.hasLoadedExternalSubtitle)
+        XCTAssertTrue(vm.subtitleSourceDescription?.contains("Auto-matched sidecar") ?? false)
+        XCTAssertEqual(vm.state.subtitleTracks.filter(\.isExternal).count, 1)
+
+        // 2. Manual unload pins .off choice so reopening does not re-attach unwanted sidecar
+        await vm.unloadExternalSubtitle()
+        XCTAssertFalse(vm.hasLoadedExternalSubtitle)
+        XCTAssertNil(vm.state.activePrimarySubtitleID)
+        await vm.openFile(url: soloVideo)
+        await Self.waitUntilLoaded(vm)
+        await Self.pump(0.15)
+        XCTAssertNil(vm.state.activePrimarySubtitleID)
+
+        // 3. Ambiguous multi-sidecar directory refuses to guess; manual override + replacement work
+        let multiDir = tmpDir.appendingPathComponent("multi", isDirectory: true)
+        try FileManager.default.createDirectory(at: multiDir, withIntermediateDirectories: true)
+        let seriesVideo = multiDir.appendingPathComponent("Series.mp4")
+        let seriesEn = multiDir.appendingPathComponent("Series.en.srt")
+        let seriesAr = multiDir.appendingPathComponent("Series.ar.srt")
+        try FileManager.default.copyItem(at: tinySrc, to: seriesVideo)
+        try FileManager.default.copyItem(at: enSrtSrc, to: seriesEn)
+        try FileManager.default.copyItem(at: arSrtSrc, to: seriesAr)
+
+        await vm.openFile(url: seriesVideo)
+        await Self.waitUntilLoaded(vm)
+        await Self.pump(0.15)
+        XCTAssertNil(vm.state.activePrimarySubtitleID)
+        XCTAssertEqual(vm.sidecarCandidates.count, 2)
+        XCTAssertNotNil(vm.trackNotice)
+
+        guard let arCand = vm.sidecarCandidates.first(where: { $0.displayName == "Series.ar.srt" }) else {
+            XCTFail("Expected Series.ar.srt candidate")
+            window.close(); await vm.shutdown(); return
+        }
+        await vm.loadSidecarCandidate(arCand)
+        XCTAssertTrue(vm.hasLoadedExternalSubtitle)
+        XCTAssertTrue(vm.subtitleSourceDescription?.contains("Series.ar.srt") ?? false)
+
+        // Replace active external subtitle cleanly with .ssa file
+        await vm.loadExternalSubtitle(url: ssaSrc, selectImmediately: true)
+        XCTAssertEqual(vm.state.subtitleTracks.filter(\.isExternal).count, 1)
+        XCTAssertTrue(vm.subtitleSourceDescription?.contains("p3_mixed_medical.ssa") ?? false)
+
+        // Malformed / unsupported files report error banner while keeping active subtitle intact
+        await vm.loadExternalSubtitle(url: corpusDir.appendingPathComponent("p3_malformed.srt"), selectImmediately: true)
+        XCTAssertNotNil(vm.lastErrorBanner)
+        XCTAssertTrue(vm.subtitleSourceDescription?.contains("p3_mixed_medical.ssa") ?? false)
+
+        await vm.loadExternalSubtitle(url: corpusDir.appendingPathComponent("p3_unsupported.txt"), selectImmediately: true)
+        XCTAssertNotNil(vm.lastErrorBanner)
+        XCTAssertTrue(vm.subtitleSourceDescription?.contains("p3_mixed_medical.ssa") ?? false)
+
+        window.close()
+        await vm.shutdown()
+    }
+
+    func testPhase3PerMediaTrackAndDelayPersistenceAcrossAppRestart() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("mvp-p3-persist-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let dbURL = tmpDir.appendingPathComponent("player.sqlite")
+        let multiMKV = corpusDir.appendingPathComponent("p3_multi_audio_sub.mkv")
+
+        // Session 1: customize audio track, subtitle track, delays -> quit cleanly
+        do {
+            let db1 = try AppDatabase.openOnDisk(at: dbURL)
+            let vm1 = PlayerViewModel(engine: LibmpvPlaybackEngine(), database: db1)
+            let w1 = Self.makePlayerWindow(for: vm1)
+            _ = await vm1.ensureSessionStarted()
+            await Self.pump(0.15)
+            await vm1.setMuted(true)
+            await vm1.openFile(url: multiMKV)
+            await Self.waitUntilLoaded(vm1)
+
+            guard let araAudio = vm1.state.audioTracks.first(where: { $0.languageCode == "ara" }),
+                  let ssaSub = vm1.state.subtitleTracks.first(where: { $0.title == "Mixed Medical SSA" }) else {
+                XCTFail("Missing expected audio/sub tracks in p3_multi_audio_sub.mkv")
+                w1.close(); await vm1.shutdown(); return
+            }
+            await vm1.selectAudioTrack(araAudio.id)
+            await vm1.selectSubtitleTrack(ssaSub.id, slot: .primary)
+            await vm1.setAudioDelay(0.2)
+            await vm1.setSubtitleDelay(-0.3)
+
+            w1.close()
+            await vm1.shutdown()
+        }
+
+        // Session 2 (simulated app restart with new database handle & fresh engine): restores choices!
+        do {
+            let db2 = try AppDatabase.openOnDisk(at: dbURL)
+            let vm2 = PlayerViewModel(engine: LibmpvPlaybackEngine(), database: db2)
+            let w2 = Self.makePlayerWindow(for: vm2)
+            _ = await vm2.ensureSessionStarted()
+            await Self.pump(0.15)
+            await vm2.setMuted(true)
+            await vm2.openFile(url: multiMKV)
+            await Self.waitUntilLoaded(vm2)
+            await Self.pump(0.2)
+
+            let activeAudio = vm2.state.audioTracks.first(where: { $0.id == vm2.state.activeAudioTrackID })
+            let activeSub = vm2.state.subtitleTracks.first(where: { $0.id == vm2.state.activePrimarySubtitleID })
+            XCTAssertEqual(activeAudio?.languageCode, "ara")
+            XCTAssertEqual(activeSub?.title, "Mixed Medical SSA")
+            XCTAssertEqual(vm2.state.audioDelay, 0.2, accuracy: 0.001)
+            XCTAssertEqual(vm2.state.subtitleDelay, -0.3, accuracy: 0.001)
+
+            // Toggle subtitles hidden and verify persistence across restart, then reset to default
+            await vm2.toggleSubtitlesVisible()
+            XCTAssertFalse(vm2.state.isSubtitlesVisible)
+
+            w2.close()
+            await vm2.shutdown()
+        }
+
+        // Session 3: verify hidden subtitle persisted + resetTrackSettingsToDefault restores defaults
+        do {
+            let db3 = try AppDatabase.openOnDisk(at: dbURL)
+            let vm3 = PlayerViewModel(engine: LibmpvPlaybackEngine(), database: db3)
+            let w3 = Self.makePlayerWindow(for: vm3)
+            _ = await vm3.ensureSessionStarted()
+            await Self.pump(0.15)
+            await vm3.setMuted(true)
+            await vm3.openFile(url: multiMKV)
+            await Self.waitUntilLoaded(vm3)
+            await Self.pump(0.2)
+
+            XCTAssertFalse(vm3.state.isSubtitlesVisible)
+            await vm3.resetTrackSettingsToDefault()
+            XCTAssertEqual(vm3.state.audioDelay, 0, accuracy: 0.001)
+            XCTAssertEqual(vm3.state.subtitleDelay, 0, accuracy: 0.001)
+            XCTAssertTrue(vm3.state.isSubtitlesVisible)
+            XCTAssertEqual(try db3.trackPreferenceCount(), 0)
+
+            w3.close()
+            await vm3.shutdown()
+        }
     }
 }

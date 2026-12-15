@@ -1,6 +1,6 @@
 # MacVideoPlayer — Known Limitations
 
-All limitations observed in Phase 0 and Phase 1 are recorded honestly without concealment.
+All limitations observed in Phases 0–3 are recorded honestly without concealment.
 
 ---
 
@@ -12,6 +12,14 @@ All limitations observed in Phase 0 and Phase 1 are recorded honestly without co
 4. **Screen/Frame Capture Under `vo=libmpv`:** `mpv`'s `screenshot-raw` command returns error `-10` under `vo=libmpv` because `vo_libmpv` delegates frame output to host GL FBOs rather than maintaining an internal VO surface. Frame/subtitle PNG capture (`captureRawPNG`) therefore renders the active `mpv_render_context` into an offscreen OpenGL FBO (`glReadPixels`), which accurately captures real GPU video + `libass` subtitle compositing.
 5. **Dual-Subtitle Independent Styling (`libmpv`):** `libmpv` renders two simultaneous subtitle tracks cleanly (`sid` + `secondary-sid`), verified in `phase1_dual_subtitles.png`. However, `secondary-sid` styling parity is constrained by `libmpv`'s secondary subtitle options; Phase 4 must audit per-track controls honestly and disable unsupported capabilities via `PlaybackCapabilities`.
 6. **HDR Presentation:** Not claimed active on SDR display or `CAOpenGLLayer` in Phase 1; verified SDR presentation only (`pixelFormat` metadata reported accurately in diagnostics).
+
+7. **CoreAudio AudioUnit rejects the stereo channel-layout tag on macOS 27.2.1 (Phase 3 finding):** With `ao=coreaudio`, mpv selects `MacBook Air Speakers` and then fails with `unable to set the input channel layout on the audio unit (-50)` → `Could not open/initialize audio device -> no sound` (reproduced with a standalone C probe against the bundled libmpv). The session now uses `ao=coreaudio,avfoundation`; mpv's `avfoundation` AO opens the same default device (`48000 Hz · stereo · float`). Whether the product owner hears sound on every Mac/output (AirPods, HDMI, 5.1 receivers) is **unverified**; see `PHASE-03.md` manual audio test. Root cause inside the upstream `coreaudio` AO is not investigated further.
+8. **Audio output could not be heard by the agent:** Engine commands (track switch, mute, volume, delay) are verified; audible output is not (no listening was possible). Audio-delay direction is **not** conclusively verified: an offline `ao=pcm` probe with the flash/beep clip gave identical output for `0` and `+0.5` (10.0 s) and a 9.5 s stream whose first beep sample appeared at 0.503 s for `-0.5`, which is inconclusive for the `+` direction. mpv's documented convention (positive = audio later) is what the UI labels assume; confirm by ear/eye with `p3_sync_flash_beep.mp4`.
+9. **Bitmap subtitles (PGS/DVD/DVB):** shown as selectable "image-based" tracks; no bitmap-specific test fixture exists yet, so rendering of such tracks is not verified.
+10. **Sidecar auto-match scope:** only the media's own folder (one `contentsOfDirectory` call per load) and only `srt/vtt/ass/ssa`. In the future App Sandbox build the folder listing may be denied; the manual picker still works (not testable until Phase 12).
+11. **External subtitle files are re-attached by path/bookmark.** A moved/deleted file falls back to default tracks with a visible notice; `.withSecurityScope` bookmark resolution is only exercised for non-sandboxed paths today.
+12. **Per-media preferences are keyed by file URL + file size.** Renaming/moving a file loses its saved choices until Phase 6 (UUID media identity + relinking).
+13. **Persisted preferred speed:** the on-disk preference row currently holds `preferredPlaybackSpeed=1.65` on the development Mac (set by earlier interactive/test use), so recent screenshots show 1.65×. Not a defect, but not the 1.0× default.
 
 ---
 

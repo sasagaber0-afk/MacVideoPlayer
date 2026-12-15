@@ -27,12 +27,19 @@ public final class PlayerViewModel: ObservableObject {
     @Published public private(set) var hudMessage: TransientHUDMessage?
     @Published public private(set) var lastSavedScreenshotURL: URL?
     @Published public var lastErrorBanner: String?
+    // Phase 3 track state (logic lives in PlayerViewModel+Tracks.swift)
+    @Published public internal(set) var sidecarCandidates: [SidecarSubtitleCandidate] = []
+    @Published public internal(set) var externalSubtitleSources: [TrackID: SubtitleSourceKind] = [:]
+    @Published public internal(set) var trackNotice: String?
+    var trackDraft: MediaTrackPreference?
+    var activeExternalSubtitleID: TrackID?
+    var sidecarPreferredLanguages: [String] = []
 
     private let engine: any PlaybackEngine
-    private let database: AppDatabase?
-    private var session: (any PlaybackSession)?
+    let database: AppDatabase?
+    var session: (any PlaybackSession)?
     private var activeSecurityAccess: SecurityScopedAccessSession?
-    private var activeSubtitleAccessSessions: [SecurityScopedAccessSession] = []
+    var activeSubtitleAccessSessions: [SecurityScopedAccessSession] = []
     private var observationTasks: [Task<Void, Never>] = []
     private var sessionStartupTask: Task<Void, Never>?
     private var hideControlsTask: Task<Void, Never>?
@@ -227,6 +234,8 @@ public final class PlayerViewModel: ObservableObject {
                 showHUD(symbol: "arrow.counterclockwise", text: "Resumed at \(TimecodeFormatter.format(previous.lastPositionSeconds))")
             }
 
+            await applyTrackState(for: url)
+
             if let aux = await AVFoundationAuxiliaryInspector.inspectIfSupported(url: url) {
                 auxiliaryInfo = aux
             } else {
@@ -249,21 +258,9 @@ public final class PlayerViewModel: ObservableObject {
         }
     }
 
-    public func loadExternalSubtitle(url: URL, selectImmediately: Bool = true) async {
-        guard let session else { return }
-        let subAccess = SecurityScopedAccessSession(url: url)
-        activeSubtitleAccessSessions.append(subAccess)
-        do {
-            try await session.loadExternalSubtitle(url: url, selectImmediately: selectImmediately)
-            showHUD(symbol: "captions.bubble.fill", text: url.lastPathComponent)
-        } catch {
-            lastErrorBanner = error.localizedDescription
-        }
-    }
-
     // MARK: - Transport, Speed, Stepping, Audio/Subtitles
 
-    private func syncStateFromSession() async {
+    func syncStateFromSession() async {
         guard let session else { return }
         self.state = await session.currentState()
     }
@@ -434,53 +431,19 @@ public final class PlayerViewModel: ObservableObject {
         await setVolume(state.volume + delta)
     }
 
-    public func toggleMute() async {
-        let nextMuted = !state.isMuted
+    public func setMuted(_ muted: Bool) async {
         do {
-            try await session?.setMuted(nextMuted)
+            try await session?.setMuted(muted)
             await syncStateFromSession()
-            showHUD(symbol: nextMuted ? "speaker.slash.fill" : "speaker.wave.2.fill", text: nextMuted ? "Muted" : "Unmuted")
+            showHUD(symbol: muted ? "speaker.slash.fill" : "speaker.wave.2.fill", text: muted ? "Muted" : "Unmuted")
             notifyUserActivity(showControls: true)
         } catch {
             lastErrorBanner = error.localizedDescription
         }
     }
 
-    public func selectAudioTrack(_ id: TrackID?) async {
-        do {
-            try await session?.selectAudioTrack(id)
-            await syncStateFromSession()
-            if let id, let track = state.audioTracks.first(where: { $0.id == id }) {
-                showHUD(symbol: "waveform", text: track.displayName)
-            } else {
-                showHUD(symbol: "speaker.slash", text: "Audio Disabled")
-            }
-        } catch {
-            lastErrorBanner = error.localizedDescription
-        }
-    }
-
-    public func selectSubtitleTrack(_ id: TrackID?, slot: SubtitleSlot) async {
-        do {
-            try await session?.selectSubtitleTrack(id, slot: slot)
-            if slot == .primary, id != nil, !state.isSubtitlesVisible {
-                try? await session?.setSubtitlesVisible(true)
-            }
-            await syncStateFromSession()
-        } catch {
-            lastErrorBanner = error.localizedDescription
-        }
-    }
-
-    public func toggleSubtitlesVisible() async {
-        let next = !state.isSubtitlesVisible
-        do {
-            try await session?.setSubtitlesVisible(next)
-            await syncStateFromSession()
-            showHUD(symbol: next ? "captions.bubble.fill" : "captions.bubble", text: next ? "Subtitles On" : "Subtitles Off")
-        } catch {
-            lastErrorBanner = error.localizedDescription
-        }
+    public func toggleMute() async {
+        await setMuted(!state.isMuted)
     }
 
     // MARK: - A-B Loop
@@ -571,9 +534,16 @@ public final class PlayerViewModel: ObservableObject {
             setLayoutMode(.standard)
             return
         }
+        toggleControlsVisibility()
+    }
+
+    public func toggleControlsVisibility() {
         isControlsVisible.toggle()
         if isControlsVisible {
             scheduleControlsAutoHide()
+        } else {
+            hideControlsTask?.cancel()
+            hideControlsTask = nil
         }
     }
 
@@ -722,7 +692,7 @@ public final class PlayerViewModel: ObservableObject {
 
     // MARK: - Private Observation & Helpers
 
-    private func showHUD(symbol: String, text: String) {
+    func showHUD(symbol: String, text: String) {
         hudTask?.cancel()
         let msg = TransientHUDMessage(symbol: symbol, text: text)
         hudMessage = msg

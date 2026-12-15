@@ -30,6 +30,10 @@ public struct MediaTrack: Identifiable, Sendable, Equatable {
     public let isDefault: Bool
     public let isForced: Bool
     public let externalURL: URL?
+    /// Audio-only metadata. `nil` when the engine/container did not report it (never inferred).
+    public let channelCount: Int?
+    public let channelLayout: String?
+    public let sampleRate: Int?
 
     public init(
         engineTrackID: Int,
@@ -40,7 +44,10 @@ public struct MediaTrack: Identifiable, Sendable, Equatable {
         isExternal: Bool = false,
         isDefault: Bool = false,
         isForced: Bool = false,
-        externalURL: URL? = nil
+        externalURL: URL? = nil,
+        channelCount: Int? = nil,
+        channelLayout: String? = nil,
+        sampleRate: Int? = nil
     ) {
         self.id = TrackID(engineTrackID)
         self.engineTrackID = engineTrackID
@@ -52,6 +59,9 @@ public struct MediaTrack: Identifiable, Sendable, Equatable {
         self.isDefault = isDefault
         self.isForced = isForced
         self.externalURL = externalURL
+        self.channelCount = channelCount
+        self.channelLayout = channelLayout
+        self.sampleRate = sampleRate
     }
 
     public var displayName: String {
@@ -130,6 +140,8 @@ public struct PlaybackState: Sendable, Equatable {
     public var isSubtitlesVisible: Bool
     public var abLoopA: TimeInterval?
     public var abLoopB: TimeInterval?
+    public var audioDelay: TimeInterval
+    public var subtitleDelay: TimeInterval
     public var volume: Double
     public var isMuted: Bool
     public var media: MediaDescriptor?
@@ -150,6 +162,8 @@ public struct PlaybackState: Sendable, Equatable {
         isSubtitlesVisible: Bool = true,
         abLoopA: TimeInterval? = nil,
         abLoopB: TimeInterval? = nil,
+        audioDelay: TimeInterval = 0,
+        subtitleDelay: TimeInterval = 0,
         volume: Double = 1.0,
         isMuted: Bool = false,
         media: MediaDescriptor? = nil,
@@ -169,6 +183,8 @@ public struct PlaybackState: Sendable, Equatable {
         self.isSubtitlesVisible = isSubtitlesVisible
         self.abLoopA = abLoopA
         self.abLoopB = abLoopB
+        self.audioDelay = audioDelay
+        self.subtitleDelay = subtitleDelay
         self.volume = volume
         self.isMuted = isMuted
         self.media = media
@@ -202,6 +218,9 @@ public struct PlaybackDiagnostic: Sendable, Equatable {
     public let pixelFormat: String
     public let droppedFrameCount: Int64
     public let recentLogs: [String]
+    public let audioOutputDriver: String
+    public let audioOutputDevice: String
+    public let audioOutputParams: String
 
     public init(
         engineVersion: String = "unknown",
@@ -214,7 +233,10 @@ public struct PlaybackDiagnostic: Sendable, Equatable {
         audioCodec: String = "—",
         pixelFormat: String = "—",
         droppedFrameCount: Int64 = 0,
-        recentLogs: [String] = []
+        recentLogs: [String] = [],
+        audioOutputDriver: String = "—",
+        audioOutputDevice: String = "—",
+        audioOutputParams: String = "—"
     ) {
         self.engineVersion = engineVersion
         self.ffmpegVersion = ffmpegVersion
@@ -227,5 +249,8 @@ public struct PlaybackDiagnostic: Sendable, Equatable {
         self.pixelFormat = pixelFormat
         self.droppedFrameCount = droppedFrameCount
         self.recentLogs = recentLogs
+        self.audioOutputDriver = audioOutputDriver
+        self.audioOutputDevice = audioOutputDevice
+        self.audioOutputParams = audioOutputParams
     }
 }
