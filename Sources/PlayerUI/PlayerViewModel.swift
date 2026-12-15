@@ -339,8 +339,8 @@ public final class PlayerViewModel: ObservableObject {
                         try? db.markMediaLocationState(mediaItemID: mediaID, availability: .available)
                     }
                     resolvedMediaID = mediaID
-                case .replacedAtPath, .ambiguousMatch:
-                    // Never silently assign study records when a file is replaced or ambiguous.
+                case .possibleRelink, .replacedAtPath, .ambiguousMatch:
+                    // Never silently assign study records when identity is only candidate-matched, replaced, or ambiguous.
                     pendingIdentityResolution = outcome
                     resolvedMediaID = nil
                 case let .newMedia(_, freshSample):
@@ -375,7 +375,7 @@ public final class PlayerViewModel: ObservableObject {
                 try? await session.setVolume(preferences.defaultVolume)
             }
 
-            if allowResume && preferences.resumePlaybackBehavior {
+            if allowResume && preferences.resumePlaybackBehavior && pendingIdentityResolution == nil {
                 var resumePos: TimeInterval?
                 var resumeDur: TimeInterval = 0
                 if let resolvedMediaID,
@@ -387,20 +387,33 @@ public final class PlayerViewModel: ObservableObject {
                     resumeDur = previous.durationSeconds
                 }
                 if let pos = resumePos,
-                   ResumePositionPolicy.shouldResume(position: pos, duration: resumeDur),
-                   loadGeneration == activeLoadGeneration {
-                    try? await session.seek(to: pos, mode: .approximate)
-                    showHUD(symbol: "arrow.counterclockwise", text: "Resumed at \(TimecodeFormatter.format(pos))")
+                   ResumePositionPolicy.shouldResume(position: pos, duration: resumeDur) {
+                    // Wait until libmpv finishes FILE_LOADED before seeking so resume seeks are never discarded.
+                    _ = await session.waitUntilMediaReady(timeout: 8)
+                    if loadGeneration == activeLoadGeneration {
+                        try? await session.seek(to: pos, mode: .exact)
+                        showHUD(symbol: "arrow.counterclockwise", text: "Resumed at \(TimecodeFormatter.format(pos))")
+                    }
                 }
             }
 
             guard loadGeneration == activeLoadGeneration else { return }
-            await applyTrackState(for: url)
-            guard loadGeneration == activeLoadGeneration else { return }
-            await loadVideoStudioState(for: url)
-            guard loadGeneration == activeLoadGeneration else { return }
-            await loadAudioStudioState(for: url)
-            guard loadGeneration == activeLoadGeneration else { return }
+            if pendingIdentityResolution == nil {
+                await applyTrackState(for: url)
+                guard loadGeneration == activeLoadGeneration else { return }
+                await loadVideoStudioState(for: url)
+                guard loadGeneration == activeLoadGeneration else { return }
+                await loadAudioStudioState(for: url)
+                guard loadGeneration == activeLoadGeneration else { return }
+            } else {
+                // While awaiting explicit user resolution (.possibleRelink / .replacedAtPath / .ambiguousMatch),
+                // do not attach any prior path-keyed track, video studio, or audio studio preferences.
+                await syncStateFromSession()
+                trackDraft = MediaTrackPreference(mediaKey: "pending:\(url.absoluteString)", fileSize: Self.fileSize(of: url))
+                await loadVideoStudioState(for: nil)
+                await loadAudioStudioState(for: nil)
+                guard loadGeneration == activeLoadGeneration else { return }
+            }
 
             if let aux = await AVFoundationAuxiliaryInspector.inspectIfSupported(url: url) {
                 auxiliaryInfo = aux
@@ -971,7 +984,10 @@ public final class PlayerViewModel: ObservableObject {
     }
 
     func persistCurrentPositionIfNeeded(force: Bool) {
-        guard let media = state.media else { return }
+        guard let media = state.media,
+              state.status == .playing || state.status == .paused || state.status == .ended || state.status == .buffering else {
+            return
+        }
         let now = DispatchTime.now().uptimeNanoseconds
         if !force && now - lastPositionPersistUptime < 5_000_000_000 { // max once every 5s during playback
             return

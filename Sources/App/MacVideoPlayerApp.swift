@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Domain
 import Foundation
 import Persistence
@@ -14,7 +15,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var fallbackWindow: NSWindow?
 
     override init() {
-        let dbURL = AppDatabase.defaultDatabaseURL
+        let envDBPath = ProcessInfo.processInfo.environment["MACVIDEOPLAYER_DB_PATH"]
+        let args = CommandLine.arguments
+        let cliDBPath: String? = {
+            guard let idx = args.firstIndex(of: "--db-path"), idx + 1 < args.count else { return nil }
+            return args[idx + 1]
+        }()
+        let dbURL = (cliDBPath ?? envDBPath).map { URL(fileURLWithPath: $0) } ?? AppDatabase.defaultDatabaseURL
         let db = try? AppDatabase.openOnDisk(at: dbURL)
         self.viewModel = PlayerViewModel(engine: LibmpvPlaybackEngine(), database: db, databaseURL: dbURL)
         super.init()
@@ -144,6 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var openBlindReview = false
         var seedStudyDemo = false
         var studyTabArg: String?
+        var studyWidthArg: Double?
         var subPresetID: String?
         var videoPresetID: String?
         var audioPresetID: String?
@@ -194,6 +202,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 openStudy = true; idx += 1
             case "--study-tab":
                 if idx + 1 < args.count { studyTabArg = args[idx + 1]; idx += 2 } else { idx += 1 }
+            case "--study-width":
+                if idx + 1 < args.count { studyWidthArg = Double(args[idx + 1]); idx += 2 } else { idx += 1 }
             case "--open-blind-review":
                 openBlindReview = true; idx += 1
             case "--seed-study-demo":
@@ -284,11 +294,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if openStudy {
                 viewModel.isStudyModePresented = true
-                if let studyTabArg {
-                    viewModel.setStudyWorkspacePreferences { $0.selectedTabRaw = studyTabArg }
+                if studyTabArg != nil || studyWidthArg != nil {
+                    viewModel.setStudyWorkspacePreferences { prefs in
+                        if let studyTabArg { prefs.selectedTabRaw = studyTabArg }
+                        if let studyWidthArg { prefs.panelWidth = studyWidthArg }
+                    }
                 }
             }
 
+            let openT0 = DispatchTime.now().uptimeNanoseconds
             if let openPath {
                 await viewModel.openFile(url: URL(fileURLWithPath: openPath))
                 let loadDeadline = Date().addingTimeInterval(4.0)
@@ -296,6 +310,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     try? await Task.sleep(for: .milliseconds(25))
                 }
             }
+            let openMs = Double(DispatchTime.now().uptimeNanoseconds - openT0) / 1_000_000.0
             if seedStudyDemo && viewModel.activeMediaItemID != nil {
                 if viewModel.studyBookmarks.isEmpty {
                     _ = viewModel.addQuickBookmark(title: "Glomerular Filtration Barrier", details: "Podocyte foot processes & GBM (< 30 mg/g albuminuria)", category: "High-Yield", color: .amber, capturedTimestamp: 24.0)
@@ -405,11 +420,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             if let exitAfterSec {
+                var ru0 = rusage()
+                _ = getrusage(RUSAGE_SELF, &ru0)
+                let t0 = DispatchTime.now().uptimeNanoseconds
                 try? await Task.sleep(for: .seconds(exitAfterSec))
+                var ru1 = rusage()
+                _ = getrusage(RUSAGE_SELF, &ru1)
+                let wallSec = max(0.01, Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000_000.0)
+                let cpu0 = Double(ru0.ru_utime.tv_sec) + Double(ru0.ru_utime.tv_usec) / 1e6 + Double(ru0.ru_stime.tv_sec) + Double(ru0.ru_stime.tv_usec) / 1e6
+                let cpu1 = Double(ru1.ru_utime.tv_sec) + Double(ru1.ru_utime.tv_usec) / 1e6 + Double(ru1.ru_stime.tv_sec) + Double(ru1.ru_stime.tv_usec) / 1e6
+                let cpuPct = ((cpu1 - cpu0) / wallSec) * 100.0
+                var taskInfo = mach_task_basic_info()
+                var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size) / 4
+                let kr = withUnsafeMutablePointer(to: &taskInfo) {
+                    $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                        task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count)
+                    }
+                }
+                let rssMB = kr == KERN_SUCCESS ? Double(taskInfo.resident_size) / (1024.0 * 1024.0) : -1
                 await viewModel.refreshDiagnostics()
                 let diag = viewModel.diagnostics
                 let errNote = viewModel.lastErrorBanner ?? "none"
-                print("AppSmokeResult: time=\(String(format: "%.2f", viewModel.state.currentTime)) rate=\(String(format: "%.2f", viewModel.state.playbackRate)) hwdec=\(diag.hwdecCurrent) tls=\(diag.tlsVerifyEnabled) codec=\(diag.videoCodec) err=\(errNote)")
+                print(String(format: "AppSmokeResult: openMs=%.1f cpu=%.1f%% rss=%.2fMB dropped=%lld time=%.2f rate=%.2f hwdec=%@ tls=%@ codec=%@ err=%@",
+                             openMs, cpuPct, rssMB, diag.droppedFrameCount, viewModel.state.currentTime, viewModel.state.playbackRate,
+                             diag.hwdecCurrent, diag.tlsVerifyEnabled ? "true" : "false", diag.videoCodec, errNote))
                 viewModel.isBlindReviewPresented = false
                 viewModel.isDiagnosticsPresented = false
                 viewModel.isShortcutsPresented = false

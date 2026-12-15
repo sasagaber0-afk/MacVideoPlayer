@@ -293,7 +293,7 @@ struct Phase1Bench {
             await waitForDecodedVideo(session: session, timeoutSec: 4.0)
             let b0 = DispatchTime.now().uptimeNanoseconds
             let bakURL = benchTempDir.appendingPathComponent("active_bench.mvpbak", isDirectory: true)
-            _ = try DatabaseBackupService.createBackup(from: benchDB, destinationBundleURL: bakURL, appVersion: "0.6.0")
+            _ = try DatabaseBackupService.createBackup(from: benchDB, destinationBundleURL: bakURL, appVersion: "0.6.1")
             let bakMs = Double(DispatchTime.now().uptimeNanoseconds - b0) / 1_000_000.0
 
             let c0 = processCPUTimeSeconds()

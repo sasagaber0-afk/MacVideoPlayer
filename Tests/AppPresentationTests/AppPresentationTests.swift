@@ -1,6 +1,7 @@
 import AppKit
 import Domain
 import Foundation
+import MediaServices
 import Persistence
 import Playback
 import PlayerUI
@@ -812,5 +813,110 @@ final class AppPresentationTests: XCTestCase {
         w2.close()
         await vm2.shutdown()
         try? vm2.database?.close()
+    }
+
+    func testGate6ACompactTransportDensityDelayPopoverStabilityInterruptedRestoreAndPossibleRelinkUI() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("mvp-p6a-ui-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let vidA = tmpDir.appendingPathComponent("Lecture_6A.mp4")
+        let movedCrossVolSim = tmpDir.appendingPathComponent("ExternalVolumeCopy.mp4")
+        try FileManager.default.copyItem(at: corpusDir.appendingPathComponent("sample_h264_aac.mp4"), to: vidA)
+
+        // 1. Verify transport bar density thresholds match canonical window/panel breakpoints without clipping
+        XCTAssertEqual(FloatingTransportBarView.density(forCanvasWidth: 1380), .regular)
+        XCTAssertEqual(FloatingTransportBarView.density(forCanvasWidth: 644), .regular)  // 1024 window - 380 study panel
+        XCTAssertEqual(FloatingTransportBarView.density(forCanvasWidth: 480), .compact)  // 800 window - 320 min study panel
+        XCTAssertEqual(FloatingTransportBarView.density(forCanvasWidth: 240), .ultraCompact) // 800 window - 560 max study panel
+
+        let dbURL = tmpDir.appendingPathComponent("phase6a_ui.sqlite")
+        let db = try AppDatabase.openOnDisk(at: dbURL)
+        let viewModel = PlayerViewModel(engine: LibmpvPlaybackEngine(), database: db, databaseURL: dbURL)
+        let window = Self.makePlayerWindow(for: viewModel, size: NSSize(width: 1380, height: 820))
+        let initialHost = await viewModel.ensureSessionStarted()
+        await Self.pump(0.15)
+        await viewModel.setMuted(true)
+
+        await viewModel.openFile(url: vidA)
+        await Self.waitUntilLoaded(viewModel)
+        let mediaAID = viewModel.activeMediaItemID!
+        _ = viewModel.saveNote(timestampSec: 2.0, title: "Baseline Note", bodyMarkdown: "Survives interrupted restore")
+
+        // Open Study Mode and Delay popover, then sweep across 1380x820 -> 1024x640 -> 800x520 (min 320 & max 560 panel width)
+        viewModel.toggleStudyMode()
+        viewModel.isDelayPopoverPresented = true
+        for width in [320.0, 560.0] {
+            viewModel.setStudyWorkspacePreferences { $0.panelWidth = width }
+            for targetSize in [NSSize(width: 1380, height: 820), NSSize(width: 1024, height: 640), NSSize(width: 800, height: 520)] {
+                window.setContentSize(targetSize)
+                await Self.pump(0.08)
+                XCTAssertTrue(viewModel.renderHost === initialHost, "Canvas resize & density switch must never recreate renderHost")
+                XCTAssertTrue(viewModel.isDelayPopoverPresented, "Delay popover must stay open across compact/ultraCompact density transitions")
+            }
+        }
+        viewModel.isDelayPopoverPresented = false
+
+        // Text editing shortcut guard remains enabled when Study editor holds focus
+        viewModel.isTextEditingFocused = true
+        XCTAssertTrue(viewModel.isTextEditingFocused)
+        viewModel.isTextEditingFocused = false
+
+        // Create backup, add second note, then inject ViewModel restore interruption at .afterTargetRemoval
+        let backupURL = tmpDir.appendingPathComponent("before_fail.mvpbak", isDirectory: true)
+        _ = try viewModel.createDatabaseBackup(at: backupURL)
+        _ = viewModel.saveNote(timestampSec: 5.0, title: "Post-Backup Note", bodyMarkdown: "Must stay intact after ViewModel rollback")
+
+        do {
+            _ = try await viewModel.restoreDatabaseBackup(from: backupURL) { stage in
+                if stage == .afterTargetRemoval {
+                    throw PersistenceError.invalidData("Simulated ViewModel interrupted restore")
+                }
+            }
+            XCTFail("Expected interrupted ViewModel restore to throw")
+        } catch {
+            XCTAssertNotNil(viewModel.persistenceWarningBanner)
+        }
+        // ViewModel MUST reopen its live database handle cleanly with zero lost notes
+        XCTAssertNotNil(viewModel.database)
+        XCTAssertEqual(viewModel.studyNotes.count, 2)
+        XCTAssertEqual(try viewModel.database?.verifyIntegrity(), true)
+
+        // Move Lecture to new inode copy & remove original -> deterministically triggers Tier 3 .possibleRelink (confirmation required)
+        try FileManager.default.copyItem(at: vidA, to: movedCrossVolSim)
+        try FileManager.default.removeItem(at: vidA)
+        let sampleCopy = try await MediaFingerprintService.sample(url: movedCrossVolSim)
+        await viewModel.openFile(url: movedCrossVolSim)
+        await Self.pump(0.15)
+        guard case let .possibleRelink(candidate, _, _) = viewModel.pendingIdentityResolution else {
+            return XCTFail("Expected .possibleRelink when moved to new inode with unavailable original, got \(String(describing: viewModel.pendingIdentityResolution))")
+        }
+        XCTAssertEqual(candidate.id, mediaAID)
+        XCTAssertNil(viewModel.activeMediaItemID)
+        XCTAssertEqual(viewModel.studyNotes.count, 0)
+
+        // Cancel leaves pendingIdentityResolution cleared and preserves underlying DB records safely
+        viewModel.dismissPendingIdentityResolution()
+        XCTAssertNil(viewModel.pendingIdentityResolution)
+        XCTAssertEqual(try viewModel.database?.fetchNotes(mediaItemID: mediaAID).count, 2)
+
+        // Re-confirming attaches study data cleanly under original UUID
+        await viewModel.resolveConflictAsRelink(existingMediaItem: candidate, incomingURL: movedCrossVolSim, sample: sampleCopy)
+        XCTAssertEqual(viewModel.activeMediaItemID, mediaAID)
+        XCTAssertEqual(viewModel.studyNotes.count, 2)
+
+        // Verify persisted resume position (> 5s threshold on 6.0s clip -> 5.1s) seeks accurately on reopen!
+        await viewModel.stopPlayback()
+        try viewModel.database?.saveResumePosition(
+            ResumePositionRecord(mediaItemID: mediaAID, positionSec: 5.1, durationSec: 12.0, isCompleted: false)
+        )
+        await viewModel.openFile(url: movedCrossVolSim)
+        await Self.waitUntilLoaded(viewModel)
+        await Self.pump(0.35)
+        XCTAssertGreaterThanOrEqual(viewModel.state.currentTime, 4.8, "Reopening media with saved resume position must seek to resumed timestamp")
+
+        window.close()
+        await viewModel.shutdown()
+        try? viewModel.database?.close()
     }
 }

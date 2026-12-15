@@ -78,18 +78,53 @@ public struct MediaIdentityConflictBanner: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             switch outcome {
+            case let .possibleRelink(candidate, incomingURL, sample):
+                Label("Possible Match Found (Confirmation Required)", systemImage: "questionmark.folder.fill")
+                    .font(.headline)
+                    .foregroundStyle(.orange)
+
+                Text("\"\(incomingURL.lastPathComponent)\" has a different filesystem identity/location and matches only a partial content fingerprint and byte size for previously studied \"\(candidate.title)\" whose prior location is unavailable. Relink existing study records or keep this video separate:")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+
+                HStack {
+                    Button("Relink Old Study Data Here") {
+                        Task {
+                            await viewModel.resolveConflictAsRelink(existingMediaItem: candidate, incomingURL: incomingURL, sample: sample)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("identity.conflict.relink")
+
+                    Button("Create Separate Study Record") {
+                        Task {
+                            await viewModel.resolveConflictAsNewMedia(incomingURL: incomingURL, sample: sample)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("identity.conflict.newRecord")
+
+                    Button("Cancel") {
+                        viewModel.dismissPendingIdentityResolution()
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("identity.conflict.cancel")
+                }
+
             case let .replacedAtPath(existing, incomingURL, sample):
                 Label("Different File Detected at Existing Path", systemImage: "arrow.triangle.2.circlepath.circle")
                     .font(.headline)
                     .foregroundStyle(.orange)
 
-                Text("\"\(incomingURL.lastPathComponent)\" does not match the fingerprint or byte size of previously studied \"\(existing.title)\". To prevent mixing study records silently, choose how to proceed:")
+                Text("\"\(incomingURL.lastPathComponent)\" does not match the filesystem identity or fingerprint of previously studied \"\(existing.title)\". To prevent mixing study records silently, choose how to proceed:")
                     .font(.callout)
                     .foregroundStyle(.secondary)
 
                 HStack {
                     Button("Create Separate Study Record") {
-                        viewModel.resolveConflictAsNewMedia(incomingURL: incomingURL, sample: sample)
+                        Task {
+                            await viewModel.resolveConflictAsNewMedia(incomingURL: incomingURL, sample: sample)
+                        }
                     }
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("identity.conflict.newRecord")
@@ -101,6 +136,12 @@ public struct MediaIdentityConflictBanner: View {
                     }
                     .buttonStyle(.bordered)
                     .accessibilityIdentifier("identity.conflict.relink")
+
+                    Button("Cancel") {
+                        viewModel.dismissPendingIdentityResolution()
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("identity.conflict.cancel")
                 }
 
             case let .ambiguousMatch(candidates, incomingURL, sample):
@@ -108,7 +149,7 @@ public struct MediaIdentityConflictBanner: View {
                     .font(.headline)
                     .foregroundStyle(.orange)
 
-                Text("\"\(incomingURL.lastPathComponent)\" matches \(candidates.count) existing study records by content fingerprint. Pick which study history to attach, or start fresh:")
+                Text("\"\(incomingURL.lastPathComponent)\" matches \(candidates.count) existing study records by partial content fingerprint. Pick which study history to attach, or start fresh:")
                     .font(.callout)
                     .foregroundStyle(.secondary)
 
@@ -121,10 +162,21 @@ public struct MediaIdentityConflictBanner: View {
                     .buttonStyle(.bordered)
                 }
 
-                Button("Create Separate Study Record") {
-                    viewModel.resolveConflictAsNewMedia(incomingURL: incomingURL, sample: sample)
+                HStack {
+                    Button("Create Separate Study Record") {
+                        Task {
+                            await viewModel.resolveConflictAsNewMedia(incomingURL: incomingURL, sample: sample)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("identity.conflict.newRecord")
+
+                    Button("Cancel") {
+                        viewModel.dismissPendingIdentityResolution()
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("identity.conflict.cancel")
                 }
-                .buttonStyle(.borderedProminent)
 
             default:
                 EmptyView()

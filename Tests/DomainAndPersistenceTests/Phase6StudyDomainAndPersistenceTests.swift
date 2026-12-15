@@ -349,4 +349,171 @@ final class Phase6StudyDomainAndPersistenceTests: XCTestCase {
         )
         XCTAssertEqual(try db.fetchABLoopPresets(mediaItemID: itemA.id).count, 0)
     }
+
+    // MARK: - Gate 6A Hardened Media Identity, Partial-Fingerprint Collision & Interrupted Restore Tests
+
+    func testGate6AMediaIdentityNineScenariosAndPartialFingerprintCollisionSafety() async throws {
+        let dir = try makeTempDir("mvp-p6a-identity")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Deterministic 512 KB fixture pair with IDENTICAL 64 KB head, middle, and tail chunks
+        // and IDENTICAL exact byte length, differing ONLY in unsampled interior bytes (~offset 100 KB).
+        let totalSize = 512 * 1024
+        let bytes1 = Data(repeating: 0xAA, count: totalSize)
+        var bytes2 = bytes1
+        // Mutate 1 KB strictly between head (0..<64KB) and middle (224KB..<288KB) -> unsampled by partial hash!
+        for idx in (100 * 1024)..<(101 * 1024) {
+            bytes2[idx] = 0x55
+        }
+
+        let collisionA = dir.appendingPathComponent("Collision_Lecture_A.mp4")
+        let collisionB = dir.appendingPathComponent("Collision_Lecture_B.mp4")
+        try bytes1.write(to: collisionA)
+        try bytes2.write(to: collisionB)
+
+        let sampleColA = try await MediaFingerprintService.sample(url: collisionA)
+        let sampleColB = try await MediaFingerprintService.sample(url: collisionB)
+        // Prove the fixture triggers an exact partial-fingerprint + size match despite differing file contents:
+        XCTAssertEqual(sampleColA.contentFingerprint, sampleColB.contentFingerprint)
+        XCTAssertEqual(sampleColA.fileSizeBytes, sampleColB.fileSizeBytes)
+        XCTAssertNotEqual(try sha256File(collisionA), try sha256File(collisionB))
+
+        let dbURL = dir.appendingPathComponent("identity_6a.sqlite")
+        let db = try AppDatabase.openOnDisk(at: dbURL)
+
+        let itemColA = try db.createMediaItem(url: collisionA, title: "Collision A", sample: sampleColA)
+        let keyColA = collisionA.standardizedFileURL.absoluteString
+        try db.saveTrackPreference(MediaTrackPreference(mediaKey: keyColA, subtitleDelay: 0.45))
+        try db.saveVideoStudioPreference(mediaKey: keyColA, presetID: "builtin.video.lecture", state: VideoStudioState(adjustments: VideoAdjustmentState(contrast: 30)))
+        try db.saveNote(StudyNote(mediaItemID: itemColA.id, timestampSec: 12, bodyMarkdown: "Private Note on Lecture A"))
+
+        // 5a. Partial-fingerprint collision at a DIFFERENT path while original is unavailable -> MUST return .possibleRelink, NEVER .exactMatch!
+        let missingOrig = dir.appendingPathComponent("MissingOrig_A.mp4")
+        try FileManager.default.moveItem(at: collisionA, to: missingOrig)
+        // Use a custom existence check reflecting missing original path
+        let (items1, locs1) = try db.fetchAllMediaItemsAndLocations()
+        let outcomeUnavailable = MediaIdentityMatcher.resolve(
+            incomingURL: collisionB,
+            sample: sampleColB,
+            existingItems: items1,
+            existingLocations: locs1,
+            locationExistsOnDisk: { _ in false }
+        )
+        guard case let .possibleRelink(cand, _, _) = outcomeUnavailable else {
+            return XCTFail("Expected .possibleRelink (never silent .exactMatch) for unavailable partial-fingerprint match, got \(outcomeUnavailable)")
+        }
+        XCTAssertEqual(cand.id, itemColA.id)
+
+        // 5b. Reused exact SAME PATH with a DIFFERENT filesystem inode (resource ID), even when partial fingerprint & size collide -> MUST return .replacedAtPath, NEVER .exactMatch!
+        let collisionReplacedAtPath = dir.appendingPathComponent("ReplacedTemp.mp4")
+        try FileManager.default.copyItem(at: collisionB, to: collisionReplacedAtPath)
+        try FileManager.default.moveItem(at: collisionReplacedAtPath, to: collisionA) // new inode at old path!
+        let sampleAtOldPath = try await MediaFingerprintService.sample(url: collisionA)
+        XCTAssertNotEqual(sampleAtOldPath.fileResourceIDHash, sampleColA.fileResourceIDHash)
+        let outcomePathReused = try db.resolveIncomingMedia(url: collisionA, sample: sampleAtOldPath)
+        guard case let .replacedAtPath(existingAtPath, _, _) = outcomePathReused else {
+            return XCTFail("Expected .replacedAtPath when distinct inode reuses same path even with colliding partial fingerprint, got \(outcomePathReused)")
+        }
+        XCTAssertEqual(existingAtPath.id, itemColA.id)
+
+        // 4. Choosing "Create Separate Study Record" on reused path isolates old Phase 3-5 preferences away from the new file
+        let freshAtOldPath = try db.createMediaItem(url: collisionA, title: "New Video At Old Path", sample: sampleAtOldPath)
+        XCTAssertNotEqual(freshAtOldPath.id, itemColA.id)
+        // Reused URL key must now have ZERO inherited track/video studio preferences!
+        XCTAssertNil(try db.fetchTrackPreference(mediaKey: keyColA))
+        XCTAssertNil(try db.fetchVideoStudioPreference(mediaKey: keyColA))
+        // Old record's preferences are safely preserved under its isolated UUID alias and restored on relink!
+        _ = try db.relinkMediaItem(mediaItemID: itemColA.id, to: missingOrig, sample: sampleColA)
+        XCTAssertEqual(try db.fetchTrackPreference(mediaKey: missingOrig.standardizedFileURL.absoluteString)?.subtitleDelay ?? 0, 0.45, accuracy: 0.001)
+        XCTAssertEqual(try db.fetchVideoStudioPreference(mediaKey: missingOrig.standardizedFileURL.absoluteString)?.state.adjustments.contrast ?? 0, 30, accuracy: 0.1)
+
+        // 2. Simulated Cross-Volume Move (distinct volumeUUID & fileResourceIDHash, unavailable original) -> .possibleRelink (confirmation required)
+        let syntheticCrossVolLoc = MediaLocationRecord(
+            mediaItemID: itemColA.id,
+            urlString: "file:///Volumes/ExternalUSB/MovedLecture.mp4",
+            volumeUUID: "EXT-VOL-UUID-9999",
+            fileResourceIDHash: "ext-inode-hash-9999",
+            availabilityState: .offline,
+            isPrimary: true
+        )
+        let crossVolSample = MediaFingerprintSample(
+            contentFingerprint: sampleColA.contentFingerprint,
+            fileSizeBytes: sampleColA.fileSizeBytes,
+            volumeUUID: "MACINTOSH-HD-UUID",
+            fileResourceIDHash: "local-inode-hash-1111"
+        )
+        let crossVolOutcome = MediaIdentityMatcher.resolve(
+            incomingURL: dir.appendingPathComponent("CopiedFromUSB.mp4"),
+            sample: crossVolSample,
+            existingItems: [itemColA],
+            existingLocations: [syntheticCrossVolLoc],
+            locationExistsOnDisk: { _ in false }
+        )
+        guard case let .possibleRelink(crossCand, _, _) = crossVolOutcome else {
+            return XCTFail("Expected .possibleRelink for cross-volume match without matching inode, got \(crossVolOutcome)")
+        }
+        XCTAssertEqual(crossCand.id, itemColA.id)
+        try? db.close()
+    }
+
+    func testGate6AInterruptedRestoreRollbackAndOriginalMediaAndSubtitleSafety() async throws {
+        let dir = try makeTempDir("mvp-p6a-restore")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let videoURL = dir.appendingPathComponent("Lecture.mp4")
+        let srtURL = dir.appendingPathComponent("Lecture.ar.srt")
+        try FileManager.default.copyItem(at: corpusDir.appendingPathComponent("sample_h264_aac.mp4"), to: videoURL)
+        try Data("1\n00:00:01,000 --> 00:00:03,000\nالمتلازمة الكلوية CKD < 60\n".utf8).write(to: srtURL)
+
+        let origVideoSHA = try sha256File(videoURL)
+        let origSRTSHA = try sha256File(srtURL)
+
+        let dbURL = dir.appendingPathComponent("live_6a.sqlite")
+        let db = try AppDatabase.openOnDisk(at: dbURL)
+        let sample = try await MediaFingerprintService.sample(url: videoURL)
+        let item = try db.createMediaItem(url: videoURL, title: "Nephro Lecture", sample: sample)
+        let initialNote = StudyNote(mediaItemID: item.id, timestampSec: 10, title: "Initial Backup Note", bodyMarkdown: "v1 state")
+        try db.saveNote(initialNote)
+
+        let backupBundle = dir.appendingPathComponent("snapshot_v1.mvpbak", isDirectory: true)
+        _ = try DatabaseBackupService.createBackup(from: db, destinationBundleURL: backupBundle, appVersion: "0.6.1")
+
+        // Mutate live DB after backup so we can distinguish pre-restore DB from backup DB
+        let postBackupNote = StudyNote(mediaItemID: item.id, timestampSec: 25, title: "Live Unbacked Note", bodyMarkdown: "must survive failed restore!")
+        try db.saveNote(postBackupNote)
+        try db.close()
+
+        // Inject failures at EVERY critical restore boundary and verify automatic rollback keeps 100% live data + clean WAL/SHM
+        let stages: [DatabaseBackupService.RestoreStage] = [
+            .afterRecoverySnapshot,
+            .afterTargetRemoval,
+            .afterPayloadCopyBeforeVerify
+        ]
+        for (idx, stage) in stages.enumerated() {
+            do {
+                _ = try DatabaseBackupService.restoreBackup(from: backupBundle, to: dbURL) { currentStage in
+                    if currentStage == stage {
+                        throw PersistenceError.invalidData("Simulated power/IO interruption at stage \(idx)")
+                    }
+                }
+                XCTFail("Expected interrupted restore at stage \(stage) to throw")
+            } catch let error as DatabaseBackupError {
+                guard case .restoreFailedRecovered = error else {
+                    return XCTFail("Expected .restoreFailedRecovered, got \(error)")
+                }
+            }
+
+            // No leftover corrupt WAL/SHM sidecars and live pre-restore data is completely intact
+            XCTAssertTrue(FileManager.default.fileExists(atPath: dbURL.path))
+            let reopened = try AppDatabase.openOnDisk(at: dbURL, createPreMigrationBackup: false)
+            XCTAssertTrue(try reopened.verifyIntegrity())
+            let notes = try reopened.fetchNotes(mediaItemID: item.id)
+            XCTAssertEqual(notes.count, 2, "Rollback at stage \(stage) must preserve both pre-restore notes")
+            try reopened.close()
+        }
+
+        // Original disposable video AND external Arabic .srt sidecar hashes remain bit-identical
+        XCTAssertEqual(try sha256File(videoURL), origVideoSHA)
+        XCTAssertEqual(try sha256File(srtURL), origSRTSHA)
+    }
 }

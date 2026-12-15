@@ -36,7 +36,13 @@ extension PlayerViewModel {
 
     public var unifiedStudyMarkers: [StudyTimelineMarker] {
         guard let mediaID = activeMediaItemID else { return [] }
-        return (try? database?.fetchStudyTimelineMarkers(mediaItemID: mediaID, embeddedChapters: state.chapters)) ?? []
+        return StudyTimelineMarker.buildUnified(
+            mediaItemID: mediaID,
+            mergedChapters: mergedChapters,
+            bookmarks: studyBookmarks,
+            notes: studyNotes,
+            questions: questionMarkers
+        )
     }
 
     // MARK: - Study Mode Toggle & Lifecycle
@@ -294,8 +300,29 @@ extension PlayerViewModel {
     }
 
     public func searchBookmarks(query: String, category: String? = nil, sort: StudySortOrder = .timestampAscending) -> [MediaBookmark] {
-        guard let mediaID = activeMediaItemID else { return [] }
-        return (try? database?.fetchBookmarks(mediaItemID: mediaID, query: query, category: category, sort: sort)) ?? studyBookmarks
+        guard activeMediaItemID != nil else { return [] }
+        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filtered = studyBookmarks.filter { bm in
+            if let category, !category.isEmpty, bm.category != category {
+                return false
+            }
+            if trimmedQuery.isEmpty {
+                return true
+            }
+            return bm.title.localizedCaseInsensitiveContains(trimmedQuery)
+                || bm.details.localizedCaseInsensitiveContains(trimmedQuery)
+                || bm.category.localizedCaseInsensitiveContains(trimmedQuery)
+        }
+        switch sort {
+        case .timestampAscending:
+            return filtered.sorted { $0.timestampSec < $1.timestampSec }
+        case .timestampDescending:
+            return filtered.sorted { $0.timestampSec > $1.timestampSec }
+        case .newestFirst:
+            return filtered.sorted { $0.updatedAt > $1.updatedAt }
+        case .titleAscending:
+            return filtered.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        }
     }
 
     // MARK: - Timestamped Notes CRUD, Draft Safety & FTS5 Search
@@ -404,7 +431,29 @@ extension PlayerViewModel {
         sort: StudySortOrder = .timestampAscending
     ) -> [StudyNote] {
         guard let mediaID = activeMediaItemID else { return [] }
-        return (try? database?.fetchNotes(mediaItemID: mediaID, query: query, category: category, tag: tag, sort: sort)) ?? studyNotes
+        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedQuery.isEmpty {
+            let filtered = studyNotes.filter { note in
+                if let category, !category.isEmpty, note.category != category {
+                    return false
+                }
+                if let tag, !tag.isEmpty, !note.tags.contains(where: { $0.localizedCaseInsensitiveCompare(tag) == .orderedSame }) {
+                    return false
+                }
+                return true
+            }
+            switch sort {
+            case .timestampAscending:
+                return filtered.sorted { $0.timestampSec < $1.timestampSec }
+            case .timestampDescending:
+                return filtered.sorted { $0.timestampSec > $1.timestampSec }
+            case .newestFirst:
+                return filtered.sorted { $0.updatedAt > $1.updatedAt }
+            case .titleAscending:
+                return filtered.sorted { $0.effectiveTitle.localizedCaseInsensitiveCompare($1.effectiveTitle) == .orderedAscending }
+            }
+        }
+        return (try? database?.fetchNotes(mediaItemID: mediaID, query: trimmedQuery, category: category, tag: tag, sort: sort)) ?? studyNotes
     }
 
     // MARK: - User Chapters
@@ -787,7 +836,7 @@ extension PlayerViewModel {
         }
     }
 
-    public func resolveConflictAsNewMedia(incomingURL: URL, sample: MediaFingerprintSample) {
+    public func resolveConflictAsNewMedia(incomingURL: URL, sample: MediaFingerprintSample) async {
         guard let database else { return }
         let access = SecurityScopedAccessSession(url: incomingURL)
         let bookmark = access.makeBookmarkData()
@@ -803,6 +852,9 @@ extension PlayerViewModel {
             activeMediaItemID = created.id
             activeMediaItem = created
             loadStudyCollections(for: created.id)
+            await applyTrackState(for: incomingURL)
+            await loadVideoStudioState(for: incomingURL)
+            await loadAudioStudioState(for: incomingURL)
             showHUD(symbol: "plus.circle.fill", text: "Created separate study record")
         } catch {
             persistenceWarningBanner = "Failed to create separate record: \(error.localizedDescription)"
@@ -877,17 +929,23 @@ extension PlayerViewModel {
         let manifest = try DatabaseBackupService.createBackup(
             from: database,
             destinationBundleURL: destinationBundleURL,
-            appVersion: "0.6.0"
+            appVersion: "0.6.1"
         )
         showHUD(symbol: "externaldrive.badge.checkmark", text: "Backup saved (.mvpbak)")
         return manifest
     }
 
     @discardableResult
-    public func restoreDatabaseBackup(from bundleURL: URL) async throws -> DatabaseBackupManifest {
+    public func restoreDatabaseBackup(
+        from bundleURL: URL,
+        faultHook: ((DatabaseBackupService.RestoreStage) throws -> Void)? = nil
+    ) async throws -> DatabaseBackupManifest {
         guard let targetURL = databaseURL else {
             throw PersistenceError.invalidData("In-memory test database cannot be restored over a disk path.")
         }
+        // Pre-validate before disturbing active playback or closing live database handles.
+        _ = try DatabaseBackupService.validateBackup(at: bundleURL)
+
         // Flush and release active DB references before atomic replacement so no stale SQLite handle remains.
         flushStudyStateBeforeMediaSwitch()
         persistCurrentPositionIfNeeded(force: true)
@@ -897,24 +955,38 @@ extension PlayerViewModel {
         try? database?.close()
         database = nil
 
-        let outcome = try DatabaseBackupService.restoreBackup(from: bundleURL, to: targetURL)
-        let reopened = try AppDatabase.openOnDisk(at: targetURL, createPreMigrationBackup: false)
-        try reopened.finalizeOrphanedActiveStudySessions()
-        self.database = reopened
+        do {
+            let outcome = try DatabaseBackupService.restoreBackup(from: bundleURL, to: targetURL, faultHook: faultHook)
+            let reopened = try AppDatabase.openOnDisk(at: targetURL, createPreMigrationBackup: false)
+            try reopened.finalizeOrphanedActiveStudySessions()
+            reloadViewModelState(from: reopened)
+            showHUD(symbol: "arrow.uturn.backward.circle.fill", text: "Backup restored cleanly")
+            return outcome.manifest
+        } catch {
+            if let recovered = try? AppDatabase.openOnDisk(at: targetURL, createPreMigrationBackup: false) {
+                try? recovered.finalizeOrphanedActiveStudySessions()
+                reloadViewModelState(from: recovered)
+            }
+            persistenceWarningBanner = error.localizedDescription
+            throw error
+        }
+    }
 
-        self.preferences = (try? reopened.loadPreferences()) ?? PlayerPreferences()
-        self.recentSessions = (try? reopened.fetchRecentSessions(limit: 12)) ?? []
-        self.studyWorkspacePreferences = (try? reopened.loadStudyWorkspacePreferences()) ?? StudyWorkspacePreferences()
-        if let vPresets = try? reopened.fetchVideoPresets(), !vPresets.isEmpty {
+    private func reloadViewModelState(from db: AppDatabase) {
+        self.database = db
+        self.preferences = (try? db.loadPreferences()) ?? PlayerPreferences()
+        self.recentSessions = (try? db.fetchRecentSessions(limit: 12)) ?? []
+        self.studyWorkspacePreferences = (try? db.loadStudyWorkspacePreferences()) ?? StudyWorkspacePreferences()
+        if let vPresets = try? db.fetchVideoPresets(), !vPresets.isEmpty {
             self.videoPresets = vPresets
         }
-        if let aPresets = try? reopened.fetchAudioPresets(), !aPresets.isEmpty {
+        if let aPresets = try? db.fetchAudioPresets(), !aPresets.isEmpty {
             self.audioPresets = aPresets
         }
-        if let sPresets = try? reopened.fetchSubtitlePresets(), !sPresets.isEmpty {
+        if let sPresets = try? db.fetchSubtitlePresets(), !sPresets.isEmpty {
             self.subtitlePresets = sPresets
         }
-        if let activeID = activeMediaItemID, let item = try? reopened.fetchMediaItem(id: activeID) {
+        if let activeID = activeMediaItemID, let item = try? db.fetchMediaItem(id: activeID) {
             self.activeMediaItem = item
             loadStudyCollections(for: activeID)
         } else {
@@ -922,7 +994,5 @@ extension PlayerViewModel {
             self.activeMediaItem = nil
             clearStudyCollections()
         }
-        showHUD(symbol: "arrow.uturn.backward.circle.fill", text: "Backup restored cleanly")
-        return outcome.manifest
     }
 }

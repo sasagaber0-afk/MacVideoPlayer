@@ -120,6 +120,7 @@ public struct MediaFingerprintSample: Codable, Sendable, Equatable, Hashable {
 
 public enum MediaResolutionOutcome: Sendable, Equatable {
     case exactMatch(mediaID: UUID, needsLocationUpdate: Bool)
+    case possibleRelink(candidate: MediaItemRecord, incomingURL: URL, sample: MediaFingerprintSample)
     case replacedAtPath(existingMedia: MediaItemRecord, incomingURL: URL, sample: MediaFingerprintSample)
     case ambiguousMatch(candidates: [MediaItemRecord], incomingURL: URL, sample: MediaFingerprintSample)
     case newMedia(url: URL, sample: MediaFingerprintSample)
@@ -149,8 +150,9 @@ public enum MediaIdentityMatcher {
             }
             let uniqueItemIDs = Array(Set(resourceMatches.map(\.mediaItemID)))
             if uniqueItemIDs.count == 1, let matchedID = uniqueItemIDs.first, let item = itemsByID[matchedID] {
+                let sizeMatches = item.fileSizeBytes.map { $0 == sample.fileSizeBytes } ?? true
                 if let existingFP = item.contentFingerprint, !existingFP.isEmpty {
-                    if existingFP == sample.contentFingerprint {
+                    if existingFP == sample.contentFingerprint && sizeMatches {
                         let urlChanged = !resourceMatches.contains { $0.urlString == normalizedURLString }
                         return .exactMatch(mediaID: matchedID, needsLocationUpdate: urlChanged)
                     } else {
@@ -166,11 +168,21 @@ public enum MediaIdentityMatcher {
         }
 
         // Tier 2: Exact path match (or symlink-resolved canonical path match).
+        // Reached only when Tier 1 did not confirm the same filesystem inode/volume identity.
         let pathCandidates = existingLocations.filter { loc in
             loc.urlString == normalizedURLString ||
                 (resolvedURLString != nil && loc.urlString == resolvedURLString)
         }
         if let pathLoc = pathCandidates.first, let existingItem = itemsByID[pathLoc.mediaItemID] {
+            // If both records carry filesystem resource IDs and they differ (Tier 1 missed),
+            // the path was reused by a distinct filesystem object (e.g. replaced file or collision).
+            // Never auto-merge solely from partial fingerprint or byte length across distinct inodes.
+            if let recordedRes = pathLoc.fileResourceIDHash, !recordedRes.isEmpty,
+               let incomingRes = sample.fileResourceIDHash, !incomingRes.isEmpty,
+               (recordedRes != incomingRes || pathLoc.volumeUUID != sample.volumeUUID) {
+                return .replacedAtPath(existingMedia: existingItem, incomingURL: incomingURL, sample: sample)
+            }
+
             if let existingFP = existingItem.contentFingerprint, !existingFP.isEmpty {
                 if existingFP == sample.contentFingerprint &&
                     (existingItem.fileSizeBytes == nil || existingItem.fileSizeBytes == sample.fileSizeBytes) {
@@ -185,13 +197,14 @@ public enum MediaIdentityMatcher {
             if let legacySize = existingItem.fileSizeBytes, legacySize != sample.fileSizeBytes {
                 return .replacedAtPath(existingMedia: existingItem, incomingURL: incomingURL, sample: sample)
             }
-            // Legacy record had no fingerprint yet (e.g. migrated from Phase 1-5 session); safe to attach fingerprint now.
+            // Legacy record had no fingerprint/resource ID yet (e.g. migrated from Phase 1-5 session); safe to attach now.
             return .exactMatch(mediaID: existingItem.id, needsLocationUpdate: true)
         }
 
-        // Tier 3: Cross-volume move or missing-original relink matched by contentFingerprint + byte length.
-        // Only treat an unmatched-inode, unmatched-path candidate as a moved file if its previous primary
-        // location is no longer present on disk; otherwise treat a separate copy on disk as a new independent file.
+        // Tier 3: Unavailable prior locations sharing partial (contentFingerprint, fileSizeBytes).
+        // Because partial sampling (head+mid+tail 64 KB + byte length) cannot establish complete content equality,
+        // Tier 3 NEVER auto-links as .exactMatch; even a single match requires explicit user confirmation.
+        // If an existing copy still exists on disk at another inode/path, treat incoming as .newMedia.
         let contentMatches = existingItems.filter { item in
             guard let fp = item.contentFingerprint, !fp.isEmpty, fp == sample.contentFingerprint else {
                 return false
@@ -204,7 +217,7 @@ public enum MediaIdentityMatcher {
             return !primaryStillOnDisk
         }
         if contentMatches.count == 1, let uniqueItem = contentMatches.first {
-            return .exactMatch(mediaID: uniqueItem.id, needsLocationUpdate: true)
+            return .possibleRelink(candidate: uniqueItem, incomingURL: incomingURL, sample: sample)
         }
         if contentMatches.count > 1 {
             return .ambiguousMatch(
@@ -218,7 +231,7 @@ public enum MediaIdentityMatcher {
     }
 
     /// Evaluates whether relinking a missing/offline media item to a user-selected file should warn
-    /// about mismatched size or content fingerprint before committing.
+    /// about mismatched size, partial content fingerprint, or filename before committing.
     public static func relinkWarnings(
         existing: MediaItemRecord,
         candidateURL: URL,
@@ -231,7 +244,7 @@ public enum MediaIdentityMatcher {
         if let expectedFP = existing.contentFingerprint,
            !expectedFP.isEmpty,
            expectedFP != candidateSample.contentFingerprint {
-            warnings.append("Content fingerprint does not match the original video. Relinking will keep all notes, bookmarks, and flashcards attached to this replacement file.")
+            warnings.append("Sampled partial content fingerprint does not match the original video. Relinking will keep all notes, bookmarks, and flashcards attached to this replacement file.")
         }
         if candidateURL.lastPathComponent != existing.title && !existing.title.isEmpty {
             warnings.append("Selected filename (\(candidateURL.lastPathComponent)) differs from recorded title (\(existing.title)).")

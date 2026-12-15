@@ -2,8 +2,15 @@ import DesignSystem
 import Domain
 import SwiftUI
 
+public enum TransportBarDensity: String, Sendable, Equatable {
+    case regular
+    case compact
+    case ultraCompact
+}
+
 public struct FloatingTransportBarView: View {
     @ObservedObject public var viewModel: PlayerViewModel
+    public let availableWidth: CGFloat?
     public let onOpenSubtitlePanel: () -> Void
     public let onToggleFullscreen: () -> Void
 
@@ -12,12 +19,24 @@ public struct FloatingTransportBarView: View {
 
     public init(
         viewModel: PlayerViewModel,
+        availableWidth: CGFloat? = nil,
         onOpenSubtitlePanel: @escaping () -> Void,
         onToggleFullscreen: @escaping () -> Void
     ) {
         self.viewModel = viewModel
+        self.availableWidth = availableWidth
         self.onOpenSubtitlePanel = onOpenSubtitlePanel
         self.onToggleFullscreen = onToggleFullscreen
+    }
+
+    public static func density(forCanvasWidth width: CGFloat) -> TransportBarDensity {
+        if width <= 0 || width >= 640 {
+            return .regular
+        } else if width >= 380 {
+            return .compact
+        } else {
+            return .ultraCompact
+        }
     }
 
     private func seekSymbolName(interval: TimeInterval, forward: Bool) -> String {
@@ -34,13 +53,22 @@ public struct FloatingTransportBarView: View {
         let isPlaying = state.status == .playing
         let shortInterval = viewModel.preferences.shortSeekInterval
         let isFullscreen = NSApp.keyWindow?.styleMask.contains(.fullScreen) == true
+        let resolvedWidth = availableWidth ?? viewModel.canvasSize.width
+        let density = Self.density(forCanvasWidth: resolvedWidth)
+        let buttonSize: CGFloat = density == .ultraCompact ? 24 : MVPDesignTokens.HitTarget.secondaryButtonSize
+        let playSize: CGFloat = density == .ultraCompact ? 30 : MVPDesignTokens.HitTarget.playPauseSize
+        let horizontalPad: CGFloat = density == .regular
+            ? MVPDesignTokens.Spacing.lg
+            : (density == .compact ? MVPDesignTokens.Spacing.md : MVPDesignTokens.Spacing.sm)
+        let verticalPad: CGFloat = density == .ultraCompact ? MVPDesignTokens.Spacing.sm : MVPDesignTokens.Spacing.md
+        let rowSpacing: CGFloat = density == .ultraCompact ? MVPDesignTokens.Spacing.xs : MVPDesignTokens.Spacing.sm
 
-        let content = VStack(spacing: MVPDesignTokens.Spacing.sm) {
-            HStack(spacing: MVPDesignTokens.Spacing.sm + 2) {
+        let content = VStack(spacing: density == .ultraCompact ? MVPDesignTokens.Spacing.xs : MVPDesignTokens.Spacing.sm) {
+            HStack(spacing: density == .ultraCompact ? MVPDesignTokens.Spacing.xs : MVPDesignTokens.Spacing.sm + 2) {
                 Text(TimecodeFormatter.format(state.currentTime))
-                    .font(MVPDesignTokens.Typography.timecode)
+                    .font(density == .ultraCompact ? .caption2.monospacedDigit() : MVPDesignTokens.Typography.timecode)
                     .foregroundStyle(.primary)
-                    .frame(minWidth: 50, alignment: .trailing)
+                    .frame(minWidth: density == .ultraCompact ? 40 : 50, alignment: .trailing)
                     .accessibilityIdentifier("player.elapsedTime")
 
                 TimelineScrubberView(
@@ -62,9 +90,9 @@ public struct FloatingTransportBarView: View {
                         ? TimecodeFormatter.remaining(current: state.currentTime, duration: state.duration)
                         : TimecodeFormatter.format(state.duration)
                     Text(text)
-                        .font(MVPDesignTokens.Typography.timecode)
+                        .font(density == .ultraCompact ? .caption2.monospacedDigit() : MVPDesignTokens.Typography.timecode)
                         .foregroundStyle(.secondary)
-                        .frame(minWidth: 58, alignment: .leading)
+                        .frame(minWidth: density == .ultraCompact ? 44 : 58, alignment: .leading)
                 }
                 .buttonStyle(.plain)
                 .help(viewModel.preferences.showRemainingTime ? "Show Total Duration" : "Show Remaining Time")
@@ -72,15 +100,15 @@ public struct FloatingTransportBarView: View {
                 .accessibilityLabel(viewModel.preferences.showRemainingTime ? "Remaining Time" : "Total Duration")
             }
 
-            HStack(spacing: MVPDesignTokens.Spacing.sm) {
+            HStack(spacing: rowSpacing) {
                 // Primary Transport Group
-                HStack(spacing: MVPDesignTokens.Spacing.xs) {
-                    if viewModel.canvasSize.width >= 540 || viewModel.queue.items.count > 1 {
+                HStack(spacing: density == .ultraCompact ? 2 : MVPDesignTokens.Spacing.xs) {
+                    if density == .regular {
                         Button {
                             Task { await viewModel.previousItem() }
                         } label: {
                             Image(systemName: "backward.end.fill")
-                                .frame(width: MVPDesignTokens.HitTarget.secondaryButtonSize, height: MVPDesignTokens.HitTarget.secondaryButtonSize)
+                                .frame(width: buttonSize, height: buttonSize)
                         }
                         .buttonStyle(.plain)
                         .disabled(!viewModel.queue.hasPrevious)
@@ -93,7 +121,7 @@ public struct FloatingTransportBarView: View {
                         Task { await viewModel.seekShort(forward: false) }
                     } label: {
                         Image(systemName: seekSymbolName(interval: shortInterval, forward: false))
-                            .frame(width: MVPDesignTokens.HitTarget.secondaryButtonSize, height: MVPDesignTokens.HitTarget.secondaryButtonSize)
+                            .frame(width: buttonSize, height: buttonSize)
                     }
                     .buttonStyle(.plain)
                     .help("Seek Backward \(Int(shortInterval)) Seconds (←)")
@@ -104,8 +132,8 @@ public struct FloatingTransportBarView: View {
                         Task { await viewModel.togglePlayPause() }
                     } label: {
                         Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                            .font(.title3.weight(.semibold))
-                            .frame(width: MVPDesignTokens.HitTarget.playPauseSize, height: MVPDesignTokens.HitTarget.playPauseSize)
+                            .font(density == .ultraCompact ? .body.weight(.semibold) : .title3.weight(.semibold))
+                            .frame(width: playSize, height: playSize)
                     }
                     .buttonStyle(.plain)
                     .help(isPlaying ? "Pause (Space)" : "Play (Space)")
@@ -116,19 +144,19 @@ public struct FloatingTransportBarView: View {
                         Task { await viewModel.seekShort(forward: true) }
                     } label: {
                         Image(systemName: seekSymbolName(interval: shortInterval, forward: true))
-                            .frame(width: MVPDesignTokens.HitTarget.secondaryButtonSize, height: MVPDesignTokens.HitTarget.secondaryButtonSize)
+                            .frame(width: buttonSize, height: buttonSize)
                     }
                     .buttonStyle(.plain)
                     .help("Seek Forward \(Int(shortInterval)) Seconds (→)")
                     .accessibilityIdentifier("player.seekForwardButton")
                     .accessibilityLabel("Seek Forward \(Int(shortInterval)) Seconds")
 
-                    if viewModel.canvasSize.width >= 540 || viewModel.queue.items.count > 1 {
+                    if density == .regular {
                         Button {
                             Task { await viewModel.nextItem(manual: true) }
                         } label: {
                             Image(systemName: "forward.end.fill")
-                                .frame(width: MVPDesignTokens.HitTarget.secondaryButtonSize, height: MVPDesignTokens.HitTarget.secondaryButtonSize)
+                                .frame(width: buttonSize, height: buttonSize)
                         }
                         .buttonStyle(.plain)
                         .disabled(!viewModel.queue.hasNext)
@@ -138,7 +166,9 @@ public struct FloatingTransportBarView: View {
                     }
                 }
 
-                Divider().frame(height: 16)
+                if density != .ultraCompact {
+                    Divider().frame(height: 16)
+                }
 
                 // Volume Cluster
                 HStack(spacing: MVPDesignTokens.Spacing.xs) {
@@ -146,14 +176,14 @@ public struct FloatingTransportBarView: View {
                         Task { await viewModel.toggleMute() }
                     } label: {
                         Image(systemName: state.isMuted || state.volume <= 0.001 ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                            .frame(width: MVPDesignTokens.HitTarget.secondaryButtonSize, height: MVPDesignTokens.HitTarget.secondaryButtonSize)
+                            .frame(width: buttonSize, height: buttonSize)
                     }
                     .buttonStyle(.plain)
                     .help(state.isMuted ? "Unmute (M)" : "Mute (M)")
                     .accessibilityIdentifier("player.muteButton")
                     .accessibilityLabel(state.isMuted ? "Unmute" : "Mute")
 
-                    if viewModel.canvasSize.width >= 540 {
+                    if density == .regular {
                         Slider(
                             value: Binding(
                                 get: { state.volume },
@@ -168,35 +198,49 @@ public struct FloatingTransportBarView: View {
                     }
                 }
 
-                Spacer(minLength: MVPDesignTokens.Spacing.xs)
+                Spacer(minLength: density == .ultraCompact ? 2 : MVPDesignTokens.Spacing.xs)
 
-                // Speed, Tracks, Actions & Fullscreen Cluster
-                HStack(spacing: MVPDesignTokens.Spacing.xs) {
-                    speedMenuButton
-                    audioTrackMenu
-                    subtitleToggleButton
-                    subtitleTrackMenu
-                    delayPopoverButton
-                    actionsMenu
+                // Speed, Tracks, Actions & Fullscreen Cluster (adapts cleanly without clipping or dropping the Delay popover anchor)
+                HStack(spacing: density == .ultraCompact ? 2 : MVPDesignTokens.Spacing.xs) {
+                    if density != .ultraCompact {
+                        speedMenuButton
+                    }
+
+                    if density == .regular {
+                        audioTrackMenu
+                        subtitleToggleButton
+                        subtitleTrackMenu
+                    }
+
+                    if density != .ultraCompact {
+                        delayPopoverButton(buttonSize: buttonSize)
+                    }
+
+                    actionsMenu(density: density, buttonSize: buttonSize)
 
                     Button(action: onToggleFullscreen) {
                         Image(systemName: isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                            .frame(width: MVPDesignTokens.HitTarget.secondaryButtonSize, height: MVPDesignTokens.HitTarget.secondaryButtonSize)
+                            .frame(width: buttonSize, height: buttonSize)
                     }
                     .buttonStyle(.plain)
                     .help("Toggle Fullscreen (F)")
                     .accessibilityIdentifier("player.fullscreenButton")
                     .accessibilityLabel(isFullscreen ? "Exit Fullscreen" : "Enter Fullscreen")
                 }
+                .popover(isPresented: $viewModel.isDelayPopoverPresented, arrowEdge: .top) {
+                    SyncDelayPopoverView(viewModel: viewModel)
+                }
             }
         }
-        .padding(.horizontal, MVPDesignTokens.Spacing.lg)
-        .padding(.vertical, MVPDesignTokens.Spacing.md)
+        .padding(.horizontal, horizontalPad)
+        .padding(.vertical, verticalPad)
         .frame(maxWidth: 780)
         .onHover { hovering in
             viewModel.setPointerHoveringControls(hovering)
         }
         .animation(MVPDesignTokens.Motion.controlsFade(reduceMotion: reduceMotion), value: state.abLoopA)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("player.transportBar.\(density.rawValue)")
 
         if #available(macOS 26.0, *) {
             GlassEffectContainer(spacing: 10) {
@@ -277,25 +321,101 @@ public struct FloatingTransportBarView: View {
         SubtitleTrackMenuView(viewModel: viewModel, onOpenSubtitlePanel: onOpenSubtitlePanel)
     }
 
-    private var delayPopoverButton: some View {
+    private func delayPopoverButton(buttonSize: CGFloat) -> some View {
         let hasDelay = viewModel.state.audioDelay != 0 || viewModel.state.subtitleDelay != 0
         return Button {
             viewModel.isDelayPopoverPresented.toggle()
         } label: {
             Image(systemName: hasDelay ? "timer.circle.fill" : "timer")
-                .frame(width: MVPDesignTokens.HitTarget.secondaryButtonSize, height: MVPDesignTokens.HitTarget.secondaryButtonSize)
+                .frame(width: buttonSize, height: buttonSize)
         }
         .buttonStyle(.plain)
         .help("Audio & Subtitle Sync Delay")
         .accessibilityIdentifier("player.delayButton")
         .accessibilityLabel("Audio and Subtitle Delay")
-        .popover(isPresented: $viewModel.isDelayPopoverPresented, arrowEdge: .top) {
-            SyncDelayPopoverView(viewModel: viewModel)
-        }
     }
 
-    private var actionsMenu: some View {
+    private func actionsMenu(density: TransportBarDensity, buttonSize: CGFloat) -> some View {
         Menu {
+            if density != .regular {
+                Section("Playback & Navigation") {
+                    if density == .ultraCompact {
+                        Menu("Playback Speed (\(PlaybackSpeedPreset.format(viewModel.state.playbackRate)))") {
+                            ForEach(PlaybackSpeedPreset.presets, id: \.self) { preset in
+                                Button(PlaybackSpeedPreset.format(preset)) {
+                                    Task { await viewModel.setPlaybackRate(preset) }
+                                }
+                            }
+                            Divider()
+                            Button("Increase +0.05× (])") { Task { await viewModel.stepPlaybackRate(delta: PlaybackSpeedPreset.fineStep) } }
+                            Button("Decrease -0.05× ([)") { Task { await viewModel.stepPlaybackRate(delta: -PlaybackSpeedPreset.fineStep) } }
+                            Button("Reset Speed to 1.0× (\\)") { Task { await viewModel.setPlaybackRate(1.0) } }
+                        }
+                        Button("Audio & Subtitle Sync Delay…") {
+                            viewModel.isDelayPopoverPresented = true
+                        }
+                    }
+
+                    Button("Previous Item") {
+                        Task { await viewModel.previousItem() }
+                    }
+                    .disabled(!viewModel.queue.hasPrevious)
+
+                    Button("Next Item") {
+                        Task { await viewModel.nextItem(manual: true) }
+                    }
+                    .disabled(!viewModel.queue.hasNext)
+
+                    Button("Volume Up (+5%)") {
+                        Task { await viewModel.setVolume(min(1.0, viewModel.state.volume + 0.05)) }
+                    }
+                    Button("Volume Down (-5%)") {
+                        Task { await viewModel.setVolume(max(0.0, viewModel.state.volume - 0.05)) }
+                    }
+                }
+
+                Section("Audio & Subtitles") {
+                    Menu("Audio Track") {
+                        Button("Audio Off") { Task { await viewModel.selectAudioTrack(nil) } }
+                        ForEach(viewModel.state.audioTracks) { track in
+                            Button {
+                                Task { await viewModel.selectAudioTrack(track.id) }
+                            } label: {
+                                if track.id == viewModel.state.activeAudioTrackID {
+                                    Label(track.menuLine, systemImage: "checkmark")
+                                } else {
+                                    Text(track.menuLine)
+                                }
+                            }
+                        }
+                    }
+                    .disabled(viewModel.state.audioTracks.isEmpty)
+
+                    Toggle("Show Subtitles (S)", isOn: Binding(
+                        get: { viewModel.state.isSubtitlesVisible },
+                        set: { _ in Task { await viewModel.toggleSubtitlesVisible() } }
+                    ))
+
+                    Menu("Subtitle Track") {
+                        Button("Off") { Task { await viewModel.selectSubtitleTrack(nil, slot: .primary) } }
+                        ForEach(viewModel.state.subtitleTracks) { track in
+                            Button {
+                                Task { await viewModel.selectSubtitleTrack(track.id, slot: .primary) }
+                            } label: {
+                                if track.id == viewModel.state.activePrimarySubtitleID {
+                                    Label(track.menuLine, systemImage: "checkmark")
+                                } else {
+                                    Text(track.menuLine)
+                                }
+                            }
+                        }
+                        Divider()
+                        Button("Load Subtitle File…", action: onOpenSubtitlePanel)
+                        Button("Subtitle Studio…") { viewModel.isSubtitleStudioPresented = true }
+                    }
+                }
+            }
+
             Section("Frame Step") {
                 Button("Previous Frame (,)") {
                     Task { await viewModel.stepFrameBackward() }
@@ -366,12 +486,12 @@ public struct FloatingTransportBarView: View {
             }
         } label: {
             Image(systemName: "ellipsis.circle")
-                .frame(width: MVPDesignTokens.HitTarget.secondaryButtonSize, height: MVPDesignTokens.HitTarget.secondaryButtonSize)
+                .frame(width: buttonSize, height: buttonSize)
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
-        .help("More Player Actions")
+        .help(density == .regular ? "More Player Actions" : "More Playback, Audio & Subtitle Controls")
         .accessibilityIdentifier("player.actionsMenu")
-        .accessibilityLabel("More Player Actions")
+        .accessibilityLabel(density == .regular ? "More Player Actions" : "More Player and Track Controls")
     }
 }

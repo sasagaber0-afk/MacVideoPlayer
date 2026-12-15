@@ -62,6 +62,12 @@ public enum DatabaseBackupError: Error, LocalizedError, Sendable {
 /// Manages WAL-safe `.mvpbak` local backup bundles (`manifest.json` + consistent SQLite snapshot)
 /// and recoverable atomic restores without touching original media or subtitle files.
 public enum DatabaseBackupService {
+    public enum RestoreStage: Sendable {
+        case afterRecoverySnapshot
+        case afterTargetRemoval
+        case afterPayloadCopyBeforeVerify
+    }
+
     public static let bundleExtension = "mvpbak"
     public static let supportedFormatVersion = 1
     public static let maxSupportedSchemaMigrations = 6
@@ -70,7 +76,7 @@ public enum DatabaseBackupService {
     public static func createBackup(
         from database: AppDatabase,
         destinationBundleURL: URL,
-        appVersion: String = "0.6.0"
+        appVersion: String = "0.6.1"
     ) throws -> DatabaseBackupManifest {
         let fm = FileManager.default
         let stagingDir = fm.temporaryDirectory.appendingPathComponent("mvpbak-stage-\(UUID().uuidString)", isDirectory: true)
@@ -160,7 +166,8 @@ public enum DatabaseBackupService {
     public static func restoreBackup(
         from bundleURL: URL,
         to targetDatabaseURL: URL,
-        recoveryBackupURL: URL? = nil
+        recoveryBackupURL: URL? = nil,
+        faultHook: ((RestoreStage) throws -> Void)? = nil
     ) throws -> (manifest: DatabaseBackupManifest, recoveryURL: URL) {
         let manifest = try validateBackup(at: bundleURL)
         let fm = FileManager.default
@@ -189,6 +196,8 @@ public enum DatabaseBackupService {
         }
 
         do {
+            try faultHook?(.afterRecoverySnapshot)
+
             // Remove existing sqlite + stale WAL/SHM sidecars cleanly before copying verified snapshot into place.
             for suffix in ["", "-wal", "-shm"] {
                 let path = targetDatabaseURL.path + suffix
@@ -196,8 +205,11 @@ public enum DatabaseBackupService {
                     try fm.removeItem(atPath: path)
                 }
             }
+            try faultHook?(.afterTargetRemoval)
+
             try fm.createDirectory(at: targetDatabaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try fm.copyItem(at: backupSQLite, to: targetDatabaseURL)
+            try faultHook?(.afterPayloadCopyBeforeVerify)
 
             // Verify opening + migrating (e.g. upgrading a v5 backup safely to v6) + full FK/integrity check.
             let opened = try AppDatabase.openOnDisk(at: targetDatabaseURL, createPreMigrationBackup: false)
@@ -216,6 +228,10 @@ public enum DatabaseBackupService {
                     }
                 }
                 try? fm.copyItem(at: effectiveRecovery, to: targetDatabaseURL)
+                if let recovered = try? AppDatabase.openOnDisk(at: targetDatabaseURL, createPreMigrationBackup: false) {
+                    _ = try? recovered.verifyIntegrity()
+                    try? recovered.close()
+                }
             }
             throw DatabaseBackupError.restoreFailedRecovered(originalError: error.localizedDescription)
         }

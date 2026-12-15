@@ -67,6 +67,7 @@ public extension AppDatabase {
             updatedAt: now
         )
         let normalizedURL = url.standardizedFileURL.absoluteString
+        let rawURLString = url.absoluteString
         let loc = MediaLocationRecord(
             id: UUID(),
             mediaItemID: item.id,
@@ -80,8 +81,44 @@ public extension AppDatabase {
             isPrimary: true
         )
         try dbWriter.write { db in
-            // If an unlinked stale location row had this exact URL string, remove the stale URL pointer first
-            // rather than failing UNIQUE(urlString) when user explicitly confirmed a brand-new video at that path.
+            // If a prior distinct MediaItemRecord owned this path, move its Phase 3-5 legacy preferences
+            // under a stable UUID-isolated alias key BEFORE detaching the URL pointer so the new file
+            // at the reused path never accidentally inherits old track/studio settings, while the old
+            // record retains its preferences if later relinked.
+            let candidateKeys = Array(Set([normalizedURL, rawURLString]))
+            var priorIDs = Set<UUID>()
+            for key in candidateKeys {
+                if let locOwner = try String.fetchOne(
+                    db,
+                    sql: "SELECT mediaItemID FROM media_locations WHERE urlString = ?",
+                    arguments: [key]
+                ), let uuid = UUID(uuidString: locOwner) {
+                    priorIDs.insert(uuid)
+                }
+                if let aliasOwner = try String.fetchOne(
+                    db,
+                    sql: "SELECT mediaItemID FROM media_key_aliases WHERE legacyMediaKey = ?",
+                    arguments: [key]
+                ), let uuid = UUID(uuidString: aliasOwner) {
+                    priorIDs.insert(uuid)
+                }
+            }
+            for oldID in priorIDs where oldID != item.id {
+                let isolatedKey = "urn:macvideoplayer:media:\(oldID.uuidString)"
+                for oldKey in candidateKeys {
+                    try Self.migrateLegacyPreferenceKey(from: oldKey, to: isolatedKey, in: db)
+                    try db.execute(sql: "DELETE FROM media_track_preferences WHERE mediaKey = ?", arguments: [oldKey])
+                    try db.execute(sql: "DELETE FROM video_subtitle_styles WHERE mediaKey = ?", arguments: [oldKey])
+                    try db.execute(sql: "DELETE FROM video_studio_preferences WHERE mediaKey = ?", arguments: [oldKey])
+                    try db.execute(sql: "DELETE FROM audio_studio_preferences WHERE mediaKey = ?", arguments: [oldKey])
+                    try db.execute(sql: "DELETE FROM media_key_aliases WHERE legacyMediaKey = ? AND mediaItemID = ?", arguments: [oldKey, oldID.uuidString])
+                }
+                try db.execute(
+                    sql: "INSERT OR REPLACE INTO media_key_aliases (legacyMediaKey, mediaItemID, updatedAt) VALUES (?, ?, ?)",
+                    arguments: [isolatedKey, oldID.uuidString, now]
+                )
+            }
+
             try db.execute(sql: "DELETE FROM media_locations WHERE urlString = ?", arguments: [normalizedURL])
             try Self.insertMediaItem(item, in: db)
             try Self.insertMediaLocation(loc, in: db)
@@ -519,75 +556,13 @@ public extension AppDatabase {
         let bookmarks = try fetchBookmarks(mediaItemID: mediaItemID)
         let notes = try fetchNotes(mediaItemID: mediaItemID)
         let questions = try fetchQuestionMarkers(mediaItemID: mediaItemID)
-
-        var markers: [StudyTimelineMarker] = []
-        for ch in mergedChapters {
-            markers.append(
-                StudyTimelineMarker(
-                    id: "chapter-\(ch.id.uuidString)",
-                    mediaItemID: mediaItemID,
-                    recordID: ch.id,
-                    kind: .chapter,
-                    timestampSec: ch.startSec,
-                    title: ch.title,
-                    subtitle: ch.source == .embedded ? "Embedded Chapter" : "User Chapter",
-                    colorToken: ch.source == .embedded ? .slate : .blue,
-                    isEditable: ch.source == .user
-                )
-            )
-        }
-        for bm in bookmarks {
-            markers.append(
-                StudyTimelineMarker(
-                    id: "bookmark-\(bm.id.uuidString)",
-                    mediaItemID: mediaItemID,
-                    recordID: bm.id,
-                    kind: .bookmark,
-                    timestampSec: bm.timestampSec,
-                    title: bm.title,
-                    subtitle: bm.category,
-                    colorToken: bm.colorToken,
-                    isEditable: true
-                )
-            )
-        }
-        for note in notes {
-            markers.append(
-                StudyTimelineMarker(
-                    id: "note-\(note.id.uuidString)",
-                    mediaItemID: mediaItemID,
-                    recordID: note.id,
-                    kind: .note,
-                    timestampSec: note.timestampSec,
-                    title: note.effectiveTitle,
-                    subtitle: note.category,
-                    colorToken: note.colorToken,
-                    isEditable: true
-                )
-            )
-        }
-        for q in questions {
-            let color: StudyColorToken = q.markerKind == .important ? .rose : (q.markerKind == .review ? .amber : .violet)
-            markers.append(
-                StudyTimelineMarker(
-                    id: "question-\(q.id.uuidString)",
-                    mediaItemID: mediaItemID,
-                    recordID: q.id,
-                    kind: q.markerKind.markerKind,
-                    timestampSec: q.timestampSec,
-                    title: q.promptText,
-                    subtitle: q.status.displayTitle,
-                    colorToken: color,
-                    isEditable: true
-                )
-            )
-        }
-        return markers.sorted { lhs, rhs in
-            if abs(lhs.timestampSec - rhs.timestampSec) > 0.001 {
-                return lhs.timestampSec < rhs.timestampSec
-            }
-            return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
-        }
+        return StudyTimelineMarker.buildUnified(
+            mediaItemID: mediaItemID,
+            mergedChapters: mergedChapters,
+            bookmarks: bookmarks,
+            notes: notes,
+            questions: questions
+        )
     }
 
     // MARK: - Question Markers & Flashcards

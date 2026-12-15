@@ -350,6 +350,84 @@ public struct StudyTimelineMarker: Identifiable, Sendable, Equatable, Hashable {
         self.colorToken = colorToken
         self.isEditable = isEditable
     }
+
+    public static func buildUnified(
+        mediaItemID: UUID,
+        mergedChapters: [MediaChapter],
+        bookmarks: [MediaBookmark],
+        notes: [StudyNote],
+        questions: [QuestionMarker]
+    ) -> [StudyTimelineMarker] {
+        var markers: [StudyTimelineMarker] = []
+        markers.reserveCapacity(mergedChapters.count + bookmarks.count + notes.count + questions.count)
+        for ch in mergedChapters {
+            markers.append(
+                StudyTimelineMarker(
+                    id: "chapter-\(ch.id.uuidString)",
+                    mediaItemID: mediaItemID,
+                    recordID: ch.id,
+                    kind: .chapter,
+                    timestampSec: ch.startSec,
+                    title: ch.title,
+                    subtitle: ch.source == .embedded ? "Embedded Chapter" : "User Chapter",
+                    colorToken: ch.source == .embedded ? .slate : .blue,
+                    isEditable: ch.source == .user
+                )
+            )
+        }
+        for bm in bookmarks {
+            markers.append(
+                StudyTimelineMarker(
+                    id: "bookmark-\(bm.id.uuidString)",
+                    mediaItemID: mediaItemID,
+                    recordID: bm.id,
+                    kind: .bookmark,
+                    timestampSec: bm.timestampSec,
+                    title: bm.title,
+                    subtitle: bm.category,
+                    colorToken: bm.colorToken,
+                    isEditable: true
+                )
+            )
+        }
+        for note in notes {
+            markers.append(
+                StudyTimelineMarker(
+                    id: "note-\(note.id.uuidString)",
+                    mediaItemID: mediaItemID,
+                    recordID: note.id,
+                    kind: .note,
+                    timestampSec: note.timestampSec,
+                    title: note.effectiveTitle,
+                    subtitle: note.category,
+                    colorToken: note.colorToken,
+                    isEditable: true
+                )
+            )
+        }
+        for q in questions {
+            let color: StudyColorToken = q.markerKind == .important ? .rose : (q.markerKind == .review ? .amber : .violet)
+            markers.append(
+                StudyTimelineMarker(
+                    id: "question-\(q.id.uuidString)",
+                    mediaItemID: mediaItemID,
+                    recordID: q.id,
+                    kind: q.markerKind.markerKind,
+                    timestampSec: q.timestampSec,
+                    title: q.promptText,
+                    subtitle: q.status.displayTitle,
+                    colorToken: color,
+                    isEditable: true
+                )
+            )
+        }
+        return markers.sorted { lhs, rhs in
+            if abs(lhs.timestampSec - rhs.timestampSec) > 0.001 {
+                return lhs.timestampSec < rhs.timestampSec
+            }
+            return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+        }
+    }
 }
 
 // MARK: - Questions, Flashcards & Blind Review

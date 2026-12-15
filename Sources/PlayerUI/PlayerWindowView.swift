@@ -378,13 +378,14 @@ public struct PlayerWindowView: View {
                 if viewModel.state.media != nil && (viewModel.isControlsVisible || viewModel.state.status != .playing) {
                     FloatingTransportBarView(
                         viewModel: viewModel,
+                        availableWidth: geo.size.width,
                         onOpenSubtitlePanel: onOpenSubtitlePanel,
                         onToggleFullscreen: {
                             NSApp.keyWindow?.toggleFullScreen(nil)
                         }
                     )
-                    .padding(.horizontal, MVPDesignTokens.Spacing.lg)
-                    .padding(.bottom, MVPDesignTokens.Spacing.lg)
+                    .padding(.horizontal, geo.size.width < 380 ? MVPDesignTokens.Spacing.xs : MVPDesignTokens.Spacing.lg)
+                    .padding(.bottom, geo.size.width < 380 ? MVPDesignTokens.Spacing.sm : MVPDesignTokens.Spacing.lg)
                     .transition(.opacity)
                 }
 
@@ -396,8 +397,13 @@ public struct PlayerWindowView: View {
                         .allowsHitTesting(false)
                 }
             }
-            .onAppear { viewModel.updateCanvasSize(geo.size) }
-            .onChange(of: geo.size) { _, newSize in viewModel.updateCanvasSize(newSize) }
+            .onAppear {
+                let sz = geo.size
+                Task { @MainActor in viewModel.updateCanvasSize(sz) }
+            }
+            .onChange(of: geo.size) { _, newSize in
+                Task { @MainActor in viewModel.updateCanvasSize(newSize) }
+            }
             .animation(MVPDesignTokens.Motion.controlsFade(reduceMotion: reduceMotion), value: viewModel.isControlsVisible)
             .clipped()
         }
