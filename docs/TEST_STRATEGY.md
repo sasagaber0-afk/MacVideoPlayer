@@ -65,7 +65,7 @@ Tracked via `Spike/TestCorpus/generate_corpus.sh` and `Spike/TestCorpus/MANIFEST
 
 ## 4. Performance & Reliability Baseline Policy
 
-*Note (Phase 6):* Automated test coverage now spans 38 tests across `DomainAndPersistenceTests` (21: 16 core + 5 Phase 6 Study Domain/Migration/Backup/Safety A–G suites), `LibmpvIntegrationTests` (9), and `AppPresentationTests` (8: end-to-end ViewModel + NSWindow lifecycle, Study Mode, Blind Review, relinking, export, and `.mvpbak` restore), plus `Phase1Bench` Release benchmarks with `caffeinate -d -i` display-awake execution including 2,000-note FTS5 synthetic stress and active-playback `.mvpbak` snapshot verification.
+*Note (Gate 6A):* Automated test coverage now spans **41 tests** across `DomainAndPersistenceTests` (23: 16 core + 5 Phase 6 Study Domain/Migration/Backup/Safety A–G suites + 2 Gate 6A 9-scenario/partial-fingerprint collision and interrupted-restore fault-injection suites), `LibmpvIntegrationTests` (9), and `AppPresentationTests` (9: end-to-end ViewModel + NSWindow lifecycle, Study Mode, Blind Review, relinking, export, `.mvpbak` restore, adaptive transport density transitions, Delay popover stability, `.possibleRelink` cancellation, exact resume seek, and interrupted-restore ViewModel recovery), plus 5-repetition interleaved Release A/B `Phase1Bench` (`caffeinate -d -i`), packaged Watch vs Study benchmarks, `leaks` check, and isolated `SIGKILL` unexpected-termination verification.
 
 Targets are anchored to real Phase 0/1 measurements on Apple M1 (8 GB) rather than arbitrary guesses:
 - Track cold launch time, open-to-first-frame latency, accurate seek latency, 1080p/4K CPU % and VideoToolbox activation, RSS delta across repeated open/close cycles, and 87-minute long-playback stability.
