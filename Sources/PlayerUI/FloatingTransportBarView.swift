@@ -170,6 +170,7 @@ public struct FloatingTransportBarView: View {
                     audioTrackMenu
                     subtitleToggleButton
                     subtitleTrackMenu
+                    delayPopoverButton
                     actionsMenu
 
                     Button(action: onToggleFullscreen) {
@@ -268,6 +269,23 @@ public struct FloatingTransportBarView: View {
 
     private var subtitleTrackMenu: some View {
         SubtitleTrackMenuView(viewModel: viewModel, onOpenSubtitlePanel: onOpenSubtitlePanel)
+    }
+
+    private var delayPopoverButton: some View {
+        let hasDelay = viewModel.state.audioDelay != 0 || viewModel.state.subtitleDelay != 0
+        return Button {
+            viewModel.isDelayPopoverPresented.toggle()
+        } label: {
+            Image(systemName: hasDelay ? "timer.circle.fill" : "timer")
+                .frame(width: MVPDesignTokens.HitTarget.secondaryButtonSize, height: MVPDesignTokens.HitTarget.secondaryButtonSize)
+        }
+        .buttonStyle(.plain)
+        .help("Audio & Subtitle Sync Delay")
+        .accessibilityIdentifier("player.delayButton")
+        .accessibilityLabel("Audio and Subtitle Delay")
+        .popover(isPresented: $viewModel.isDelayPopoverPresented, arrowEdge: .top) {
+            SyncDelayPopoverView(viewModel: viewModel)
+        }
     }
 
     private var actionsMenu: some View {

@@ -135,6 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var sizeArg: String?
         var layoutArg: String?
         var openQueue = false
+        var openDelay = false
         var showControls = false
         var speedArg: Double?
         var exitAfterSec: Double?
@@ -162,6 +163,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if idx + 1 < args.count { speedArg = Double(args[idx + 1]); idx += 2 } else { idx += 1 }
             case "--open-queue":
                 openQueue = true; idx += 1
+            case "--open-delay":
+                openDelay = true; idx += 1
             case "--show-controls":
                 showControls = true; idx += 1
             case "--smoke-exit-after":
@@ -208,6 +211,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if openQueue {
                 viewModel.isQueuePresented = true
+            }
+            if openDelay {
+                viewModel.isDelayPopoverPresented = true
             }
 
             if let openPath {

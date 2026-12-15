@@ -21,6 +21,7 @@ public final class PlayerViewModel: ObservableObject {
     @Published public var isScrubbing: Bool = false
     @Published public var isPointerHoveringControls: Bool = false
     @Published public var isQueuePresented: Bool = false
+    @Published public var isDelayPopoverPresented: Bool = false
     @Published public var isShortcutsPresented: Bool = false
     @Published public var isDiagnosticsPresented: Bool = false
     @Published public private(set) var recentSessions: [RecentMediaSessionRecord] = []
@@ -526,6 +527,11 @@ public final class PlayerViewModel: ObservableObject {
             isDiagnosticsPresented = false
             return
         }
+        if isDelayPopoverPresented {
+            isDelayPopoverPresented = false
+            scheduleControlsAutoHide()
+            return
+        }
         if isQueuePresented {
             isQueuePresented = false
             return
@@ -583,6 +589,7 @@ public final class PlayerViewModel: ObservableObject {
               !isScrubbing,
               !isPointerHoveringControls,
               !isQueuePresented,
+              !isDelayPopoverPresented,
               !isShortcutsPresented,
               !isDiagnosticsPresented else {
             return
@@ -591,7 +598,7 @@ public final class PlayerViewModel: ObservableObject {
         hideControlsTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, let self else { return }
-            if self.state.status == .playing && !self.isScrubbing && !self.isPointerHoveringControls && !self.isQueuePresented {
+            if self.state.status == .playing && !self.isScrubbing && !self.isPointerHoveringControls && !self.isQueuePresented && !self.isDelayPopoverPresented {
                 self.isControlsVisible = false
             }
         }

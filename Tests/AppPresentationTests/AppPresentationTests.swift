@@ -467,4 +467,61 @@ final class AppPresentationTests: XCTestCase {
             await vm3.shutdown()
         }
     }
+
+    func testDelayPopoverStaysOpenThroughRepeatedInteractionsAndPlaybackTicks() async throws {
+        let db = try AppDatabase.makeInMemory()
+        let viewModel = PlayerViewModel(engine: LibmpvPlaybackEngine(), database: db)
+        let window = Self.makePlayerWindow(for: viewModel)
+        _ = await viewModel.ensureSessionStarted()
+        await Self.pump(0.15)
+        await viewModel.setMuted(true)
+
+        let multiMKV = corpusDir.appendingPathComponent("p3_multi_audio_sub.mkv")
+        await viewModel.openFile(url: multiMKV)
+        await Self.waitUntilLoaded(viewModel)
+        await viewModel.play()
+        await Self.pump(0.15)
+
+        // Open Delay popover while playing
+        viewModel.isDelayPopoverPresented = true
+        XCTAssertTrue(viewModel.isDelayPopoverPresented)
+        await Self.pump(0.15)
+        XCTAssertTrue(viewModel.isDelayPopoverPresented)
+
+        // Repeated increment/decrement/reset on Audio Delay must NOT close the popover
+        await viewModel.adjustAudioDelay(by: SyncDelay.coarseStep)
+        await viewModel.adjustAudioDelay(by: SyncDelay.fineStep)
+        await viewModel.adjustAudioDelay(by: -SyncDelay.coarseStep)
+        await Self.pump(0.15)
+        XCTAssertTrue(viewModel.isDelayPopoverPresented)
+        XCTAssertEqual(viewModel.state.audioDelay, 0.01, accuracy: 0.001)
+
+        // Repeated increment/decrement on Subtitle Delay independently must NOT close popover
+        await viewModel.adjustSubtitleDelay(by: -SyncDelay.coarseStep)
+        await viewModel.adjustSubtitleDelay(by: -SyncDelay.fineStep)
+        await Self.pump(0.15)
+        XCTAssertTrue(viewModel.isDelayPopoverPresented)
+        XCTAssertEqual(viewModel.state.subtitleDelay, -0.11, accuracy: 0.001)
+        XCTAssertEqual(viewModel.state.audioDelay, 0.01, accuracy: 0.001)
+
+        // Playback-property ticks & seek while playing must NOT dismiss popover or auto-hide controls
+        await viewModel.seek(to: 2.0, mode: .exact)
+        await Self.pump(0.35)
+        XCTAssertTrue(viewModel.isDelayPopoverPresented)
+        XCTAssertTrue(viewModel.isControlsVisible)
+
+        // Reset both delays independently without closing
+        await viewModel.resetAudioDelay()
+        await viewModel.resetSubtitleDelay()
+        XCTAssertEqual(viewModel.state.audioDelay, 0, accuracy: 0.001)
+        XCTAssertEqual(viewModel.state.subtitleDelay, 0, accuracy: 0.001)
+        XCTAssertTrue(viewModel.isDelayPopoverPresented)
+
+        // Intentional dismissal via Escape closes popover cleanly
+        viewModel.handleEscape(isWindowFullscreen: false)
+        XCTAssertFalse(viewModel.isDelayPopoverPresented)
+
+        window.close()
+        await viewModel.shutdown()
+    }
 }

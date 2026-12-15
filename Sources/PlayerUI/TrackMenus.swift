@@ -3,30 +3,6 @@ import DesignSystem
 import Domain
 import SwiftUI
 
-/// Reusable ± delay submenu (coarse and fine steps, reset).
-struct DelaySubmenu: View {
-    let title: String
-    let value: TimeInterval
-    let laterLabel: String
-    let earlierLabel: String
-    let identifier: String
-    let adjust: (TimeInterval) -> Void
-    let reset: () -> Void
-
-    var body: some View {
-        Menu("\(title): \(SyncDelay.format(value))") {
-            Button("\(earlierLabel) −100 ms") { adjust(-SyncDelay.coarseStep) }
-            Button("\(earlierLabel) −10 ms") { adjust(-SyncDelay.fineStep) }
-            Divider()
-            Button("\(laterLabel) +10 ms") { adjust(SyncDelay.fineStep) }
-            Button("\(laterLabel) +100 ms") { adjust(SyncDelay.coarseStep) }
-            Divider()
-            Button("Reset to 0 ms", action: reset).disabled(value == 0)
-        }
-        .accessibilityIdentifier(identifier)
-    }
-}
-
 public struct AudioTrackMenuView: View {
     @ObservedObject var viewModel: PlayerViewModel
 
@@ -54,13 +30,10 @@ public struct AudioTrackMenuView: View {
                 }
             }
             Divider()
-            DelaySubmenu(
-                title: "Audio Delay", value: state.audioDelay,
-                laterLabel: "Play audio later", earlierLabel: "Play audio earlier",
-                identifier: "player.audioDelayMenu",
-                adjust: { d in Task { await viewModel.adjustAudioDelay(by: d) } },
-                reset: { Task { await viewModel.resetAudioDelay() } }
-            )
+            Button("Adjust Audio Delay… (\(SyncDelay.format(state.audioDelay)))") {
+                viewModel.isDelayPopoverPresented = true
+            }
+            .accessibilityIdentifier("player.audioDelayMenu")
             Divider()
             Button("Reset Audio & Subtitle Settings for This Video") {
                 Task { await viewModel.resetTrackSettingsToDefault() }
@@ -145,13 +118,10 @@ public struct SubtitleTrackMenuView: View {
             Button("Unload External Subtitle") { Task { await viewModel.unloadExternalSubtitle() } }
                 .disabled(!viewModel.hasLoadedExternalSubtitle)
             Divider()
-            DelaySubmenu(
-                title: "Subtitle Delay", value: state.subtitleDelay,
-                laterLabel: "Show subtitles later", earlierLabel: "Show subtitles earlier",
-                identifier: "player.subtitleDelayMenu",
-                adjust: { d in Task { await viewModel.adjustSubtitleDelay(by: d) } },
-                reset: { Task { await viewModel.resetSubtitleDelay() } }
-            )
+            Button("Adjust Subtitle Delay… (\(SyncDelay.format(state.subtitleDelay)))") {
+                viewModel.isDelayPopoverPresented = true
+            }
+            .accessibilityIdentifier("player.subtitleDelayMenu")
             Divider()
             Button("Reset Audio & Subtitle Settings for This Video") {
                 Task { await viewModel.resetTrackSettingsToDefault() }
