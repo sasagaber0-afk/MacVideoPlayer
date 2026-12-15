@@ -1267,4 +1267,115 @@ final class AppPresentationTests: XCTestCase {
         await vm.shutdown()
         try? db.close()
     }
+
+    func testPhase10LocalHTTPAndHLSStreamPlaybackTLSAndWindowModes() async throws {
+        let srcMP4 = corpusDir.appendingPathComponent("sample_h264_aac.mp4")
+        let srcTS = corpusDir.appendingPathComponent("sample_mpeg2.ts")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: srcMP4.path))
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mvp_p10_net_\(UUID().uuidString)", isDirectory: true)
+        let srvDir = dir.appendingPathComponent("www", isDirectory: true)
+        try FileManager.default.createDirectory(at: srvDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try FileManager.default.copyItem(at: srcMP4, to: srvDir.appendingPathComponent("sample.mp4"))
+        let hlsSegmentName: String
+        if FileManager.default.fileExists(atPath: srcTS.path) {
+            try FileManager.default.copyItem(at: srcTS, to: srvDir.appendingPathComponent("seg0.ts"))
+            hlsSegmentName = "seg0.ts"
+        } else {
+            hlsSegmentName = "sample.mp4"
+        }
+        let m3u8 = """
+        #EXTM3U
+        #EXT-X-VERSION:3
+        #EXT-X-TARGETDURATION:10
+        #EXT-X-MEDIA-SEQUENCE:0
+        #EXTINF:6.0,
+        \(hlsSegmentName)
+        #EXT-X-ENDLIST
+        """
+        try m3u8.write(to: srvDir.appendingPathComponent("stream.m3u8"), atomically: true, encoding: .utf8)
+
+        // Start controlled local Python HTTP server on an ephemeral port
+        let portFile = dir.appendingPathComponent("port.txt")
+        let pyScript = """
+        import http.server, socketserver, sys
+        class Handler(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, format, *args): pass
+        with socketserver.TCPServer(("127.0.0.1", 0), Handler) as httpd:
+            with open(sys.argv[1], "w") as f:
+                f.write(str(httpd.server_address[1]))
+            httpd.serve_forever()
+        """
+        let pyURL = dir.appendingPathComponent("srv.py")
+        try pyScript.write(to: pyURL, atomically: true, encoding: .utf8)
+
+        let server = Process()
+        server.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        server.currentDirectoryURL = srvDir
+        server.arguments = [pyURL.path, portFile.path]
+        try server.run()
+        defer {
+            if server.isRunning { server.terminate() }
+        }
+
+        var port: Int?
+        for _ in 0..<40 {
+            if let s = try? String(contentsOf: portFile, encoding: .utf8),
+               let p = Int(s.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                port = p
+                break
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let serverPort = try XCTUnwrap(port, "Local HTTP test server must start")
+
+        let dbURL = dir.appendingPathComponent("p10.sqlite")
+        let db = try AppDatabase.openOnDisk(at: dbURL, createPreMigrationBackup: false)
+        let vm = PlayerViewModel(engine: LibmpvPlaybackEngine(), database: db, databaseURL: dbURL)
+        let win = Self.makePlayerWindow(for: vm, size: NSSize(width: 1024, height: 640))
+
+        _ = await vm.ensureSessionStarted()
+        await Self.pump(0.15)
+        await vm.setMuted(true)
+
+        // 1. Direct HTTP stream playback + TLS verification preserved
+        await vm.openNetworkStream("http://user:pass@127.0.0.1:\(serverPort)/sample.mp4?token=secret123")
+        await Self.waitUntilLoaded(vm, timeout: 8)
+        XCTAssertGreaterThan(vm.state.duration, 0)
+        await vm.refreshDiagnostics()
+        XCTAssertTrue(vm.diagnostics.tlsVerifyEnabled, "TLS verification must remain enabled during streaming")
+        XCTAssertEqual(vm.networkStatus, .streaming)
+        XCTAssertEqual(vm.recentStreamURLs.count, 1)
+        XCTAssertFalse(vm.recentStreamURLs[0].contains("secret123"))
+
+        // 2. Local HLS (.m3u8) stream playback
+        await vm.openNetworkStream("http://127.0.0.1:\(serverPort)/stream.m3u8")
+        await Self.waitUntilLoaded(vm, timeout: 8)
+        XCTAssertGreaterThan(vm.state.duration, 0)
+
+        // 3. Window mode transitions preserve render host & playback
+        let hostBefore = vm.renderHost
+        vm.toggleMiniPlayer()
+        XCTAssertEqual(vm.layoutMode, .miniPlayer)
+        XCTAssertTrue(vm.isAlwaysOnTop)
+        vm.toggleBorderlessWindow()
+        XCTAssertTrue(vm.isBorderlessWindow)
+        vm.toggleBorderlessWindow()
+        vm.toggleMiniPlayer()
+        XCTAssertEqual(vm.layoutMode, .standard)
+        XCTAssertTrue(hostBefore === vm.renderHost)
+
+        // 4. Connection-refused error handling & clean cancel
+        await vm.openNetworkStream("http://127.0.0.1:1/unreachable.mp4")
+        await Self.pump(0.4)
+        await vm.cancelNetworkStream()
+        XCTAssertEqual(vm.networkStatus, .idle)
+
+        win.close()
+        await vm.shutdown()
+        try? db.close()
+    }
 }

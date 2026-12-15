@@ -68,7 +68,7 @@ public struct PlayerWindowView: View {
             mainCanvasArea
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if viewModel.isSubtitleStudioPresented && viewModel.layoutMode != .minimal {
+            if viewModel.isSubtitleStudioPresented && viewModel.layoutMode != .minimal && viewModel.layoutMode != .miniPlayer {
                 SubtitleStudioView(viewModel: viewModel)
                     .transition(.move(edge: .trailing))
             }
@@ -119,6 +119,9 @@ public struct PlayerWindowView: View {
         }
         .sheet(isPresented: $viewModel.isBlindReviewPresented) {
             BlindReviewSheetView(viewModel: viewModel)
+        }
+        .sheet(isPresented: $viewModel.isOpenURLSheetPresented) {
+            OpenNetworkStreamSheetView(viewModel: viewModel)
         }
         .toolbar(viewModel.layoutMode == .standard ? .visible : .hidden, for: .windowToolbar)
         .toolbar {
@@ -389,7 +392,55 @@ public struct PlayerWindowView: View {
                     .padding(.top, 56)
                 }
 
-                if viewModel.state.media != nil && (viewModel.isControlsVisible || viewModel.state.status != .playing) {
+                if viewModel.networkStatus.isBusy, let statusLabel = viewModel.networkStatus.displayLabel {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(statusLabel)
+                            .font(.caption.weight(.medium))
+                        Button("Cancel") {
+                            Task { await viewModel.cancelNetworkStream() }
+                        }
+                        .controlSize(.mini)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .mvpGlassSurface(in: Capsule(), interactive: true)
+                    .padding(.top, 18)
+                }
+
+                if viewModel.layoutMode == .miniPlayer {
+                    HStack(spacing: 12) {
+                        Button {
+                            Task { await viewModel.togglePlayPause() }
+                        } label: {
+                            Image(systemName: viewModel.state.status == .playing ? "pause.fill" : "play.fill")
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(viewModel.state.status == .playing ? "Pause" : "Play")
+
+                        Button {
+                            viewModel.toggleAlwaysOnTop()
+                        } label: {
+                            Image(systemName: viewModel.isAlwaysOnTop ? "pin.fill" : "pin.slash")
+                        }
+                        .buttonStyle(.plain)
+                        .help("Toggle Always on Top (⌃⌘T)")
+
+                        Button {
+                            viewModel.toggleMiniPlayer()
+                        } label: {
+                            Image(systemName: "pip.exit")
+                        }
+                        .buttonStyle(.plain)
+                        .help("Exit Mini Player (⌃⌘M)")
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .mvpGlassSurface(in: Capsule(), interactive: true)
+                    .padding(.bottom, 12)
+                } else if viewModel.state.media != nil && (viewModel.isControlsVisible || viewModel.state.status != .playing) {
                     FloatingTransportBarView(
                         viewModel: viewModel,
                         availableWidth: geo.size.width,

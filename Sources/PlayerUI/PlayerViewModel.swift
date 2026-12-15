@@ -126,6 +126,15 @@ public final class PlayerViewModel: ObservableObject {
     public let libraryScanner = MediaLibraryScanner()
     var libraryScanTask: Task<Void, Never>?
     var libraryPosterTasks: [UUID: Task<Void, Never>] = [:]
+    // Phase 10 Streaming, Networking & Advanced Window Modes state (logic in PlayerViewModel+NetworkAndWindow.swift)
+    @Published public var isOpenURLSheetPresented: Bool = false
+    @Published public internal(set) var networkStatus: NetworkPlaybackStatus = .idle
+    @Published public internal(set) var recentStreamURLs: [String] = []
+    @Published public var isAlwaysOnTop: Bool = false
+    @Published public var isBorderlessWindow: Bool = false
+    var preMiniPlayerAlwaysOnTop: Bool?
+    var lastRequestedStreamURL: URL?
+    var networkRetryTask: Task<Void, Never>?
     // Phase 3 track state (logic lives in PlayerViewModel+Tracks.swift)
     @Published public internal(set) var sidecarCandidates: [SidecarSubtitleCandidate] = []
     @Published public internal(set) var externalSubtitleSources: [TrackID: SubtitleSourceKind] = [:]
@@ -322,7 +331,7 @@ public final class PlayerViewModel: ObservableObject {
             lastErrorBanner = "Could not read playlist file: \(url.lastPathComponent)"
             return []
         }
-        return M3UPlaylistParser.parse(contents: content, baseDirectory: url.deletingLastPathComponent())
+        return M3UPlaylistParser.parse(contents: content, baseDirectory: url.deletingLastPathComponent(), includeRemoteURLs: true)
     }
 
     private func loadQueueItem(_ item: QueueItem, allowResume: Bool) async {
@@ -366,9 +375,16 @@ public final class PlayerViewModel: ObservableObject {
         persistCurrentPositionIfNeeded(force: true)
 
         activeSecurityAccess?.release()
-        let access = SecurityScopedAccessSession(url: url)
+        let access: SecurityScopedAccessSession? = url.isFileURL ? SecurityScopedAccessSession(url: url) : nil
         activeSecurityAccess = access
-        let bookmark = access.makeBookmarkData()
+        let bookmark = access?.makeBookmarkData()
+        if !url.isFileURL {
+            lastRequestedStreamURL = url
+            networkStatus = .connecting(attempt: 1)
+        } else {
+            lastRequestedStreamURL = nil
+            networkStatus = .idle
+        }
 
         // Async off-main-actor lightweight content fingerprint + volume/resource identifier sampling.
         var sampledIdentity: MediaFingerprintSample?
@@ -425,6 +441,9 @@ public final class PlayerViewModel: ObservableObject {
         do {
             try await session.load(media: descriptor)
             guard loadGeneration == activeLoadGeneration else { return }
+            if !url.isFileURL {
+                networkStatus = .streaming
+            }
             try? await session.setPlaybackRate(preferences.preferredPlaybackSpeed)
             try? await session.setPitchPreservation(preferences.preservePitch)
             if preferences.rememberVolume {
@@ -497,6 +516,9 @@ public final class PlayerViewModel: ObservableObject {
             notifyUserActivity(showControls: true)
         } catch {
             guard loadGeneration == activeLoadGeneration else { return }
+            if !url.isFileURL {
+                networkStatus = .failed(error.localizedDescription)
+            }
             lastErrorBanner = error.localizedDescription
             notifyUserActivity(showControls: true)
         }
@@ -1013,6 +1035,8 @@ public final class PlayerViewModel: ObservableObject {
         libraryScanTask = nil
         libraryPosterTasks.values.forEach { $0.cancel() }
         libraryPosterTasks.removeAll()
+        networkRetryTask?.cancel()
+        networkRetryTask = nil
         await timelineThumbnailService.cancelPendingExtractions()
         removeSleepObservers()
 

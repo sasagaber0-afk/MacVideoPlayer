@@ -65,7 +65,7 @@ Tracked via `Spike/TestCorpus/generate_corpus.sh` and `Spike/TestCorpus/MANIFEST
 
 ## 4. Performance & Reliability Baseline Policy
 
-*Note (Gate 9):* Automated test coverage now spans **58 tests** across `DomainAndPersistenceTests` (36: 33 Phase 1–8 suites + 3 `Phase9MediaLibraryTests` suites covering `v9` migration/restore, recursive scan/offline/duplicate/safe-removal, Courses → Subjects → Lectures, and 3,000-item stress), `LibmpvIntegrationTests` (10), and `AppPresentationTests` (12: includes `testPhase9MediaLibraryWorkflowScanCancelCoursesAndZeroSwiftUIWarnings`), plus 4-boundary `SIGKILL` restore tests, packaged benchmarks, and zero SwiftUI runtime warnings.
+*Note (Gate 10):* Automated test coverage now spans **62 tests** across `DomainAndPersistenceTests` (39: 36 Phase 1–9 suites + 3 `Phase10NetworkAndWindowTests` suites), `LibmpvIntegrationTests` (10), and `AppPresentationTests` (13: includes `testPhase10LocalHTTPAndHLSStreamPlaybackTLSAndWindowModes` against a controlled local Python HTTP/HLS server), plus 4-boundary `SIGKILL` restore tests, packaged benchmarks, and zero SwiftUI runtime warnings.
 
 Targets are anchored to real Phase 0/1 measurements on Apple M1 (8 GB) rather than arbitrary guesses:
 - Track cold launch time, open-to-first-frame latency, accurate seek latency, 1080p/4K CPU % and VideoToolbox activation, RSS delta across repeated open/close cycles, and 87-minute long-playback stability.

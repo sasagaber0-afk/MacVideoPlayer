@@ -160,7 +160,8 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
         }
 
         try await onWorker {
-            let rc = self.executeCommand(["loadfile", media.url.path, "replace"])
+            let loadTarget = media.url.isFileURL ? media.url.path : media.url.absoluteString
+            let rc = self.executeCommand(["loadfile", loadTarget, "replace"])
             if rc < 0 {
                 let err = PlaybackError.commandFailed(self.errorMessage(rc))
                 self.currentState.status = .failed(err)

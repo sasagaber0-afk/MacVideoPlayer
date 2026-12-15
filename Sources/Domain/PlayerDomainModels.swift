@@ -31,6 +31,7 @@ public enum WindowLayoutMode: String, Codable, Sendable, CaseIterable, Identifia
     case standard
     case theater
     case minimal
+    case miniPlayer
 
     public var id: String { rawValue }
 
@@ -39,6 +40,7 @@ public enum WindowLayoutMode: String, Codable, Sendable, CaseIterable, Identifia
         case .standard: "Standard"
         case .theater: "Theater"
         case .minimal: "Minimal"
+        case .miniPlayer: "Mini Player"
         }
     }
 
@@ -47,6 +49,7 @@ public enum WindowLayoutMode: String, Codable, Sendable, CaseIterable, Identifia
         case .standard: "rectangle"
         case .theater: "rectangle.inset.filled"
         case .minimal: "rectangle.dashed"
+        case .miniPlayer: "pip.enter"
         }
     }
 }
@@ -339,8 +342,8 @@ public enum ResumePositionPolicy {
 }
 
 public enum M3UPlaylistParser {
-    /// Parses local M3U / M3U8 playlists cleanly while ignoring malformed or remote URLs.
-    public static func parse(contents: String, baseDirectory: URL) -> [QueueItem] {
+    /// Parses M3U / M3U8 playlists cleanly; ignores remote URLs unless `includeRemoteURLs` is true.
+    public static func parse(contents: String, baseDirectory: URL, includeRemoteURLs: Bool = false) -> [QueueItem] {
         var items: [QueueItem] = []
         var pendingTitle: String?
         var pendingDuration: TimeInterval = 0
@@ -370,15 +373,18 @@ public enum M3UPlaylistParser {
             if line.hasPrefix("file://"), let parsed = URL(string: line), parsed.isFileURL {
                 resolvedURL = parsed.standardizedFileURL
             } else if line.contains("://") {
-                // Reject network URLs safely in local Phase 2 playlist loader (network protocols arrive in Phase 10).
-                resolvedURL = nil
+                if includeRemoteURLs, case let .success(validated) = NetworkURLValidator.validate(line) {
+                    resolvedURL = validated.url
+                } else {
+                    resolvedURL = nil
+                }
             } else if line.hasPrefix("/") {
                 resolvedURL = URL(fileURLWithPath: line).standardizedFileURL
             } else {
                 resolvedURL = baseDirectory.appendingPathComponent(line).standardizedFileURL
             }
 
-            if let url = resolvedURL, !url.path.isEmpty {
+            if let url = resolvedURL, (!url.isFileURL || !url.path.isEmpty) {
                 items.append(QueueItem(url: url, title: pendingTitle, duration: pendingDuration))
             }
             pendingTitle = nil

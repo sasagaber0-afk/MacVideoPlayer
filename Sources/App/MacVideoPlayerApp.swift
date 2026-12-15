@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Darwin
 import Domain
 import Foundation
@@ -13,6 +14,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let viewModel: PlayerViewModel
     private var launchArgsHandled = false
     private var fallbackWindow: NSWindow?
+    private var windowModeCancellables: [AnyCancellable] = []
+    private var preMiniPlayerFrame: NSRect?
 
     override init() {
         let envDBPath = ProcessInfo.processInfo.environment["MACVIDEOPLAYER_DB_PATH"]
@@ -135,6 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         win.minSize = NSSize(width: 760, height: 480)
         win.toolbarStyle = .unified
         win.isReleasedWhenClosed = false
+        bindWindowModes(to: win)
         win.contentViewController = NSHostingController(
             rootView: PlayerWindowView(
                 viewModel: viewModel,
@@ -150,12 +154,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return win
     }
 
+    private func bindWindowModes(to win: NSWindow) {
+        windowModeCancellables.removeAll()
+        Publishers.CombineLatest3(
+            viewModel.$isAlwaysOnTop,
+            viewModel.$isBorderlessWindow,
+            viewModel.$layoutMode
+        )
+        .receive(on: RunLoop.main)
+        .sink { [weak self, weak win] onTop, borderless, layoutMode in
+            guard let self, let win else { return }
+            let isMini = (layoutMode == .miniPlayer)
+            win.level = (onTop || isMini) ? .floating : .normal
+            let wantBorderless = borderless || isMini
+            let targetMask: NSWindow.StyleMask = wantBorderless
+                ? [.borderless, .resizable]
+                : [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+            if win.styleMask != targetMask && !win.styleMask.contains(.fullScreen) {
+                win.styleMask = targetMask
+                if !wantBorderless {
+                    win.title = "MacVideoPlayer"
+                }
+            }
+            win.isMovableByWindowBackground = wantBorderless
+            if isMini {
+                if self.preMiniPlayerFrame == nil {
+                    self.preMiniPlayerFrame = win.frame
+                    win.minSize = NSSize(width: 360, height: 202)
+                    win.setContentSize(NSSize(width: 420, height: 236))
+                }
+            } else if let saved = self.preMiniPlayerFrame {
+                self.preMiniPlayerFrame = nil
+                win.minSize = NSSize(width: 760, height: 480)
+                win.setFrame(saved, display: true, animate: false)
+            }
+        }
+        .store(in: &windowModeCancellables)
+    }
+
     private func handleCLIArgumentsIfNeeded() {
         guard !launchArgsHandled else { return }
         launchArgsHandled = true
 
         let args = CommandLine.arguments
         var openPath: String?
+        var openURLArg: String?
         var subPath: String?
         var transcriptPath: String?
         var transcriptQueryArg: String?
@@ -174,6 +217,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var openStudy = false
         var openLibrary = false
         var libraryViewArg: String?
+        var miniPlayerArg = false
+        var alwaysOnTopArg = false
+        var borderlessArg = false
         var openBlindReview = false
         var seedStudyDemo = false
         var studyTabArg: String?
@@ -198,6 +244,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             switch args[idx] {
             case "--open":
                 if idx + 1 < args.count { openPath = args[idx + 1]; idx += 2 } else { idx += 1 }
+            case "--open-url":
+                if idx + 1 < args.count { openURLArg = args[idx + 1]; idx += 2 } else { idx += 1 }
             case "--sub":
                 if idx + 1 < args.count { subPath = args[idx + 1]; idx += 2 } else { idx += 1 }
             case "--transcript":
@@ -236,6 +284,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 openLibrary = true; idx += 1
             case "--library-view":
                 if idx + 1 < args.count { libraryViewArg = args[idx + 1]; idx += 2 } else { idx += 1 }
+            case "--mini-player":
+                miniPlayerArg = true; idx += 1
+            case "--always-on-top":
+                alwaysOnTopArg = true; idx += 1
+            case "--borderless":
+                borderlessArg = true; idx += 1
             case "--study-tab":
                 if idx + 1 < args.count { studyTabArg = args[idx + 1]; idx += 2 } else { idx += 1 }
             case "--study-width":
@@ -275,7 +329,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        let hasSmokeAction = openPath != nil || uiScreenshotOut != nil || exitAfterSec != nil
+        let hasSmokeAction = openPath != nil || openURLArg != nil || uiScreenshotOut != nil || exitAfterSec != nil || openLibrary || miniPlayerArg || alwaysOnTopArg || borderlessArg
         guard hasSmokeAction else { return }
 
         var requestedSize: NSSize?
@@ -345,6 +399,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 while (viewModel.state.status == .loading || viewModel.state.status == .idle) && Date() < loadDeadline {
                     try? await Task.sleep(for: .milliseconds(25))
                 }
+            }
+            if let openURLArg {
+                await viewModel.openNetworkStream(openURLArg)
+                let loadDeadline = Date().addingTimeInterval(4.0)
+                while (viewModel.state.status == .loading || viewModel.state.status == .idle) && Date() < loadDeadline {
+                    try? await Task.sleep(for: .milliseconds(25))
+                }
+            }
+            if alwaysOnTopArg {
+                viewModel.isAlwaysOnTop = true
+            }
+            if borderlessArg {
+                viewModel.isBorderlessWindow = true
+            }
+            if miniPlayerArg {
+                viewModel.toggleMiniPlayer()
             }
             let openMs = Double(DispatchTime.now().uptimeNanoseconds - openT0) / 1_000_000.0
             if seedStudyDemo && viewModel.activeMediaItemID != nil {
@@ -558,10 +628,34 @@ struct MacVideoPlayerApp: App {
             }
 
             CommandMenu("Playback") {
+                Button("Open Network Stream…") {
+                    appDelegate.viewModel.isOpenURLSheetPresented = true
+                }
+                .keyboardShortcut("u", modifiers: [.command])
+
                 Button("Media Library") {
                     appDelegate.viewModel.toggleLibrary()
                 }
                 .keyboardShortcut("l", modifiers: [.command])
+
+                Divider()
+
+                Button(appDelegate.viewModel.layoutMode == .miniPlayer ? "Exit Mini Player" : "Mini Player") {
+                    appDelegate.viewModel.toggleMiniPlayer()
+                }
+                .keyboardShortcut("m", modifiers: [.control, .command])
+
+                Toggle("Always on Top", isOn: Binding(
+                    get: { appDelegate.viewModel.isAlwaysOnTop },
+                    set: { _ in appDelegate.viewModel.toggleAlwaysOnTop() }
+                ))
+                .keyboardShortcut("t", modifiers: [.control, .command])
+
+                Toggle("Borderless Window", isOn: Binding(
+                    get: { appDelegate.viewModel.isBorderlessWindow },
+                    set: { _ in appDelegate.viewModel.toggleBorderlessWindow() }
+                ))
+                .keyboardShortcut("b", modifiers: [.control, .command])
 
                 Divider()
 

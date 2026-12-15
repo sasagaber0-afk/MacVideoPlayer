@@ -171,3 +171,11 @@ MacVideoPlayer/
 - **MediaServices (`MediaLibraryScanner.swift`):** Off-main-actor recursive/incremental cancellable folder scanner.
 - **Persistence (`LibraryRepository.swift`, `AppDatabase.swift` `v9`):** Indexed single-query summaries, safe scan ingestion preserving Gate 6A identity isolation, duplicate grouping, offline marking, and non-destructive `removeMediaFromLibrary`.
 - **PlayerUI (`MediaLibraryView.swift`, `PlayerViewModel+Library.swift`):** Native split/compact UI with Grid/List modes, Courses → Subjects → Lectures sidebar, poster thumbnails via `TimelineThumbnailService`, and Duplicate Inspector.
+
+---
+
+## Phase 10 Additions — Streaming, Networking & Advanced Window Modes
+
+- **Domain (`NetworkStreamModels.swift`, `PlayerDomainModels.swift`):** `NetworkURLValidator` (HTTP/HTTPS/HLS/DASH/RTSP/NAS + credential/token sanitization), `NetworkPlaybackStatus`, `WindowLayoutMode.miniPlayer`, and `M3UPlaylistParser(includeRemoteURLs:)`.
+- **Playback (`LibmpvPlaybackSession.swift`):** Passes `media.url.absoluteString` for remote streams while keeping `tls-verify=yes` enabled.
+- **PlayerUI & App (`OpenNetworkStreamSheetView.swift`, `PlayerViewModel+NetworkAndWindow.swift`, `MacVideoPlayerApp.swift`):** Combine-bound `NSWindow` transitions for Floating Mini Player (`⌃⌘M`), Always-on-Top (`⌃⌘T`), and Borderless (`⌃⌘B`) without recreating `VideoRenderHost`.

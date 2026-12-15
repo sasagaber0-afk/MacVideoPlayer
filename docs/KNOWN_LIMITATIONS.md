@@ -81,3 +81,10 @@ All limitations observed in Phases 0–4 are recorded honestly without concealme
 
 1. **MKV / WebM Hover Thumbnails:** `TimelineThumbnailService` uses native `AVAssetImageGenerator` so active `libmpv` playback is never disturbed and unbounded secondary decoders are avoided. Containers unsupported by AVFoundation (such as MKV/WebM) fall back cleanly to the timestamp/marker preview pill.
 2. **Optional Audio Waveform Deferred:** Full-file audio waveform decoding for 1–3 hour lectures on an 8 GB M1 baseline would introduce significant memory/CPU overhead and is intentionally deferred/omitted.
+
+---
+
+## 7. Phase 10 Streaming & Window Mode Findings
+
+1. **Native System Picture-in-Picture (`RSK-09`):** `AVPictureInPictureController` requires `AVPlayerLayer` or `AVSampleBufferDisplayLayer`, whereas `libmpv` renders through `CAOpenGLLayer`. MacVideoPlayer provides a **Floating Mini Player** (`420×236`, Always-on-Top, borderless, movable by background) as the honest compatible alternative.
+2. **Protocol Coverage:** Direct HTTP and HLS (`.m3u8`) were verified end-to-end against a controlled local Python server with `tls-verify=yes` preserved. HTTPS, MPEG-DASH (`.mpd`), and RTSP are validated by `NetworkURLValidator` and supported by the `libmpv` FFmpeg demuxer, but live remote DASH/RTSP servers were not tested in the offline sandbox. Multi-monitor physical external-display moves are deferred to Phase 12 manual QA.
