@@ -42,6 +42,11 @@ flowchart TD
     Services --> Persistence
 ```
 
+### Phase 6 Persistence & Study Mode Architecture Notes
+- **Stable UUID Media Identity (`MediaIdentityModels`, `MediaFingerprintService`):** Async off-main-actor head/mid/tail 64 KB + byte-length SHA-256 sampling plus `(volumeUUID, fileResourceIDHash)` tracks media across renames/moves without full-file multi-GB hashing (`ADR-004`). Duplicate-copy and replaced-path collisions trigger explicit user resolution instead of silent cross-media merging.
+- **Session Isolation (`activeLoadGeneration` + `WatchedSegmentTracker`):** Rapid media switching cancels stale async fingerprint/load continuations via generation counters, flushes pending resume/watched intervals/notes before replacement, and keeps active playback immune to transient persistence failures (surfacing `persistenceWarningBanner`).
+- **Modular UI (`PlayerViewModel+Study.swift`, `StudyWorkspaceView.swift`, `StudyNotesAndBookmarksViews.swift`, `StudyChaptersAndCardsViews.swift`, `BlindReviewView.swift`, `MediaRelinkSheetView.swift`):** Trailing `.regularMaterial` Study Workspace (`320–560 pt` resizable) and strict non-leaking `BlindReviewSheetView` preserve `VideoRenderHost` across Watch <-> Study transitions without touching `libmpv` from SwiftUI.
+
 ---
 
 ## 3. Playback Abstraction Layer Contract

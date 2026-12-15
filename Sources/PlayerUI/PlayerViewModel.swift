@@ -25,9 +25,12 @@ public final class PlayerViewModel: ObservableObject {
     @Published public var isSubtitleStudioPresented: Bool = false
     @Published public var isVideoStudioPresented: Bool = false
     @Published public var isAudioStudioPresented: Bool = false
+    @Published public var isStudyModePresented: Bool = false
+    @Published public var isBlindReviewPresented: Bool = false
     @Published public var selectedVideoStudioTabRaw: String = "Zoom & Pan"
     @Published public var selectedAudioStudioTabRaw: String = "Equalizer"
     @Published public var isShortcutsPresented: Bool = false
+    @Published public var isTextEditingFocused: Bool = false
     @Published public var subtitleStyle: SubtitleStyle = SubtitleStyle()
     @Published public var subtitlePresets: [SubtitlePreset] = SubtitlePreset.builtInPresets
     @Published public var activeSubtitlePresetID: String?
@@ -44,10 +47,36 @@ public final class PlayerViewModel: ObservableObject {
     @Published public var audioOutputDevices: [AudioOutputDevice] = []
     @Published public var activeAudioOutputDeviceID: String = "auto"
     @Published public var isDiagnosticsPresented: Bool = false
-    @Published public private(set) var recentSessions: [RecentMediaSessionRecord] = []
+    @Published public internal(set) var recentSessions: [RecentMediaSessionRecord] = []
     @Published public private(set) var hudMessage: TransientHUDMessage?
     @Published public private(set) var lastSavedScreenshotURL: URL?
     @Published public var lastErrorBanner: String?
+    @Published public var persistenceWarningBanner: String?
+    // Phase 6 Persistence & Study Mode state (logic in PlayerViewModel+Study.swift)
+    @Published public internal(set) var activeMediaItemID: UUID?
+    @Published public internal(set) var activeMediaItem: MediaItemRecord?
+    @Published public internal(set) var pendingIdentityResolution: MediaResolutionOutcome?
+    @Published public internal(set) var missingMediaItem: MediaItemRecord?
+    @Published public internal(set) var relinkMismatches: [String] = []
+    @Published public var studyWorkspacePreferences: StudyWorkspacePreferences = StudyWorkspacePreferences()
+    @Published public internal(set) var studyBookmarks: [MediaBookmark] = []
+    @Published public internal(set) var studyNotes: [StudyNote] = []
+    @Published public internal(set) var userChapters: [MediaChapter] = []
+    @Published public internal(set) var questionMarkers: [QuestionMarker] = []
+    @Published public internal(set) var flashcards: [Flashcard] = []
+    @Published public internal(set) var reviewQueueItems: [ReviewQueueItem] = []
+    @Published public internal(set) var watchedIntervals: [WatchedInterval] = []
+    @Published public internal(set) var studySessions: [StudySessionRecord] = []
+    @Published public internal(set) var savedABLoops: [ABLoopPresetRecord] = []
+    @Published public internal(set) var stagedABLoop: ABLoopPresetRecord?
+    @Published public internal(set) var activeStudySession: StudySessionRecord?
+    @Published public internal(set) var activeStudyElapsedSeconds: TimeInterval = 0
+    @Published public var isStudyTimerRunning: Bool = false
+    @Published public var blindReviewState: BlindReviewControllerState = BlindReviewControllerState()
+    @Published public var hasUnsavedNoteDraft: Bool = false
+    @Published public var pendingNoteDraftTitle: String = ""
+    @Published public var pendingNoteDraftBody: String = ""
+    @Published public var pendingNoteDraftTimestamp: TimeInterval = 0
     // Phase 3 track state (logic lives in PlayerViewModel+Tracks.swift)
     @Published public internal(set) var sidecarCandidates: [SidecarSubtitleCandidate] = []
     @Published public internal(set) var externalSubtitleSources: [TrackID: SubtitleSourceKind] = [:]
@@ -57,7 +86,8 @@ public final class PlayerViewModel: ObservableObject {
     var sidecarPreferredLanguages: [String] = []
 
     private let engine: any PlaybackEngine
-    let database: AppDatabase?
+    public internal(set) var database: AppDatabase?
+    public let databaseURL: URL?
     var session: (any PlaybackSession)?
     private var activeSecurityAccess: SecurityScopedAccessSession?
     var activeSubtitleAccessSessions: [SecurityScopedAccessSession] = []
@@ -67,16 +97,27 @@ public final class PlayerViewModel: ObservableObject {
     private var hudTask: Task<Void, Never>?
     private var lastPositionPersistUptime: UInt64 = 0
     private var pendingAutoAdvanceForMediaID: UUID?
+    var activeLoadGeneration: UInt64 = 0
+    var currentMediaPlayStartAt: Date?
+    var watchedTracker = WatchedSegmentTracker()
+    var studyTimer = StudySessionTimer()
+    var studyTimerTickTask: Task<Void, Never>?
+    var sleepObserverTokens: [NSObjectProtocol] = []
     private var isShutDown = false
 
     public static let playlistExtensions: Set<String> = ["m3u", "m3u8"]
     public static let subtitleExtensions: Set<String> = ["srt", "vtt", "ass", "ssa"]
 
-    public init(engine: any PlaybackEngine, database: AppDatabase? = nil) {
+    public init(engine: any PlaybackEngine, database: AppDatabase? = nil, databaseURL: URL? = nil) {
         self.engine = engine
         self.database = database
+        self.databaseURL = databaseURL
+        try? database?.finalizeOrphanedActiveStudySessions()
         self.preferences = (try? database?.loadPreferences()) ?? PlayerPreferences()
         self.recentSessions = (try? database?.fetchRecentSessions(limit: 12)) ?? []
+        if let studyPrefs = try? database?.loadStudyWorkspacePreferences() {
+            self.studyWorkspacePreferences = studyPrefs
+        }
         if let vPresets = try? database?.fetchVideoPresets(), !vPresets.isEmpty {
             self.videoPresets = vPresets
         }
@@ -236,9 +277,35 @@ public final class PlayerViewModel: ObservableObject {
 
     private func loadURLIntoSession(_ url: URL, title: String, allowResume: Bool) async {
         lastErrorBanner = nil
+        pendingIdentityResolution = nil
+        missingMediaItem = nil
         pendingAutoAdvanceForMediaID = nil
+        activeLoadGeneration &+= 1
+        let loadGeneration = activeLoadGeneration
+
+        flushStudyStateBeforeMediaSwitch()
+
+        // If a known local path no longer exists on disk, preserve study records and present Missing Media + Relink.
+        if url.isFileURL && !FileManager.default.fileExists(atPath: url.path) {
+            if let (_, locs) = try? database?.fetchAllMediaItemsAndLocations(),
+               let missingLoc = locs.first(where: { $0.urlString == url.standardizedFileURL.absoluteString }),
+               let missingItem = try? database?.fetchMediaItem(id: missingLoc.mediaItemID) {
+                try? database?.markMediaLocationState(mediaItemID: missingItem.id, availability: .missing)
+                missingMediaItem = missingItem
+                activeMediaItemID = nil
+                activeMediaItem = nil
+                clearStudyCollections()
+                lastErrorBanner = "Media file missing: \(url.lastPathComponent). Use Locate & Relink File to preserve all study data."
+                notifyUserActivity(showControls: true)
+                return
+            }
+            lastErrorBanner = PlaybackError.fileNotFound(url.lastPathComponent).localizedDescription
+            notifyUserActivity(showControls: true)
+            return
+        }
+
         _ = await ensureSessionStarted()
-        guard let session else { return }
+        guard loadGeneration == activeLoadGeneration, let session else { return }
 
         persistCurrentPositionIfNeeded(force: true)
 
@@ -247,32 +314,102 @@ public final class PlayerViewModel: ObservableObject {
         activeSecurityAccess = access
         let bookmark = access.makeBookmarkData()
 
-        let descriptor = MediaDescriptor(url: url, title: title)
+        // Async off-main-actor lightweight content fingerprint + volume/resource identifier sampling.
+        var sampledIdentity: MediaFingerprintSample?
+        if url.isFileURL {
+            sampledIdentity = try? await MediaFingerprintService.sample(url: url)
+        }
+        guard loadGeneration == activeLoadGeneration else { return }
+
+        var resolvedMediaID: UUID?
+        if let sample = sampledIdentity, let db = database {
+            do {
+                let outcome = try db.resolveIncomingMedia(url: url, sample: sample)
+                switch outcome {
+                case let .exactMatch(mediaID, needsLocationUpdate):
+                    if needsLocationUpdate {
+                        _ = try? db.relinkMediaItem(
+                            mediaItemID: mediaID,
+                            to: url,
+                            title: nil,
+                            sample: sample,
+                            securityBookmarkData: bookmark
+                        )
+                    } else {
+                        try? db.markMediaLocationState(mediaItemID: mediaID, availability: .available)
+                    }
+                    resolvedMediaID = mediaID
+                case .replacedAtPath, .ambiguousMatch:
+                    // Never silently assign study records when a file is replaced or ambiguous.
+                    pendingIdentityResolution = outcome
+                    resolvedMediaID = nil
+                case let .newMedia(_, freshSample):
+                    let created = try db.createMediaItem(
+                        url: url,
+                        title: title,
+                        sample: freshSample,
+                        securityBookmarkData: bookmark
+                    )
+                    resolvedMediaID = created.id
+                }
+            } catch {
+                persistenceWarningBanner = "Media identity lookup failed: \(error.localizedDescription)"
+            }
+        }
+
+        activeMediaItemID = resolvedMediaID
+        activeMediaItem = resolvedMediaID.flatMap { try? database?.fetchMediaItem(id: $0) }
+        if let resolvedMediaID {
+            loadStudyCollections(for: resolvedMediaID)
+        } else {
+            clearStudyCollections()
+        }
+
+        let descriptor = MediaDescriptor(id: resolvedMediaID ?? UUID(), url: url, title: title)
         do {
             try await session.load(media: descriptor)
+            guard loadGeneration == activeLoadGeneration else { return }
             try? await session.setPlaybackRate(preferences.preferredPlaybackSpeed)
             try? await session.setPitchPreservation(preferences.preservePitch)
             if preferences.rememberVolume {
                 try? await session.setVolume(preferences.defaultVolume)
             }
 
-            if allowResume,
-               preferences.resumePlaybackBehavior,
-               let previous = try? database?.fetchRecentSession(urlString: url.absoluteString),
-               ResumePositionPolicy.shouldResume(position: previous.lastPositionSeconds, duration: previous.durationSeconds) {
-                try? await session.seek(to: previous.lastPositionSeconds, mode: .approximate)
-                showHUD(symbol: "arrow.counterclockwise", text: "Resumed at \(TimecodeFormatter.format(previous.lastPositionSeconds))")
+            if allowResume && preferences.resumePlaybackBehavior {
+                var resumePos: TimeInterval?
+                var resumeDur: TimeInterval = 0
+                if let resolvedMediaID,
+                   let storedResume = try? database?.fetchResumePosition(mediaItemID: resolvedMediaID) {
+                    resumePos = storedResume.positionSec
+                    resumeDur = storedResume.durationSec
+                } else if let previous = try? database?.fetchRecentSession(urlString: url.absoluteString) {
+                    resumePos = previous.lastPositionSeconds
+                    resumeDur = previous.durationSeconds
+                }
+                if let pos = resumePos,
+                   ResumePositionPolicy.shouldResume(position: pos, duration: resumeDur),
+                   loadGeneration == activeLoadGeneration {
+                    try? await session.seek(to: pos, mode: .approximate)
+                    showHUD(symbol: "arrow.counterclockwise", text: "Resumed at \(TimecodeFormatter.format(pos))")
+                }
             }
 
+            guard loadGeneration == activeLoadGeneration else { return }
             await applyTrackState(for: url)
+            guard loadGeneration == activeLoadGeneration else { return }
             await loadVideoStudioState(for: url)
+            guard loadGeneration == activeLoadGeneration else { return }
             await loadAudioStudioState(for: url)
+            guard loadGeneration == activeLoadGeneration else { return }
 
             if let aux = await AVFoundationAuxiliaryInspector.inspectIfSupported(url: url) {
                 auxiliaryInfo = aux
             } else {
                 auxiliaryInfo = nil
             }
+            guard loadGeneration == activeLoadGeneration else { return }
+
+            currentMediaPlayStartAt = Date()
             let record = RecentMediaSessionRecord(
                 urlString: url.absoluteString,
                 title: descriptor.title,
@@ -281,10 +418,15 @@ public final class PlayerViewModel: ObservableObject {
                 lastOpenedAt: Date(),
                 securityBookmarkData: bookmark
             )
-            try? database?.upsertRecentSession(record)
-            recentSessions = (try? database?.fetchRecentSessions(limit: 12)) ?? recentSessions
+            do {
+                try database?.upsertRecentSession(record)
+                recentSessions = (try? database?.fetchRecentSessions(limit: 12)) ?? recentSessions
+            } catch {
+                persistenceWarningBanner = "Could not update recent history: \(error.localizedDescription)"
+            }
             notifyUserActivity(showControls: true)
         } catch {
+            guard loadGeneration == activeLoadGeneration else { return }
             lastErrorBanner = error.localizedDescription
             notifyUserActivity(showControls: true)
         }
@@ -502,6 +644,9 @@ public final class PlayerViewModel: ObservableObject {
             let finalB = max(pointA, pointB)
             try await session?.setABLoop(a: finalA, b: finalB)
             await syncStateFromSession()
+            if finalB > finalA {
+                saveActiveABLoopPreset(startSec: finalA, endSec: finalB)
+            }
             showHUD(symbol: "repeat.circle.fill", text: "Loop \(TimecodeFormatter.format(finalA)) – \(TimecodeFormatter.format(finalB))")
         } catch {
             lastErrorBanner = error.localizedDescription
@@ -552,6 +697,11 @@ public final class PlayerViewModel: ObservableObject {
             NSApp.keyWindow?.toggleFullScreen(nil)
             return
         }
+        if isBlindReviewPresented {
+            isBlindReviewPresented = false
+            scheduleControlsAutoHide()
+            return
+        }
         if isShortcutsPresented {
             isShortcutsPresented = false
             return
@@ -578,6 +728,10 @@ public final class PlayerViewModel: ObservableObject {
         if isAudioStudioPresented {
             isAudioStudioPresented = false
             scheduleControlsAutoHide()
+            return
+        }
+        if isStudyModePresented {
+            toggleStudyMode()
             return
         }
         if isQueuePresented {
@@ -641,6 +795,8 @@ public final class PlayerViewModel: ObservableObject {
               !isSubtitleStudioPresented,
               !isVideoStudioPresented,
               !isAudioStudioPresented,
+              !isStudyModePresented,
+              !isBlindReviewPresented,
               !isShortcutsPresented,
               !isDiagnosticsPresented else {
             return
@@ -656,7 +812,9 @@ public final class PlayerViewModel: ObservableObject {
                 !self.isDelayPopoverPresented &&
                 !self.isSubtitleStudioPresented &&
                 !self.isVideoStudioPresented &&
-                !self.isAudioStudioPresented {
+                !self.isAudioStudioPresented &&
+                !self.isStudyModePresented &&
+                !self.isBlindReviewPresented {
                 self.isControlsVisible = false
             }
         }
@@ -667,16 +825,24 @@ public final class PlayerViewModel: ObservableObject {
         let nextVideo = (target == .video) ? !isVideoStudioPresented : false
         let nextAudio = (target == .audio) ? !isAudioStudioPresented : false
         let nextQueue = (target == .queue) ? !isQueuePresented : false
+        let nextStudy = (target == .study) ? !isStudyModePresented : false
+
+        if isStudyModePresented && !nextStudy {
+            saveUnsavedNoteDraftIfNeeded()
+        }
 
         isSubtitleStudioPresented = nextSubtitle
         isVideoStudioPresented = nextVideo
         isAudioStudioPresented = nextAudio
         isQueuePresented = nextQueue
+        isStudyModePresented = nextStudy
+        studyWorkspacePreferences.isStudyModeEnabled = nextStudy
+        try? database?.saveStudyWorkspacePreferences(studyWorkspacePreferences)
 
         if nextAudio {
             Task { await refreshAudioOutputDevices() }
         }
-        if !nextSubtitle && !nextVideo && !nextAudio && !nextQueue {
+        if !nextSubtitle && !nextVideo && !nextAudio && !nextQueue && !nextStudy {
             scheduleControlsAutoHide()
         } else {
             hideControlsTask?.cancel()
@@ -689,6 +855,7 @@ public final class PlayerViewModel: ObservableObject {
         case video
         case audio
         case queue
+        case study
     }
 
     @discardableResult
@@ -764,8 +931,12 @@ public final class PlayerViewModel: ObservableObject {
         hideControlsTask = nil
         hudTask?.cancel()
         hudTask = nil
+        studyTimerTickTask?.cancel()
+        studyTimerTickTask = nil
+        removeSleepObservers()
 
         persistCurrentPositionIfNeeded(force: true)
+        flushStudyStateBeforeMediaSwitch()
         if preferences.rememberVolume {
             preferences.defaultVolume = state.volume
             persistPreferences()
@@ -799,24 +970,54 @@ public final class PlayerViewModel: ObservableObject {
         }
     }
 
-    private func persistCurrentPositionIfNeeded(force: Bool) {
+    func persistCurrentPositionIfNeeded(force: Bool) {
         guard let media = state.media else { return }
         let now = DispatchTime.now().uptimeNanoseconds
         if !force && now - lastPositionPersistUptime < 5_000_000_000 { // max once every 5s during playback
             return
         }
         lastPositionPersistUptime = now
-        let pos = state.status == .ended ? 0 : state.currentTime
+        let pos = state.status == .ended ? 0 : StudyTimestampValidator.sanitize(state.currentTime)
+        let dur = StudyTimestampValidator.sanitize(state.duration)
         let record = RecentMediaSessionRecord(
             urlString: media.url.absoluteString,
             title: media.title,
             lastPositionSeconds: pos,
-            durationSeconds: state.duration,
+            durationSeconds: dur,
             lastOpenedAt: Date(),
             securityBookmarkData: activeSecurityAccess?.makeBookmarkData()
         )
-        try? database?.upsertRecentSession(record)
-        recentSessions = (try? database?.fetchRecentSessions(limit: 12)) ?? recentSessions
+        do {
+            try database?.upsertRecentSession(record)
+            if let activeID = activeMediaItemID {
+                let completed = state.status == .ended || ResumePositionRecord.evaluateCompletion(position: pos, duration: dur)
+                let resumeRec = ResumePositionRecord(
+                    mediaItemID: activeID,
+                    positionSec: pos,
+                    durationSec: dur,
+                    isCompleted: completed,
+                    updatedAt: Date()
+                )
+                try database?.saveResumePosition(resumeRec)
+                try database?.replaceWatchedIntervals(watchedTracker.currentIntervalsIncludingOpen, for: activeID)
+                watchedIntervals = watchedTracker.currentIntervalsIncludingOpen
+                if force, let startAt = currentMediaPlayStartAt {
+                    let history = PlaybackHistoryEntry(
+                        mediaItemID: activeID,
+                        startedAt: startAt,
+                        endedAt: Date(),
+                        watchedSeconds: watchedTracker.uniqueWatchedSeconds,
+                        completed: completed
+                    )
+                    try database?.recordPlaybackHistory(history)
+                }
+            }
+            recentSessions = (try? database?.fetchRecentSessions(limit: 12)) ?? recentSessions
+            persistenceWarningBanner = nil
+        } catch {
+            // Never interrupt active playback if persistence temporarily fails; surface a clear recoverable warning.
+            persistenceWarningBanner = "Progress save failed: \(error.localizedDescription)"
+        }
     }
 
     private func startObserving(session: any PlaybackSession) {
@@ -827,6 +1028,7 @@ public final class PlayerViewModel: ObservableObject {
                     guard !Task.isCancelled, let self else { break }
                     let prevStatus = self.state.status
                     self.state = newState
+                    self.recordWatchedPlaybackTick(newState: newState)
                     if let currentIdx = self.queue.currentIndex,
                        self.queue.items.indices.contains(currentIdx),
                        newState.duration > 0,
@@ -848,9 +1050,15 @@ public final class PlayerViewModel: ObservableObject {
                         self.isControlsVisible = true
                         if prevStatus != newState.status {
                             self.persistCurrentPositionIfNeeded(force: true)
+                            if self.isStudyTimerRunning && !self.studyWorkspacePreferences.timerContinuesDuringVideoPause {
+                                self.pauseStudyTimerForVideoPauseIfNeeded()
+                            }
                         }
                     } else if prevStatus != .playing && newState.status == .playing {
                         self.scheduleControlsAutoHide()
+                        if self.activeStudySession != nil && !self.isStudyTimerRunning && !self.studyWorkspacePreferences.timerContinuesDuringVideoPause {
+                            self.resumeStudyTimerFromVideoResumeIfNeeded()
+                        }
                     }
                     if newState.status == .playing {
                         self.persistCurrentPositionIfNeeded(force: false)

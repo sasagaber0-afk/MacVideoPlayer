@@ -476,7 +476,7 @@ final class DomainAndPersistenceTests: XCTestCase {
         }
 
         let v5 = try AppDatabase.openOnDisk(at: dbURL)
-        XCTAssertEqual(try v5.schemaVersionCount(), 5)
+        XCTAssertGreaterThanOrEqual(try v5.schemaVersionCount(), 6)
         XCTAssertEqual(try v5.fetchTrackPreference(mediaKey: "file:///tmp/vid.mp4")?.subtitleDelay, 0.25)
         XCTAssertEqual(try v5.fetchVideoSubtitleStyle(mediaKey: "file:///tmp/vid.mp4")?.style.fontSize, 54)
 

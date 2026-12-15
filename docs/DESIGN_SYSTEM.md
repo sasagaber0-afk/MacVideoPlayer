@@ -103,12 +103,13 @@ Use native system typography (`Font.system(...)`). Custom fonts are strictly sco
 - **Subtitle Studio Inspector (`SubtitleStudioView`, 340 pt trailing panel):** Uses native `.regularMaterial` inspector chrome (never stacked floating glass over dense controls) with segmented tabs (`Presets`, `Text`, `Outline & Bg`, `Layout & Dual`) keeping the video canvas live on the left in both Light and Dark appearances.
 - **Video Studio & Audio Studio Inspectors (`VideoStudioView`, `AudioStudioView`, 340 pt trailing panels):** Match the exact `.regularMaterial` inspector width and segmented tab hierarchy (`Zoom & Pan`, `Transform`, `Image`, `Presets` for Video Studio; `Equalizer`, `DSP & Channels`, `Presets`, `Output` for Audio Studio) with live canvas preview and a top-trailing floating `.mvpGlassSurface` Zoom Badge (`canvas.zoomBadge`) when zoomed or panned.
 
-### 3.2 Study Workspace Mode
+### 3.2 Study Workspace Mode (Phase 6 Implemented)
 
-- Video canvas remains anchored at primary visual scale (`>= 55%` window width in split view).
-- Resizable trailing inspector / split pane using clean solid/system-material background with segmented tabs: `Transcript` | `Notes` | `Chapters & Markers` | `Flashcards`.
-- Study session timer pill in toolbar (not overlapping video subtitles).
-- Subtitle overlay stays clear of floating bottom transport bar via dynamic bottom margin inset when controls are visible.
+- Video canvas remains anchored at primary visual scale with Watch Mode cleanly untouched when toggled off.
+- Resizable trailing `StudyWorkspaceView` inspector (`320–560 pt` via interactive divider) using clean `.regularMaterial` background (never stacked floating glass over dense notes/lists) with segmented tabs: `Notes` | `Bookmarks` | `Chapters` | `Q & Cards` | `Review`.
+- Distinct, non-conflated progress strip displays **Unique Watched %** (`WatchedSegmentTracker`) alongside **Study Session Time** (`StudySessionTimer`) and Start/Pause/End controls.
+- `BlindReviewSheetView` keeps concealed answers completely absent from both the rendered view tree and VoiceOver accessibility tree until the user explicitly triggers Reveal (`Return`).
+- Text editors/fields in `StudyWorkspaceView` track focus via `PlayerViewModel.isTextEditingFocused` so plain-key playback shortcuts (`Space`, arrows, `L`, `M`, `S`, `H`, `F`) are automatically disabled while typing study notes.
 
 ---
 

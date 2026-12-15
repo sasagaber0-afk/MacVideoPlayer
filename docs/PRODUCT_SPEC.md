@@ -1,7 +1,7 @@
 # MacVideoPlayer — Product Specification
 
-**Status:** Phase 0 Baseline (Pending Gate 0 Approval)  
-**Platform:** Native macOS Desktop Application (Apple Silicon primary; Intel support TBD at Gate 0)  
+**Status:** Active Development — Phases 0–5 Approved (Gate 5 Conditional -> Phase 12 Manual DSP QA); Phase 6 Complete Pending Gate 6 Review  
+**Platform:** Native macOS Desktop Application (`arm64` Apple Silicon; `macOS 26.0+` / `MacVideoPlayer` v0.6.0)  
 **Minimum macOS Target:** Recommended macOS 26+ (native Liquid Glass baseline; evaluated on macOS 27.2.1)  
 **AI Scope:** Explicitly Zero AI in the current product
 

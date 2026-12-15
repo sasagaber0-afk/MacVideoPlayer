@@ -35,25 +35,58 @@ public struct RecentMediaSessionRecord: Codable, FetchableRecord, PersistableRec
 public final class AppDatabase: @unchecked Sendable {
     public let dbWriter: any DatabaseWriter
 
-    /// - Parameter migrateUpTo: Stops after the named migration. Used only by migration-upgrade tests
-    ///   to build a genuine older-schema database before reopening it with the full migrator.
-    public init(_ dbWriter: any DatabaseWriter, migrateUpTo target: String? = nil) throws {
+    public init(
+        _ dbWriter: any DatabaseWriter,
+        migrateUpTo target: String? = nil,
+        preMigrationBackupURL: URL? = nil,
+        testMigrationInjection: (@Sendable (inout DatabaseMigrator) -> Void)? = nil
+    ) throws {
         self.dbWriter = dbWriter
+        var effectiveMigrator = Self.migrator
+        if let testMigrationInjection {
+            testMigrationInjection(&effectiveMigrator)
+        }
+        if let preMigrationBackupURL {
+            let needsMigration = try dbWriter.read { db in
+                !(try effectiveMigrator.hasCompletedMigrations(db))
+            }
+            if needsMigration {
+                try FileManager.default.createDirectory(
+                    at: preMigrationBackupURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                let backupQueue = try DatabaseQueue(path: preMigrationBackupURL.path)
+                try dbWriter.backup(to: backupQueue)
+            }
+        }
         if let target {
-            try Self.migrator.migrate(dbWriter, upTo: target)
+            try effectiveMigrator.migrate(dbWriter, upTo: target)
         } else {
-            try Self.migrator.migrate(dbWriter)
+            try effectiveMigrator.migrate(dbWriter)
         }
     }
 
-    public static func openOnDisk(at url: URL, migrateUpTo target: String? = nil) throws -> AppDatabase {
+    public static func openOnDisk(
+        at url: URL,
+        migrateUpTo target: String? = nil,
+        createPreMigrationBackup: Bool = true
+    ) throws -> AppDatabase {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let existedBefore = FileManager.default.fileExists(atPath: url.path)
         var config = Configuration()
         config.prepareDatabase { db in
             try db.execute(sql: "PRAGMA foreign_keys = ON")
         }
         let pool = try DatabasePool(path: url.path, configuration: config)
-        return try AppDatabase(pool, migrateUpTo: target)
+        var backupURL: URL?
+        if existedBefore && createPreMigrationBackup && target == nil {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime]
+            let stamp = formatter.string(from: Date()).replacingOccurrences(of: ":", with: "-")
+            let backupsDir = url.deletingLastPathComponent().appendingPathComponent("Backups", isDirectory: true)
+            backupURL = backupsDir.appendingPathComponent("pre-migration-\(stamp)-\(UUID().uuidString.prefix(6)).sqlite")
+        }
+        return try AppDatabase(pool, migrateUpTo: target, preMigrationBackupURL: backupURL)
     }
 
     public static func makeInMemory() throws -> AppDatabase {
@@ -63,6 +96,34 @@ public final class AppDatabase: @unchecked Sendable {
         }
         let queue = try DatabaseQueue(configuration: config)
         return try AppDatabase(queue)
+    }
+
+    public func backupSQLiteSnapshot(to destinationURL: URL) throws {
+        try FileManager.default.createDirectory(
+            at: destinationURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        if FileManager.default.fileExists(atPath: destinationURL.path) {
+            try FileManager.default.removeItem(at: destinationURL)
+        }
+        let destQueue = try DatabaseQueue(path: destinationURL.path)
+        try dbWriter.backup(to: destQueue)
+        try destQueue.writeWithoutTransaction { db in
+            try db.execute(sql: "PRAGMA journal_mode = DELETE")
+        }
+        try destQueue.close()
+    }
+
+    public func verifyIntegrity() throws -> Bool {
+        try dbWriter.read { db in
+            let integrity = try String.fetchOne(db, sql: "PRAGMA integrity_check") ?? "error"
+            let fkViolations = try Row.fetchAll(db, sql: "PRAGMA foreign_key_check")
+            return integrity.lowercased() == "ok" && fkViolations.isEmpty
+        }
+    }
+
+    public func close() throws {
+        try dbWriter.close()
     }
 
     public static var defaultDatabaseURL: URL {
@@ -220,6 +281,299 @@ public final class AppDatabase: @unchecked Sendable {
                     sql: "INSERT INTO audio_presets (id, name, isBuiltIn, stateJSON, updatedAt) VALUES (?, ?, 1, ?, ?)",
                     arguments: [preset.id, preset.name, json, preset.updatedAt]
                 )
+            }
+        }
+
+        migrator.registerMigration("v6_phase6_study_foundation") { db in
+            try db.create(table: "media_items") { t in
+                t.column("id", .text).primaryKey()
+                t.column("title", .text).notNull()
+                t.column("contentFingerprint", .text)
+                t.column("fileSizeBytes", .integer)
+                t.column("modifiedAt", .datetime)
+                t.column("isLibraryMember", .boolean).notNull().defaults(to: false)
+                t.column("isFavorite", .boolean).notNull().defaults(to: false)
+                t.column("createdAt", .datetime).notNull()
+                t.column("updatedAt", .datetime).notNull()
+            }
+            try db.create(index: "idx_media_items_fingerprint", on: "media_items", columns: ["contentFingerprint"])
+
+            try db.create(table: "media_locations") { t in
+                t.column("id", .text).primaryKey()
+                t.column("mediaItemID", .text).notNull().references("media_items", onDelete: .cascade)
+                t.column("urlString", .text).notNull().unique()
+                t.column("volumeUUID", .text)
+                t.column("fileResourceIDHash", .text)
+                t.column("relativePath", .text)
+                t.column("securityBookmarkData", .blob)
+                t.column("availabilityState", .text).notNull().defaults(to: "available")
+                t.column("lastVerifiedAt", .datetime).notNull()
+                t.column("isPrimary", .boolean).notNull().defaults(to: true)
+            }
+            try db.create(index: "idx_media_locations_item_primary", on: "media_locations", columns: ["mediaItemID", "isPrimary"])
+
+            try db.create(table: "media_key_aliases") { t in
+                t.column("legacyMediaKey", .text).primaryKey()
+                t.column("mediaItemID", .text).notNull().references("media_items", onDelete: .cascade)
+                t.column("updatedAt", .datetime).notNull()
+            }
+            try db.create(index: "idx_media_key_aliases_item", on: "media_key_aliases", columns: ["mediaItemID"])
+
+            try db.create(table: "resume_positions") { t in
+                t.column("mediaItemID", .text).primaryKey().references("media_items", onDelete: .cascade)
+                t.column("positionSec", .double).notNull().defaults(to: 0)
+                t.column("durationSec", .double).notNull().defaults(to: 0)
+                t.column("isCompleted", .boolean).notNull().defaults(to: false)
+                t.column("updatedAt", .datetime).notNull()
+            }
+            try db.create(index: "idx_resume_positions_updated", on: "resume_positions", columns: ["updatedAt"])
+
+            try db.create(table: "playback_history") { t in
+                t.column("id", .text).primaryKey()
+                t.column("mediaItemID", .text).notNull().references("media_items", onDelete: .cascade)
+                t.column("startedAt", .datetime).notNull()
+                t.column("endedAt", .datetime).notNull()
+                t.column("watchedSeconds", .double).notNull().defaults(to: 0)
+                t.column("completed", .boolean).notNull().defaults(to: false)
+            }
+            try db.create(index: "idx_playback_history_item_started", on: "playback_history", columns: ["mediaItemID", "startedAt"])
+
+            try db.create(table: "media_bookmarks") { t in
+                t.column("id", .text).primaryKey()
+                t.column("mediaItemID", .text).notNull().references("media_items", onDelete: .cascade)
+                t.column("timestampSec", .double).notNull()
+                t.column("title", .text).notNull()
+                t.column("details", .text).notNull().defaults(to: "")
+                t.column("category", .text).notNull().defaults(to: "General")
+                t.column("colorToken", .text).notNull().defaults(to: "blue")
+                t.column("createdAt", .datetime).notNull()
+                t.column("updatedAt", .datetime).notNull()
+            }
+            try db.create(index: "idx_media_bookmarks_item_time", on: "media_bookmarks", columns: ["mediaItemID", "timestampSec"])
+
+            try db.create(table: "media_chapters") { t in
+                t.column("id", .text).primaryKey()
+                t.column("mediaItemID", .text).notNull().references("media_items", onDelete: .cascade)
+                t.column("source", .text).notNull().defaults(to: "user")
+                t.column("title", .text).notNull()
+                t.column("startSec", .double).notNull()
+                t.column("endSec", .double)
+                t.column("sortOrder", .integer).notNull().defaults(to: 0)
+                t.column("isHidden", .boolean).notNull().defaults(to: false)
+            }
+            try db.create(index: "idx_media_chapters_item_start", on: "media_chapters", columns: ["mediaItemID", "startSec"])
+
+            try db.create(table: "study_notes") { t in
+                t.column("id", .text).primaryKey()
+                t.column("mediaItemID", .text).notNull().references("media_items", onDelete: .cascade)
+                t.column("timestampSec", .double).notNull()
+                t.column("endTimestampSec", .double)
+                t.column("title", .text).notNull().defaults(to: "")
+                t.column("bodyMarkdown", .text).notNull()
+                t.column("category", .text).notNull().defaults(to: "Lecture")
+                t.column("tagsJSON", .text).notNull().defaults(to: "[]")
+                t.column("colorToken", .text).notNull().defaults(to: "slate")
+                t.column("chapterID", .text).references("media_chapters", onDelete: .setNull)
+                t.column("bookmarkID", .text).references("media_bookmarks", onDelete: .setNull)
+                t.column("transcriptSegmentID", .text)
+                t.column("createdAt", .datetime).notNull()
+                t.column("updatedAt", .datetime).notNull()
+            }
+            try db.create(index: "idx_study_notes_item_time", on: "study_notes", columns: ["mediaItemID", "timestampSec"])
+
+            // FTS5 Unicode61 index synchronized by triggers for multilingual Arabic/English note search.
+            try db.execute(sql: """
+                CREATE VIRTUAL TABLE study_notes_fts USING fts5(
+                    title,
+                    bodyMarkdown,
+                    category,
+                    tagsJSON,
+                    content='study_notes',
+                    content_rowid='rowid',
+                    tokenize='unicode61'
+                );
+                CREATE TRIGGER study_notes_ai AFTER INSERT ON study_notes BEGIN
+                    INSERT INTO study_notes_fts(rowid, title, bodyMarkdown, category, tagsJSON)
+                    VALUES (new.rowid, new.title, new.bodyMarkdown, new.category, new.tagsJSON);
+                END;
+                CREATE TRIGGER study_notes_ad AFTER DELETE ON study_notes BEGIN
+                    INSERT INTO study_notes_fts(study_notes_fts, rowid, title, bodyMarkdown, category, tagsJSON)
+                    VALUES('delete', old.rowid, old.title, old.bodyMarkdown, old.category, old.tagsJSON);
+                END;
+                CREATE TRIGGER study_notes_au AFTER UPDATE ON study_notes BEGIN
+                    INSERT INTO study_notes_fts(study_notes_fts, rowid, title, bodyMarkdown, category, tagsJSON)
+                    VALUES('delete', old.rowid, old.title, old.bodyMarkdown, old.category, old.tagsJSON);
+                    INSERT INTO study_notes_fts(rowid, title, bodyMarkdown, category, tagsJSON)
+                    VALUES (new.rowid, new.title, new.bodyMarkdown, new.category, new.tagsJSON);
+                END;
+            """)
+
+            try db.create(table: "question_markers") { t in
+                t.column("id", .text).primaryKey()
+                t.column("mediaItemID", .text).notNull().references("media_items", onDelete: .cascade)
+                t.column("timestampSec", .double).notNull()
+                t.column("promptText", .text).notNull()
+                t.column("answerText", .text).notNull().defaults(to: "")
+                t.column("explanationText", .text).notNull().defaults(to: "")
+                t.column("markerKind", .text).notNull().defaults(to: "question")
+                t.column("status", .text).notNull().defaults(to: "unresolved")
+                t.column("category", .text).notNull().defaults(to: "Review")
+                t.column("tagsJSON", .text).notNull().defaults(to: "[]")
+                t.column("createdAt", .datetime).notNull()
+                t.column("updatedAt", .datetime).notNull()
+            }
+            try db.create(index: "idx_question_markers_item_time", on: "question_markers", columns: ["mediaItemID", "timestampSec"])
+
+            try db.create(table: "flashcards") { t in
+                t.column("id", .text).primaryKey()
+                t.column("mediaItemID", .text).notNull().references("media_items", onDelete: .cascade)
+                t.column("transcriptSegmentID", .text)
+                t.column("timestampSec", .double).notNull()
+                t.column("frontText", .text).notNull()
+                t.column("backText", .text).notNull()
+                t.column("category", .text).notNull().defaults(to: "Active Recall")
+                t.column("tagsJSON", .text).notNull().defaults(to: "[]")
+                t.column("reviewStatus", .text).notNull().defaults(to: "unresolved")
+                t.column("blindReviewDefaultHidden", .boolean).notNull().defaults(to: true)
+                t.column("createdAt", .datetime).notNull()
+                t.column("updatedAt", .datetime).notNull()
+            }
+            try db.create(index: "idx_flashcards_item_time", on: "flashcards", columns: ["mediaItemID", "timestampSec"])
+
+            try db.create(table: "review_queue_items") { t in
+                t.column("id", .text).primaryKey()
+                t.column("mediaItemID", .text).notNull().references("media_items", onDelete: .cascade)
+                t.column("targetKind", .text).notNull()
+                t.column("targetID", .text).notNull()
+                t.column("status", .text).notNull().defaults(to: "pending")
+                t.column("priorityOrder", .integer).notNull().defaults(to: 0)
+                t.column("dueDate", .datetime)
+                t.column("lastReviewedAt", .datetime)
+                t.column("reviewCount", .integer).notNull().defaults(to: 0)
+                t.column("createdAt", .datetime).notNull()
+                t.column("updatedAt", .datetime).notNull()
+                t.uniqueKey(["mediaItemID", "targetKind", "targetID"])
+            }
+            try db.create(index: "idx_review_queue_status_priority", on: "review_queue_items", columns: ["status", "priorityOrder", "dueDate"])
+
+            try db.create(table: "watched_intervals") { t in
+                t.column("id", .text).primaryKey()
+                t.column("mediaItemID", .text).notNull().references("media_items", onDelete: .cascade)
+                t.column("startSec", .double).notNull()
+                t.column("endSec", .double).notNull()
+                t.column("updatedAt", .datetime).notNull()
+            }
+            try db.create(index: "idx_watched_intervals_item_start", on: "watched_intervals", columns: ["mediaItemID", "startSec"])
+
+            try db.create(table: "study_sessions") { t in
+                t.column("id", .text).primaryKey()
+                t.column("mediaItemID", .text).notNull().references("media_items", onDelete: .cascade)
+                t.column("startedAt", .datetime).notNull()
+                t.column("endedAt", .datetime)
+                t.column("activeSeconds", .double).notNull().defaults(to: 0)
+                t.column("notesCreatedCount", .integer).notNull().defaults(to: 0)
+                t.column("flashcardsReviewedCount", .integer).notNull().defaults(to: 0)
+                t.column("isActive", .boolean).notNull().defaults(to: false)
+            }
+            try db.create(index: "idx_study_sessions_item_started", on: "study_sessions", columns: ["mediaItemID", "startedAt"])
+
+            try db.create(table: "ab_loop_presets") { t in
+                t.column("id", .text).primaryKey()
+                t.column("mediaItemID", .text).notNull().references("media_items", onDelete: .cascade)
+                t.column("label", .text).notNull()
+                t.column("startSec", .double).notNull()
+                t.column("endSec", .double).notNull()
+                t.column("createdAt", .datetime).notNull()
+            }
+            try db.create(index: "idx_ab_loop_presets_item", on: "ab_loop_presets", columns: ["mediaItemID"])
+
+            // Non-destructively reconcile Phase 1-5 path-keyed records into UUID MediaItem + MediaLocation rows.
+            var keyToUUID: [String: String] = [:]
+            let recentRows = try Row.fetchAll(db, sql: "SELECT * FROM recent_media_sessions ORDER BY lastOpenedAt DESC")
+            for row in recentRows {
+                guard let urlStr: String = row["urlString"],
+                      let title: String = row["title"] else { continue }
+                let itemID = UUID().uuidString
+                keyToUUID[urlStr] = itemID
+                let pos: Double = row["lastPositionSeconds"] ?? 0
+                let dur: Double = row["durationSeconds"] ?? 0
+                let lastOpened: Date = row["lastOpenedAt"] ?? Date()
+                let bookmark: Data? = row["securityBookmarkData"]
+
+                try db.execute(
+                    sql: """
+                    INSERT INTO media_items (id, title, isLibraryMember, isFavorite, createdAt, updatedAt)
+                    VALUES (?, ?, 0, 0, ?, ?)
+                    """,
+                    arguments: [itemID, title, lastOpened, lastOpened]
+                )
+                try db.execute(
+                    sql: """
+                    INSERT INTO media_locations (id, mediaItemID, urlString, securityBookmarkData, availabilityState, lastVerifiedAt, isPrimary)
+                    VALUES (?, ?, ?, ?, 'available', ?, 1)
+                    """,
+                    arguments: [UUID().uuidString, itemID, urlStr, bookmark, lastOpened]
+                )
+                try db.execute(
+                    sql: """
+                    INSERT INTO media_key_aliases (legacyMediaKey, mediaItemID, updatedAt)
+                    VALUES (?, ?, ?)
+                    """,
+                    arguments: [urlStr, itemID, lastOpened]
+                )
+                if pos > 0 || dur > 0 {
+                    let completed = dur > 10.0 && pos >= dur * 0.95
+                    try db.execute(
+                        sql: """
+                        INSERT INTO resume_positions (mediaItemID, positionSec, durationSec, isCompleted, updatedAt)
+                        VALUES (?, ?, ?, ?, ?)
+                        """,
+                        arguments: [itemID, max(0, pos), max(0, dur), completed, lastOpened]
+                    )
+                }
+            }
+
+            // Reconcile any mediaKeys present only in Phase 3-5 per-media preference tables.
+            let legacyTables = [
+                "media_track_preferences",
+                "video_subtitle_styles",
+                "video_studio_preferences",
+                "audio_studio_preferences"
+            ]
+            for table in legacyTables {
+                let rows = try Row.fetchAll(db, sql: "SELECT mediaKey, updatedAt FROM \(table)")
+                for row in rows {
+                    guard let key: String = row["mediaKey"], keyToUUID[key] == nil else { continue }
+                    let itemID = UUID().uuidString
+                    keyToUUID[key] = itemID
+                    let updated: Date = row["updatedAt"] ?? Date()
+                    let parsedTitle = URL(string: key)?.lastPathComponent ?? key
+                    let trackSize: Int64? = table == "media_track_preferences"
+                        ? try Int64.fetchOne(db, sql: "SELECT fileSize FROM media_track_preferences WHERE mediaKey = ?", arguments: [key])
+                        : nil
+
+                    try db.execute(
+                        sql: """
+                        INSERT INTO media_items (id, title, fileSizeBytes, isLibraryMember, isFavorite, createdAt, updatedAt)
+                        VALUES (?, ?, ?, 0, 0, ?, ?)
+                        """,
+                        arguments: [itemID, parsedTitle, trackSize, updated, updated]
+                    )
+                    try db.execute(
+                        sql: """
+                        INSERT INTO media_locations (id, mediaItemID, urlString, availabilityState, lastVerifiedAt, isPrimary)
+                        VALUES (?, ?, ?, 'available', ?, 1)
+                        """,
+                        arguments: [UUID().uuidString, itemID, key, updated]
+                    )
+                    try db.execute(
+                        sql: """
+                        INSERT INTO media_key_aliases (legacyMediaKey, mediaItemID, updatedAt)
+                        VALUES (?, ?, ?)
+                        """,
+                        arguments: [key, itemID, updated]
+                    )
+                }
             }
         }
 

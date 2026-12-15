@@ -105,7 +105,9 @@ erDiagram
 
 ## 5. Backup, Export & Restore Format
 
-- **Full backup bundle (`.mvpbak` / ZIP directory):**
-  - `manifest.json` (schema version, app version, export timestamp, checksums).
-  - Consistent SQLite snapshot (`GRDB Database.backup(to:)`) excluding regenerable `ThumbnailCacheEntry` image blobs.
-- **Portable study export:** Markdown (`.md`) and structured JSON export for Notes, Bookmarks, Chapters, Flashcards, and Question Markers per video or per Collection.
+- **Full backup bundle (`.mvpbak` directory bundle):**
+  - `manifest.json` (`formatVersion`, `schemaMigrationCount`, `appVersion`, `createdAt`, `sqliteSHA256`, `includesMediaFiles: false`).
+  - Single-file `DELETE`-journal SQLite snapshot produced online under WAL via `DatabaseWriter.backup(to:)`, excluding original media/subtitle files and regenerable caches.
+  - Restore validates manifest, schema version bounds, SHA-256 checksum, `PRAGMA integrity_check`, and `PRAGMA foreign_key_check`, takes an automatic pre-restore recovery snapshot (`Backups/pre-restore-*.sqlite`), closes active pools (`AppDatabase.close()`), and restores atomically with automatic rollback on failure (`ADR-005`).
+- **Pre-migration safety (`v6_phase6_study_foundation`):** Existing on-disk databases automatically receive a `Backups/pre-migration-*.sqlite` GRDB online snapshot before any unapplied migration executes. `v6` adds `media_items`, `media_locations`, `media_key_aliases`, `resume_positions`, `playback_history`, `media_bookmarks`, `media_chapters`, `study_notes`, `study_notes_fts` (FTS5 `unicode61`), `question_markers`, `flashcards`, `review_queue_items`, `watched_intervals`, `study_sessions`, and `ab_loop_presets`, while migrating Phase 1–5 `recent_media_sessions` and preference keys non-destructively.
+- **Portable study export:** Markdown (`.md`), UTF-8 Plain Text (`.txt`), RFC-4180 CSV (`.csv` with UTF-8 BOM + spreadsheet formula-injection neutralization), and structured JSON (`.json`) for Notes and Bookmarks without leaking private absolute paths by default.

@@ -75,17 +75,19 @@ public struct FloatingTransportBarView: View {
             HStack(spacing: MVPDesignTokens.Spacing.sm) {
                 // Primary Transport Group
                 HStack(spacing: MVPDesignTokens.Spacing.xs) {
-                    Button {
-                        Task { await viewModel.previousItem() }
-                    } label: {
-                        Image(systemName: "backward.end.fill")
-                            .frame(width: MVPDesignTokens.HitTarget.secondaryButtonSize, height: MVPDesignTokens.HitTarget.secondaryButtonSize)
+                    if viewModel.canvasSize.width >= 540 || viewModel.queue.items.count > 1 {
+                        Button {
+                            Task { await viewModel.previousItem() }
+                        } label: {
+                            Image(systemName: "backward.end.fill")
+                                .frame(width: MVPDesignTokens.HitTarget.secondaryButtonSize, height: MVPDesignTokens.HitTarget.secondaryButtonSize)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!viewModel.queue.hasPrevious)
+                        .help("Previous Item")
+                        .accessibilityIdentifier("player.previousButton")
+                        .accessibilityLabel("Previous Item")
                     }
-                    .buttonStyle(.plain)
-                    .disabled(!viewModel.queue.hasPrevious)
-                    .help("Previous Item")
-                    .accessibilityIdentifier("player.previousButton")
-                    .accessibilityLabel("Previous Item")
 
                     Button {
                         Task { await viewModel.seekShort(forward: false) }
@@ -121,17 +123,19 @@ public struct FloatingTransportBarView: View {
                     .accessibilityIdentifier("player.seekForwardButton")
                     .accessibilityLabel("Seek Forward \(Int(shortInterval)) Seconds")
 
-                    Button {
-                        Task { await viewModel.nextItem(manual: true) }
-                    } label: {
-                        Image(systemName: "forward.end.fill")
-                            .frame(width: MVPDesignTokens.HitTarget.secondaryButtonSize, height: MVPDesignTokens.HitTarget.secondaryButtonSize)
+                    if viewModel.canvasSize.width >= 540 || viewModel.queue.items.count > 1 {
+                        Button {
+                            Task { await viewModel.nextItem(manual: true) }
+                        } label: {
+                            Image(systemName: "forward.end.fill")
+                                .frame(width: MVPDesignTokens.HitTarget.secondaryButtonSize, height: MVPDesignTokens.HitTarget.secondaryButtonSize)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!viewModel.queue.hasNext)
+                        .help("Next Item")
+                        .accessibilityIdentifier("player.nextButton")
+                        .accessibilityLabel("Next Item")
                     }
-                    .buttonStyle(.plain)
-                    .disabled(!viewModel.queue.hasNext)
-                    .help("Next Item")
-                    .accessibilityIdentifier("player.nextButton")
-                    .accessibilityLabel("Next Item")
                 }
 
                 Divider().frame(height: 16)
@@ -149,17 +153,19 @@ public struct FloatingTransportBarView: View {
                     .accessibilityIdentifier("player.muteButton")
                     .accessibilityLabel(state.isMuted ? "Unmute" : "Mute")
 
-                    Slider(
-                        value: Binding(
-                            get: { state.volume },
-                            set: { newVal in Task { await viewModel.setVolume(newVal) } }
-                        ),
-                        in: 0...1
-                    )
-                    .frame(width: 72)
-                    .accessibilityIdentifier("player.volumeSlider")
-                    .accessibilityLabel("Volume")
-                    .accessibilityValue("\(Int((state.volume * 100).rounded())) percent")
+                    if viewModel.canvasSize.width >= 540 {
+                        Slider(
+                            value: Binding(
+                                get: { state.volume },
+                                set: { newVal in Task { await viewModel.setVolume(newVal) } }
+                            ),
+                            in: 0...1
+                        )
+                        .frame(width: 72)
+                        .accessibilityIdentifier("player.volumeSlider")
+                        .accessibilityLabel("Volume")
+                        .accessibilityValue("\(Int((state.volume * 100).rounded())) percent")
+                    }
                 }
 
                 Spacer(minLength: MVPDesignTokens.Spacing.xs)

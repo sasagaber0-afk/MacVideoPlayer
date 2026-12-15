@@ -18,8 +18,11 @@ All limitations observed in Phases 0–4 are recorded honestly without concealme
 9. **Bitmap subtitles (PGS/DVD/DVB):** shown as selectable "image-based" tracks; no bitmap-specific test fixture exists yet, so rendering of such tracks is not verified.
 10. **Sidecar auto-match scope:** only the media's own folder (one `contentsOfDirectory` call per load) and only `srt/vtt/ass/ssa`. In the future App Sandbox build the folder listing may be denied; the manual picker still works (not testable until Phase 12).
 11. **External subtitle files are re-attached by path/bookmark.** A moved/deleted file falls back to default tracks with a visible notice; `.withSecurityScope` bookmark resolution is only exercised for non-sandboxed paths today.
-12. **Per-media preferences are keyed by file URL + file size.** Renaming/moving a file loses its saved choices until Phase 6 (UUID media identity + relinking).
-13. **Persisted preferred speed:** the on-disk preference row currently holds `preferredPlaybackSpeed=1.65` on the development Mac (set by earlier interactive/test use), so recent screenshots show 1.65×. Not a defect, but not the 1.0× default.
+12. **Per-media preference identity (`Resolved in Phase 6`):** Replaced legacy URL+size matching with UUID `MediaItemRecord` identity (`v6`), async partial SHA-256 fingerprinting, `(volumeUUID, fileResourceIDHash)` rename/move tracking, legacy preference key migration (`media_key_aliases`), and interactive relink/conflict prompts.
+13. **Phase 6 Persistence & Study Mode Boundaries (Honest Accounting):**
+    - **Max unsaved progress window on sudden crash/`SIGKILL`:** Playback resume position and watched intervals flush automatically every **5.0 seconds** during continuous playback, plus immediately on pause, stop, media switch, and graceful app termination (`ADR-006`). Active study timer snapshots flush every 10 seconds and orphaned `isActive = 1` rows close cleanly on next launch without inflating elapsed time.
+    - **Curated Course → Subject → Lecture Hierarchy (`REQ-STD-006`) & Sentence-Level Transcript Repeat (`REQ-STD-007`):** Study records support editable categories, tags, bookmarks, chapters, flashcards, and Review Queue items in Phase 6; hierarchical `Collection` trees (`Courses → Subjects → Lectures`) belong to Phase 9 Media Library (`REQ-LIB-002`) and transcript-segment sentence repeat belongs to Phase 7 Transcript Workspace (`REQ-TRN-001`).
+    - **Security-Scoped Bookmarks Under App Sandbox:** `MediaFingerprintService` + `SecurityScopedAccessSession` create/resolve `.withSecurityScope` bookmarks, while full App Sandbox (`com.apple.security.app-sandbox`) entitlement testing takes place in Phase 12 Release Hardening.
 
 ---
 

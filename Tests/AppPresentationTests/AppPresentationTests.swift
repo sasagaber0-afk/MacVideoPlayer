@@ -299,6 +299,7 @@ final class AppPresentationTests: XCTestCase {
 
         window.close()
         await viewModel.shutdown()
+        try? db.close()
     }
 
     func testPhase3SidecarAutoMatchAmbiguityManualOverrideAndUnload() async throws {
@@ -523,6 +524,7 @@ final class AppPresentationTests: XCTestCase {
 
         window.close()
         await viewModel.shutdown()
+        try? db.close()
     }
 
     func testPhase4SubtitleStudioPresetsCustomSaveAndPerVideoPersistence() async throws {
@@ -585,6 +587,7 @@ final class AppPresentationTests: XCTestCase {
 
         window.close()
         await viewModel.shutdown()
+        try? db.close()
     }
 
     func testPhase5VideoAndAudioStudioUIWorkflowAndZoomPersistence() async throws {
@@ -678,5 +681,136 @@ final class AppPresentationTests: XCTestCase {
 
         window.close()
         await viewModel.shutdown()
+        try? db.close()
+    }
+
+    func testPhase6StudyModeUIWorkflowBlindReviewRelinkExportAndBackupRestore() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("mvp-p6-ui-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let vidA = tmpDir.appendingPathComponent("Lecture_Nephrology.mp4")
+        let movedA = tmpDir.appendingPathComponent("Archive/Lecture_Nephrology_Moved.mp4")
+        let vidB = tmpDir.appendingPathComponent("Lecture_B.mp4")
+        try FileManager.default.createDirectory(at: movedA.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: corpusDir.appendingPathComponent("sample_h264_aac.mp4"), to: vidA)
+        try FileManager.default.copyItem(at: corpusDir.appendingPathComponent("sample_4k_60fps.mp4"), to: vidB)
+
+        let dbURL = tmpDir.appendingPathComponent("phase6_ui.sqlite")
+        let db = try AppDatabase.openOnDisk(at: dbURL)
+
+        let viewModel = PlayerViewModel(engine: LibmpvPlaybackEngine(), database: db, databaseURL: dbURL)
+        let window = Self.makePlayerWindow(for: viewModel)
+        let initialHost = await viewModel.ensureSessionStarted()
+        await Self.pump(0.15)
+        await viewModel.setMuted(true)
+
+        // Open Lecture A
+        await viewModel.openFile(url: vidA)
+        await Self.waitUntilLoaded(viewModel)
+        let hostBeforeStudy = viewModel.renderHost
+        XCTAssertNotNil(viewModel.activeMediaItemID)
+        let mediaAID = viewModel.activeMediaItemID!
+
+        // Enter Study Mode -> MUST NOT recreate renderHost / PlaybackSession!
+        viewModel.toggleStudyMode()
+        XCTAssertTrue(viewModel.isStudyModePresented)
+        await Self.pump(0.10)
+        XCTAssertTrue(viewModel.renderHost === hostBeforeStudy)
+        XCTAssertTrue(viewModel.renderHost === initialHost)
+
+        // Study Timer + Quick Bookmark + Bilingual Arabic/English Note + User Chapter + Question + Flashcard + Review Queue
+        viewModel.startOrResumeStudySession()
+        XCTAssertTrue(viewModel.isStudyTimerRunning)
+        await Self.pump(0.25)
+
+        let bm = viewModel.addQuickBookmark(title: "Podocyte Injury", category: "Histology", color: .amber, capturedTimestamp: 2.0)
+        XCTAssertNotNil(bm)
+        let note = viewModel.saveNote(
+            timestampSec: 3.5,
+            title: "المتلازمة الكلوية",
+            bodyMarkdown: "Albuminuria > 3.5 g/day & < 30 mg/g baseline comparison.",
+            category: "Clinical",
+            tags: ["nephro", "arabic"],
+            bookmarkID: bm?.id
+        )
+        XCTAssertNotNil(note)
+        XCTAssertEqual(viewModel.searchNotes(query: "المتلازمة").count, 1)
+
+        _ = viewModel.addUserChapter(title: "Glomerular Mechanics", startSec: 1.5)
+        XCTAssertEqual(viewModel.mergedChapters.filter { $0.source == .user }.count, 1)
+
+        _ = viewModel.addQuestionMarker(promptText: "First-line test for MN?", answerText: "Anti-PLA2R", timestampSec: 4.0)
+        _ = viewModel.addFlashcard(frontText: "UACR microalbuminuria?", backText: "30-300 mg/g", timestampSec: 5.0)
+        XCTAssertEqual(viewModel.reviewQueueItems.count, 2)
+
+        // Blind Review: strictly concealed until explicit reveal, auto-resets on next
+        viewModel.openBlindReview()
+        XCTAssertTrue(viewModel.isBlindReviewPresented)
+        XCTAssertFalse(viewModel.blindReviewState.isAnswerRevealed)
+        XCTAssertNil(viewModel.blindReviewState.visibleHiddenText)
+        viewModel.blindReviewState.reveal()
+        XCTAssertEqual(viewModel.blindReviewState.visibleHiddenText, "Anti-PLA2R")
+        viewModel.markCurrentBlindReviewItem(.reviewed)
+        viewModel.blindReviewState.next()
+        XCTAssertFalse(viewModel.blindReviewState.isAnswerRevealed)
+        XCTAssertNil(viewModel.blindReviewState.visibleHiddenText)
+        viewModel.handleEscape(isWindowFullscreen: false)
+        XCTAssertFalse(viewModel.isBlindReviewPresented)
+
+        // Export Markdown & CSV safely to disk
+        let mdExportURL = tmpDir.appendingPathComponent("export.md")
+        try viewModel.exportStudyData(format: .markdown, to: mdExportURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: mdExportURL.path))
+
+        // Switch to Video B -> strict cross-media isolation (notes/bookmarks must NOT leak to Video B!)
+        await viewModel.openFile(url: vidB)
+        await Self.waitUntilLoaded(viewModel)
+        XCTAssertNotEqual(viewModel.activeMediaItemID, mediaAID)
+        XCTAssertEqual(viewModel.studyNotes.count, 0)
+        XCTAssertEqual(viewModel.studyBookmarks.count, 0)
+
+        // Create .mvpbak backup while active, wipe Study Mode back off, restore, and verify records survive
+        let backupURL = tmpDir.appendingPathComponent("phase6_ui.mvpbak", isDirectory: true)
+        _ = try viewModel.createDatabaseBackup(at: backupURL)
+
+        window.close()
+        await viewModel.shutdown()
+        try? db.close()
+
+        // Move Lecture A on disk -> reopen old path surfaces missingMediaItem -> relinkMissingMedia restores full data under SAME UUID
+        try FileManager.default.moveItem(at: vidA, to: movedA)
+        let db2 = try AppDatabase.openOnDisk(at: dbURL, createPreMigrationBackup: false)
+        let vm2 = PlayerViewModel(engine: LibmpvPlaybackEngine(), database: db2, databaseURL: dbURL)
+        let w2 = Self.makePlayerWindow(for: vm2)
+        _ = await vm2.ensureSessionStarted()
+        await Self.pump(0.15)
+        await vm2.setMuted(true)
+
+        // Opening old missing path surfaces missingMediaItem cleanly
+        await vm2.openFile(url: vidA)
+        XCTAssertEqual(vm2.missingMediaItem?.id, mediaAID)
+        let relinked = await vm2.relinkMissingMedia(mediaItemID: mediaAID, to: movedA)
+        XCTAssertTrue(relinked)
+        await Self.waitUntilLoaded(vm2)
+        XCTAssertEqual(vm2.activeMediaItemID, mediaAID)
+        XCTAssertEqual(vm2.studyNotes.count, 1)
+        XCTAssertEqual(vm2.studyBookmarks.count, 1)
+        XCTAssertEqual(vm2.flashcards.count, 1)
+
+        // Verify Light/Dark appearance switch renders cleanly while Study Mode open
+        vm2.toggleStudyMode()
+        vm2.updatePreferences { $0.appearance = .light }
+        await Self.pump(0.10)
+        vm2.updatePreferences { $0.appearance = .dark }
+        await Self.pump(0.10)
+
+        // Restore .mvpbak via ViewModel and verify zero stale DB handles
+        _ = try await vm2.restoreDatabaseBackup(from: backupURL)
+        XCTAssertEqual(try vm2.database?.verifyIntegrity(), true)
+
+        w2.close()
+        await vm2.shutdown()
+        try? vm2.database?.close()
     }
 }

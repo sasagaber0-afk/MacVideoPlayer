@@ -49,12 +49,23 @@ public enum Phase2ShortcutCatalog {
                 ShortcutItem(key: "⌥⌘ S", description: "Toggle Subtitle Studio"),
                 ShortcutItem(key: "⌥⌘ V", description: "Toggle Video Studio"),
                 ShortcutItem(key: "⌥⌘ A", description: "Toggle Audio Studio"),
+                ShortcutItem(key: "⌥⌘ K", description: "Toggle Study Mode"),
                 ShortcutItem(key: "⌘ = / ⌘ −", description: "Zoom In / Zoom Out"),
                 ShortcutItem(key: "⌘ 0", description: "Reset Zoom & Pan"),
                 ShortcutItem(key: "⌥⌘ 1 / ⌥⌘ 2", description: "Fit to Window / Fill Window"),
                 ShortcutItem(key: "⌥⌘ R", description: "Rotate Video 90° Clockwise"),
                 ShortcutItem(key: "⇧⌘ S", description: "Capture Video Screenshot"),
                 ShortcutItem(key: "Esc", description: "Exit Fullscreen / Overlay Mode")
+            ]
+        ),
+        ShortcutGroup(
+            title: "Study Mode & Active Recall",
+            items: [
+                ShortcutItem(key: "⌘ B", description: "Quick Bookmark at Current Time"),
+                ShortcutItem(key: "⌥⌘ N", description: "New Timestamped Note"),
+                ShortcutItem(key: "⌥⌘ C", description: "Add User Chapter"),
+                ShortcutItem(key: "⌥⌘ B", description: "Open Blind Review"),
+                ShortcutItem(key: "⌥⌘ P", description: "Start / Pause Study Timer")
             ]
         )
     ]

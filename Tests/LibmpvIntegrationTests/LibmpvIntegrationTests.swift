@@ -55,6 +55,7 @@ final class LibmpvIntegrationTests: XCTestCase {
             backing: .buffered,
             defer: false
         )
+        window.isReleasedWhenClosed = false
         window.contentView = host.hostView
         window.makeKeyAndOrderFront(nil)
         host.hostView.layoutSubtreeIfNeeded()
@@ -699,6 +700,51 @@ final class LibmpvIntegrationTests: XCTestCase {
             try await session.applyAudioProcessing(AudioProcessingState(channelMode: .stereo))
             try await session.applyAudioProcessing(AudioProcessingState())
             await Self.pumpRunLoop(0.15)
+        } catch {
+            await session.shutdown()
+            await MainActor.run { window.close() }
+            throw error
+        }
+
+        await session.shutdown()
+        await MainActor.run { window.close() }
+    }
+
+    func testPhase6PlaybackResumeWatchedSegmentsJumpsAndRapidMediaSwitchIsolation() async throws {
+        let engine = LibmpvPlaybackEngine()
+        let session = try await engine.makeSession()
+        let window = await Self.makeHostedWindow(for: session)
+
+        do {
+            try await session.setVolume(0.0)
+            try await session.setMuted(true)
+            let vidA = corpusDir.appendingPathComponent("sample_h264_aac.mp4")
+            let vidB = corpusDir.appendingPathComponent("sample_4k_60fps.mp4")
+            let idA = UUID()
+            let idB = UUID()
+
+            // Rapid media replacement A -> B -> A ensuring state streams converge strictly onto the final loaded media
+            try await session.load(media: MediaDescriptor(id: idA, url: vidA))
+            try await session.load(media: MediaDescriptor(id: idB, url: vidB))
+            try await session.load(media: MediaDescriptor(id: idA, url: vidA))
+            _ = await waitForVideoDecode(session: session, timeoutSec: 4.0)
+
+            var tracker = WatchedSegmentTracker(mediaItemID: idA)
+            try await session.play()
+            await Self.pumpRunLoop(0.8)
+            let st1 = await session.currentState()
+            _ = tracker.recordStateSample(mediaItemID: idA, status: st1.status, currentTime: st1.currentTime, playbackRate: st1.playbackRate)
+            XCTAssertEqual(st1.media?.id, idA)
+
+            // Jump to saved study marker timestamp (exact seek) -> seek jump must NOT count skipped segment
+            try await session.seek(to: 6.0, mode: .exact)
+            await Self.pumpRunLoop(0.6)
+            let st2 = await session.currentState()
+            _ = tracker.recordStateSample(mediaItemID: idA, status: st2.status, currentTime: st2.currentTime, playbackRate: st2.playbackRate)
+            try await session.pause()
+            tracker.closeOpenSegmentIfNeeded()
+            XCTAssertGreaterThanOrEqual(st2.currentTime, 5.5)
+            XCTAssertLessThan(tracker.uniqueWatchedSeconds, 2.5)
         } catch {
             await session.shutdown()
             await MainActor.run { window.close() }

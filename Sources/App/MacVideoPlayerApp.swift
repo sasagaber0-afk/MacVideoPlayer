@@ -14,8 +14,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var fallbackWindow: NSWindow?
 
     override init() {
-        let db = try? AppDatabase.openOnDisk(at: AppDatabase.defaultDatabaseURL)
-        self.viewModel = PlayerViewModel(engine: LibmpvPlaybackEngine(), database: db)
+        let dbURL = AppDatabase.defaultDatabaseURL
+        let db = try? AppDatabase.openOnDisk(at: dbURL)
+        self.viewModel = PlayerViewModel(engine: LibmpvPlaybackEngine(), database: db, databaseURL: dbURL)
         super.init()
     }
 
@@ -139,6 +140,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var openSubtitleStudio = false
         var openVideoStudio = false
         var openAudioStudio = false
+        var openStudy = false
+        var openBlindReview = false
+        var seedStudyDemo = false
+        var studyTabArg: String?
         var subPresetID: String?
         var videoPresetID: String?
         var audioPresetID: String?
@@ -185,6 +190,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 openVideoStudio = true; idx += 1
             case "--open-audio-studio":
                 openAudioStudio = true; idx += 1
+            case "--open-study":
+                openStudy = true; idx += 1
+            case "--study-tab":
+                if idx + 1 < args.count { studyTabArg = args[idx + 1]; idx += 2 } else { idx += 1 }
+            case "--open-blind-review":
+                openBlindReview = true; idx += 1
+            case "--seed-study-demo":
+                seedStudyDemo = true; idx += 1
             case "--sub-preset":
                 if idx + 1 < args.count { subPresetID = args[idx + 1]; idx += 2 } else { idx += 1 }
             case "--video-preset":
@@ -269,6 +282,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if let audioTabArg { viewModel.selectedAudioStudioTabRaw = audioTabArg }
                 await viewModel.refreshAudioOutputDevices()
             }
+            if openStudy {
+                viewModel.isStudyModePresented = true
+                if let studyTabArg {
+                    viewModel.setStudyWorkspacePreferences { $0.selectedTabRaw = studyTabArg }
+                }
+            }
 
             if let openPath {
                 await viewModel.openFile(url: URL(fileURLWithPath: openPath))
@@ -276,6 +295,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 while (viewModel.state.status == .loading || viewModel.state.status == .idle) && Date() < loadDeadline {
                     try? await Task.sleep(for: .milliseconds(25))
                 }
+            }
+            if seedStudyDemo && viewModel.activeMediaItemID != nil {
+                if viewModel.studyBookmarks.isEmpty {
+                    _ = viewModel.addQuickBookmark(title: "Glomerular Filtration Barrier", details: "Podocyte foot processes & GBM (< 30 mg/g albuminuria)", category: "High-Yield", color: .amber, capturedTimestamp: 24.0)
+                }
+                if viewModel.studyNotes.isEmpty {
+                    _ = viewModel.saveNote(
+                        timestampSec: 47.0,
+                        title: "Nephrotic vs Nephritic Syndrome — التفرقة السريرية",
+                        bodyMarkdown: "تشخيص المتلازمة الكلوية يعتمد على Proteinuria > 3.5 g/day مع Hypoalbuminemia و Edema.\nCompare CKD (Stage 3b) eGFR < 45 mL/min/1.73m².",
+                        category: "Clinical",
+                        tags: ["nephrology", "rtl", "high-yield"],
+                        colorToken: .emerald
+                    )
+                }
+                if viewModel.userChapters.isEmpty {
+                    _ = viewModel.addUserChapter(title: "Clinical Presentation & Lab Thresholds", startSec: 18.0)
+                }
+                if viewModel.questionMarkers.isEmpty {
+                    _ = viewModel.addQuestionMarker(
+                        promptText: "What defines microalbuminuria vs macroalbuminuria (UACR mg/g)?",
+                        answerText: "30–300 mg/g = moderately increased (A2); > 300 mg/g = severely increased (A3).",
+                        explanationText: "Checked via spot urine albumin-to-creatinine ratio.",
+                        kind: .question,
+                        timestampSec: 45.0
+                    )
+                }
+                if viewModel.flashcards.isEmpty {
+                    _ = viewModel.addFlashcard(
+                        frontText: "Classic triad of Nephritic Syndrome?",
+                        backText: "Hematuria (dysmorphic RBCs / RBC casts), Oliguria/Azotemia, Hypertension.",
+                        tags: ["renal", "active-recall"],
+                        timestampSec: 62.0
+                    )
+                }
+                viewModel.startOrResumeStudySession()
+            }
+            if openBlindReview {
+                viewModel.openBlindReview()
             }
             if let speedArg {
                 await viewModel.setPlaybackRate(speedArg, persistAsDefault: false)
@@ -352,6 +410,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let diag = viewModel.diagnostics
                 let errNote = viewModel.lastErrorBanner ?? "none"
                 print("AppSmokeResult: time=\(String(format: "%.2f", viewModel.state.currentTime)) rate=\(String(format: "%.2f", viewModel.state.playbackRate)) hwdec=\(diag.hwdecCurrent) tls=\(diag.tlsVerifyEnabled) codec=\(diag.videoCodec) err=\(errNote)")
+                viewModel.isBlindReviewPresented = false
+                viewModel.isDiagnosticsPresented = false
+                viewModel.isShortcutsPresented = false
+                if let sheet = mainWindow.attachedSheet {
+                    mainWindow.endSheet(sheet)
+                }
                 await viewModel.shutdown()
                 NSApp.terminate(nil)
             }
@@ -404,6 +468,7 @@ struct MacVideoPlayerApp: App {
                     Task { await appDelegate.viewModel.togglePlayPause() }
                 }
                 .keyboardShortcut(.space, modifiers: [])
+                .disabled(appDelegate.viewModel.isTextEditingFocused)
 
                 Button("Stop") {
                     Task { await appDelegate.viewModel.stopPlayback() }
@@ -416,21 +481,25 @@ struct MacVideoPlayerApp: App {
                     Task { await appDelegate.viewModel.seekShort(forward: true) }
                 }
                 .keyboardShortcut(.rightArrow, modifiers: [])
+                .disabled(appDelegate.viewModel.isTextEditingFocused)
 
                 Button("Seek Backward \(Int(appDelegate.viewModel.preferences.shortSeekInterval))s") {
                     Task { await appDelegate.viewModel.seekShort(forward: false) }
                 }
                 .keyboardShortcut(.leftArrow, modifiers: [])
+                .disabled(appDelegate.viewModel.isTextEditingFocused)
 
                 Button("Seek Forward \(Int(appDelegate.viewModel.preferences.longSeekInterval))s") {
                     Task { await appDelegate.viewModel.seekLong(forward: true) }
                 }
                 .keyboardShortcut(.rightArrow, modifiers: .shift)
+                .disabled(appDelegate.viewModel.isTextEditingFocused)
 
                 Button("Seek Backward \(Int(appDelegate.viewModel.preferences.longSeekInterval))s") {
                     Task { await appDelegate.viewModel.seekLong(forward: false) }
                 }
                 .keyboardShortcut(.leftArrow, modifiers: .shift)
+                .disabled(appDelegate.viewModel.isTextEditingFocused)
 
                 Divider()
 
@@ -438,11 +507,13 @@ struct MacVideoPlayerApp: App {
                     Task { await appDelegate.viewModel.stepFrameForward() }
                 }
                 .keyboardShortcut(".", modifiers: [])
+                .disabled(appDelegate.viewModel.isTextEditingFocused)
 
                 Button("Step Backward One Frame") {
                     Task { await appDelegate.viewModel.stepFrameBackward() }
                 }
                 .keyboardShortcut(",", modifiers: [])
+                .disabled(appDelegate.viewModel.isTextEditingFocused)
 
                 Divider()
 
@@ -458,16 +529,19 @@ struct MacVideoPlayerApp: App {
                     Task { await appDelegate.viewModel.stepPlaybackRate(delta: PlaybackSpeedPreset.fineStep) }
                 }
                 .keyboardShortcut("]", modifiers: [])
+                .disabled(appDelegate.viewModel.isTextEditingFocused)
 
                 Button("Decrease Speed -0.05×") {
                     Task { await appDelegate.viewModel.stepPlaybackRate(delta: -PlaybackSpeedPreset.fineStep) }
                 }
                 .keyboardShortcut("[", modifiers: [])
+                .disabled(appDelegate.viewModel.isTextEditingFocused)
 
                 Button("Reset Speed 1.0×") {
                     Task { await appDelegate.viewModel.setPlaybackRate(1.0) }
                 }
                 .keyboardShortcut("\\", modifiers: [])
+                .disabled(appDelegate.viewModel.isTextEditingFocused)
 
                 Divider()
 
@@ -475,6 +549,7 @@ struct MacVideoPlayerApp: App {
                     Task { await appDelegate.viewModel.cycleABLoop() }
                 }
                 .keyboardShortcut("l", modifiers: [])
+                .disabled(appDelegate.viewModel.isTextEditingFocused)
 
                 Button("Clear A–B Loop") {
                     Task { await appDelegate.viewModel.clearABLoop() }
@@ -501,16 +576,19 @@ struct MacVideoPlayerApp: App {
                     Task { await appDelegate.viewModel.adjustVolume(delta: 0.05) }
                 }
                 .keyboardShortcut(.upArrow, modifiers: [])
+                .disabled(appDelegate.viewModel.isTextEditingFocused)
 
                 Button("Volume Down") {
                     Task { await appDelegate.viewModel.adjustVolume(delta: -0.05) }
                 }
                 .keyboardShortcut(.downArrow, modifiers: [])
+                .disabled(appDelegate.viewModel.isTextEditingFocused)
 
                 Button("Mute / Unmute") {
                     Task { await appDelegate.viewModel.toggleMute() }
                 }
                 .keyboardShortcut("m", modifiers: [])
+                .disabled(appDelegate.viewModel.isTextEditingFocused)
 
                 Divider()
 
@@ -556,6 +634,7 @@ struct MacVideoPlayerApp: App {
                     Task { await appDelegate.viewModel.toggleSubtitlesVisible() }
                 }
                 .keyboardShortcut("s", modifiers: [])
+                .disabled(appDelegate.viewModel.isTextEditingFocused)
 
                 Menu("Subtitle Track") {
                     Button {
@@ -631,6 +710,7 @@ struct MacVideoPlayerApp: App {
                     NSApp.keyWindow?.toggleFullScreen(nil)
                 }
                 .keyboardShortcut("f", modifiers: [])
+                .disabled(appDelegate.viewModel.isTextEditingFocused)
 
                 Button("Toggle Theater Mode") {
                     appDelegate.viewModel.toggleTheaterMode()
@@ -646,6 +726,7 @@ struct MacVideoPlayerApp: App {
                     appDelegate.viewModel.toggleControlsVisibility()
                 }
                 .keyboardShortcut("h", modifiers: [])
+                .disabled(appDelegate.viewModel.isTextEditingFocused)
 
                 Button("Toggle Up Next Queue") {
                     appDelegate.viewModel.toggleInspector(.queue)
@@ -729,6 +810,78 @@ struct MacVideoPlayerApp: App {
                     appDelegate.viewModel.resetAllVideoStudio()
                 }
                 .disabled(appDelegate.viewModel.state.media == nil)
+            }
+
+            CommandMenu("Study") {
+                Button(appDelegate.viewModel.isStudyModePresented ? "Hide Study Mode" : "Show Study Mode") {
+                    appDelegate.viewModel.toggleStudyMode()
+                }
+                .keyboardShortcut("k", modifiers: [.command, .option])
+
+                Divider()
+
+                Button("Quick Bookmark at Current Time") {
+                    _ = appDelegate.viewModel.addQuickBookmark()
+                    if !appDelegate.viewModel.isStudyModePresented {
+                        appDelegate.viewModel.toggleStudyMode()
+                    }
+                    appDelegate.viewModel.setStudyWorkspacePreferences { $0.selectedTabRaw = StudyWorkspaceTab.bookmarks.rawValue }
+                }
+                .keyboardShortcut("b", modifiers: .command)
+                .disabled(appDelegate.viewModel.activeMediaItemID == nil)
+
+                Button("New Timestamped Note") {
+                    appDelegate.viewModel.prepareQuickNoteDraft()
+                    if !appDelegate.viewModel.isStudyModePresented {
+                        appDelegate.viewModel.toggleStudyMode()
+                    }
+                    appDelegate.viewModel.setStudyWorkspacePreferences { $0.selectedTabRaw = StudyWorkspaceTab.notes.rawValue }
+                }
+                .keyboardShortcut("n", modifiers: [.command, .option])
+                .disabled(appDelegate.viewModel.activeMediaItemID == nil)
+
+                Button("Add User Chapter at Current Time") {
+                    _ = appDelegate.viewModel.addUserChapter(title: "")
+                    if !appDelegate.viewModel.isStudyModePresented {
+                        appDelegate.viewModel.toggleStudyMode()
+                    }
+                    appDelegate.viewModel.setStudyWorkspacePreferences { $0.selectedTabRaw = StudyWorkspaceTab.chapters.rawValue }
+                }
+                .keyboardShortcut("c", modifiers: [.command, .option])
+                .disabled(appDelegate.viewModel.activeMediaItemID == nil)
+
+                Divider()
+
+                Button("Open Blind Review") {
+                    appDelegate.viewModel.openBlindReview()
+                }
+                .keyboardShortcut("b", modifiers: [.command, .option])
+                .disabled(appDelegate.viewModel.questionMarkers.isEmpty && appDelegate.viewModel.flashcards.isEmpty)
+
+                Button(appDelegate.viewModel.isStudyTimerRunning ? "Pause Study Timer" : "Start / Resume Study Timer") {
+                    if appDelegate.viewModel.isStudyTimerRunning {
+                        appDelegate.viewModel.pauseStudySession()
+                    } else {
+                        appDelegate.viewModel.startOrResumeStudySession()
+                    }
+                }
+                .keyboardShortcut("p", modifiers: [.command, .option])
+                .disabled(appDelegate.viewModel.activeMediaItemID == nil)
+
+                Divider()
+
+                Menu("Export Notes & Bookmarks") {
+                    ForEach(StudyExportFormat.allCases) { fmt in
+                        Button(fmt.displayTitle) {
+                            presentStudyExportPanel(viewModel: appDelegate.viewModel, format: fmt)
+                        }
+                    }
+                }
+                .disabled(appDelegate.viewModel.activeMediaItemID == nil)
+
+                Button("Create Database Backup (.mvpbak)…") {
+                    presentBackupSavePanel(viewModel: appDelegate.viewModel)
+                }
             }
 
             CommandGroup(after: .help) {

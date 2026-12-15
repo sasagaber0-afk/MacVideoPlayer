@@ -2,6 +2,7 @@ import AppKit
 import Darwin
 import Domain
 import Foundation
+import Persistence
 import Playback
 
 private func currentRSSMB() -> Double {
@@ -238,6 +239,76 @@ struct Phase1Bench {
             try await session.applyVideoTransform(VideoTransformState(), canvasAspectRatio: 16.0 / 9.0)
             try await session.applyVideoAdjustments(VideoAdjustmentState())
         }
+
+        // Phase 6 Persistence & Study Mode Release Benchmarks (Synthetic Stress + Active-Playback Backup)
+        print("--- Phase 6 Persistence & Study Mode Release Benchmarks ---")
+        let benchTempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mvp-p6-bench-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: benchTempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: benchTempDir) }
+
+        let benchDBURL = benchTempDir.appendingPathComponent("phase6_bench.sqlite")
+        let benchDB = try AppDatabase.openOnDisk(at: benchDBURL, createPreMigrationBackup: false)
+        let studyMedia = try benchDB.createMediaItem(
+            url: realLecture,
+            title: "87m Lecture Study Bench",
+            sample: MediaFingerprintSample(contentFingerprint: "bench-fp-87m", fileSizeBytes: 1_048_576)
+        )
+
+        // Seed 2,000 synthetic study notes (bilingual Arabic + English) and measure insert + FTS5 search + fetch
+        let seedT0 = DispatchTime.now().uptimeNanoseconds
+        for i in 0..<2000 {
+            let note = StudyNote(
+                mediaItemID: studyMedia.id,
+                timestampSec: Double(i) * 2.5,
+                title: "Synthetic Note #\(i) — المتلازمة الكلوية",
+                bodyMarkdown: "Clinical note \(i): CKD Stage 3b eGFR < 45 mL/min/1.73m² تشخيص وعلاج",
+                category: i % 2 == 0 ? "Clinical" : "High-Yield",
+                tags: ["bench", i % 5 == 0 ? "rtl" : "review"]
+            )
+            try benchDB.saveNote(note)
+        }
+        let seedMs = Double(DispatchTime.now().uptimeNanoseconds - seedT0) / 1_000_000.0
+
+        let searchT0 = DispatchTime.now().uptimeNanoseconds
+        let arabicHits = try benchDB.fetchNotes(mediaItemID: studyMedia.id, query: "المتلازمة")
+        let englishHits = try benchDB.fetchNotes(mediaItemID: studyMedia.id, query: "Stage 3b")
+        let allFetch = try benchDB.fetchNotes(mediaItemID: studyMedia.id)
+        let queryMs = Double(DispatchTime.now().uptimeNanoseconds - searchT0) / 1_000_000.0
+
+        // Watched interval tracking overhead (10,000 samples + batched replace)
+        let watchT0 = DispatchTime.now().uptimeNanoseconds
+        var wTracker = WatchedSegmentTracker(mediaItemID: studyMedia.id)
+        for step in 0..<10_000 {
+            let t = Double(step) * 0.25 + (step % 500 == 0 ? 40.0 : 0.0)
+            _ = wTracker.recordStateSample(mediaItemID: studyMedia.id, status: .playing, currentTime: t, playbackRate: 1.5)
+        }
+        wTracker.closeOpenSegmentIfNeeded()
+        try benchDB.replaceWatchedIntervals(wTracker.currentIntervalsIncludingOpen, for: studyMedia.id)
+        let watchMs = Double(DispatchTime.now().uptimeNanoseconds - watchT0) / 1_000_000.0
+
+        // Active playback alongside populated DB + .mvpbak WAL-safe snapshot
+        if FileManager.default.fileExists(atPath: h264.path) {
+            try await session.load(media: MediaDescriptor(url: h264))
+            await waitForDecodedVideo(session: session, timeoutSec: 4.0)
+            let b0 = DispatchTime.now().uptimeNanoseconds
+            let bakURL = benchTempDir.appendingPathComponent("active_bench.mvpbak", isDirectory: true)
+            _ = try DatabaseBackupService.createBackup(from: benchDB, destinationBundleURL: bakURL, appVersion: "0.6.0")
+            let bakMs = Double(DispatchTime.now().uptimeNanoseconds - b0) / 1_000_000.0
+
+            let c0 = processCPUTimeSeconds()
+            let w0 = DispatchTime.now().uptimeNanoseconds
+            try? await Task.sleep(for: .seconds(2.0))
+            let c1 = processCPUTimeSeconds()
+            let wSec = Double(DispatchTime.now().uptimeNanoseconds - w0) / 1_000_000_000.0
+            let d = await session.currentDiagnostics()
+            let dbSizeBytes = (try? FileManager.default.attributesOfItem(atPath: benchDBURL.path)[.size] as? NSNumber)?.int64Value ?? 0
+            print(String(format: "[Synthetic 2000 Notes FTS5+DB] seed2k=%.1fms (%.2fms/note) search+fetch=%.2fms hits=%d/%d/%d dbKB=%.1f",
+                         seedMs, seedMs / 2000.0, queryMs, arabicHits.count, englishHits.count, allFetch.count, Double(dbSizeBytes) / 1024.0))
+            print(String(format: "[Watched 10k ticks + .mvpbak Active Backup] watch10k=%.2fms backup=%.2fms cpu1080p=%.1f%% rss=%.2fMB dropped=%lld",
+                         watchMs, bakMs, ((c1 - c0) / wSec) * 100.0, currentRSSMB(), d.droppedFrameCount))
+        }
+        try? benchDB.close()
 
         await session.shutdown()
         window.close()

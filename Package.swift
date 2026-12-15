@@ -117,7 +117,7 @@ let package = Package(
         ),
         .testTarget(
             name: "DomainAndPersistenceTests",
-            dependencies: ["Domain", "Persistence"],
+            dependencies: ["Domain", "Persistence", "MediaServices"],
             path: "Tests/DomainAndPersistenceTests",
             swiftSettings: [
                 .swiftLanguageMode(.v6)

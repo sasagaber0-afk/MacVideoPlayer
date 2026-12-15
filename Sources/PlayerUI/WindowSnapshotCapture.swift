@@ -6,10 +6,11 @@ import Foundation
 @MainActor
 public enum WindowSnapshotCapture {
     public static func capture(window: NSWindow, to destination: URL) throws {
-        window.displayIfNeeded()
+        let targetWindow = window.attachedSheet ?? window
+        targetWindow.displayIfNeeded()
         CATransaction.flush()
 
-        let windowID = CGWindowID(window.windowNumber)
+        let windowID = CGWindowID(targetWindow.windowNumber)
         guard windowID != 0 else {
             throw PlaybackError.commandFailed("Invalid window number for snapshot capture")
         }

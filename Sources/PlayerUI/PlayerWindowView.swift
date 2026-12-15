@@ -80,6 +80,11 @@ public struct PlayerWindowView: View {
                     .transition(.move(edge: .trailing))
             }
 
+            if viewModel.isStudyModePresented && viewModel.layoutMode != .minimal {
+                StudyWorkspaceView(viewModel: viewModel)
+                    .transition(.move(edge: .trailing))
+            }
+
             if viewModel.isQueuePresented && viewModel.layoutMode != .minimal {
                 QueueDrawerView(viewModel: viewModel, onAddMediaPanel: onAddQueuePanel)
                     .transition(.move(edge: .trailing))
@@ -105,6 +110,9 @@ public struct PlayerWindowView: View {
         }
         .sheet(isPresented: $viewModel.isShortcutsPresented) {
             ShortcutsReferenceSheet()
+        }
+        .sheet(isPresented: $viewModel.isBlindReviewPresented) {
+            BlindReviewSheetView(viewModel: viewModel)
         }
         .toolbar(viewModel.layoutMode == .standard ? .visible : .hidden, for: .windowToolbar)
         .toolbar {
@@ -160,6 +168,16 @@ public struct PlayerWindowView: View {
                 }
                 .help("Open Audio Studio (⌥⌘A)")
                 .accessibilityIdentifier("toolbar.audioStudio")
+
+                Button {
+                    withAnimation(MVPDesignTokens.Motion.interactiveSpring(reduceMotion: reduceMotion)) {
+                        viewModel.toggleInspector(.study)
+                    }
+                } label: {
+                    Label("Study Mode", systemImage: "books.vertical")
+                }
+                .help("Open Study Workspace (⌥⌘K)")
+                .accessibilityIdentifier("toolbar.studyMode")
 
                 Button {
                     withAnimation(MVPDesignTokens.Motion.interactiveSpring(reduceMotion: reduceMotion)) {
@@ -324,6 +342,39 @@ public struct PlayerWindowView: View {
                         .padding(.horizontal, MVPDesignTokens.Spacing.xl)
                 }
 
+                if let warningMessage = viewModel.persistenceWarningBanner {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.icloud")
+                            .foregroundStyle(.orange)
+                        Text(warningMessage)
+                            .font(.caption)
+                            .lineLimit(2)
+                        Spacer()
+                        Button("Dismiss") {
+                            viewModel.persistenceWarningBanner = nil
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.caption)
+                    }
+                    .padding(10)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: MVPDesignTokens.Radius.md))
+                    .padding(.bottom, 160)
+                    .padding(.horizontal, MVPDesignTokens.Spacing.xl)
+                }
+
+                if viewModel.missingMediaItem != nil || viewModel.pendingIdentityResolution != nil {
+                    VStack {
+                        if let missing = viewModel.missingMediaItem {
+                            MissingMediaBannerView(viewModel: viewModel, missingItem: missing)
+                        } else if let pending = viewModel.pendingIdentityResolution {
+                            MediaIdentityConflictBanner(viewModel: viewModel, outcome: pending)
+                        }
+                        Spacer()
+                    }
+                    .frame(maxWidth: 540)
+                    .padding(.top, 56)
+                }
+
                 if viewModel.state.media != nil && (viewModel.isControlsVisible || viewModel.state.status != .playing) {
                     FloatingTransportBarView(
                         viewModel: viewModel,
@@ -348,6 +399,7 @@ public struct PlayerWindowView: View {
             .onAppear { viewModel.updateCanvasSize(geo.size) }
             .onChange(of: geo.size) { _, newSize in viewModel.updateCanvasSize(newSize) }
             .animation(MVPDesignTokens.Motion.controlsFade(reduceMotion: reduceMotion), value: viewModel.isControlsVisible)
+            .clipped()
         }
     }
 

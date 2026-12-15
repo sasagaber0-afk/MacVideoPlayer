@@ -1,8 +1,13 @@
+import AppKit
 import Domain
+import Persistence
 import SwiftUI
+import UniformTypeIdentifiers
 
 public struct SettingsView: View {
     @ObservedObject public var viewModel: PlayerViewModel
+    @State private var pendingRestoreURL: URL?
+    @State private var backupStatusMessage: String?
 
     public init(viewModel: PlayerViewModel) {
         self.viewModel = viewModel
@@ -160,7 +165,111 @@ public struct SettingsView: View {
                 .tabItem {
                     Label("Shortcuts", systemImage: "keyboard")
                 }
+
+            Form {
+                Section("Study Session Behavior") {
+                    Toggle(
+                        "Continue Study Timer While Video Is Paused",
+                        isOn: Binding(
+                            get: { viewModel.studyWorkspacePreferences.timerContinuesDuringVideoPause },
+                            set: { val in
+                                viewModel.setStudyWorkspacePreferences { $0.timerContinuesDuringVideoPause = val }
+                            }
+                        )
+                    )
+
+                    Toggle(
+                        "Auto-Pause Video When Creating a Quick Note",
+                        isOn: Binding(
+                            get: { viewModel.studyWorkspacePreferences.autoPauseOnQuickNote },
+                            set: { val in
+                                viewModel.setStudyWorkspacePreferences { $0.autoPauseOnQuickNote = val }
+                            }
+                        )
+                    )
+                }
+
+                Section("Export & Database Backup (.mvpbak)") {
+                    HStack {
+                        Button("Create Local Backup…") {
+                            presentBackupSavePanel(viewModel: viewModel) { msg in
+                                backupStatusMessage = msg
+                            }
+                        }
+                        .accessibilityIdentifier("settings.backup.create")
+
+                        Button("Restore Backup…") {
+                            presentBackupOpenPanel { url in
+                                pendingRestoreURL = url
+                            }
+                        }
+                        .accessibilityIdentifier("settings.backup.restore")
+                    }
+
+                    Text("Backups archive personal study notes, bookmarks, chapters, flashcards, and preferences via a consistent SQLite snapshot. Original media files are not copied.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    if let backupStatusMessage {
+                        Text(backupStatusMessage)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .tabItem {
+                Label("Study & Data", systemImage: "externaldrive.badge.checkmark")
+            }
         }
-        .frame(width: 500, height: 380)
+        .frame(width: 540, height: 420)
+        .alert("Replace Current Study Database?", isPresented: Binding(
+            get: { pendingRestoreURL != nil },
+            set: { if !$0 { pendingRestoreURL = nil } }
+        )) {
+            Button("Cancel", role: .cancel) {
+                pendingRestoreURL = nil
+            }
+            Button("Restore & Replace", role: .destructive) {
+                guard let url = pendingRestoreURL else { return }
+                pendingRestoreURL = nil
+                Task {
+                    do {
+                        let manifest = try await viewModel.restoreDatabaseBackup(from: url)
+                        backupStatusMessage = "Restored backup from \(manifest.createdAt.formatted(date: .abbreviated, time: .shortened))."
+                    } catch {
+                        backupStatusMessage = "Restore failed: \(error.localizedDescription)"
+                    }
+                }
+            }
+        } message: {
+            Text("Restoring a .mvpbak bundle replaces your current study database (a safety recovery snapshot of your existing database will be saved automatically before replacement). Original video files on disk are never modified.")
+        }
+    }
+}
+
+@MainActor
+public func presentBackupSavePanel(viewModel: PlayerViewModel, onComplete: ((String) -> Void)? = nil) {
+    let panel = NSSavePanel()
+    panel.canCreateDirectories = true
+    panel.nameFieldStringValue = "MacVideoPlayer-StudyBackup.\(DatabaseBackupService.bundleExtension)"
+    if panel.runModal() == .OK, let dest = panel.url {
+        do {
+            let manifest = try viewModel.createDatabaseBackup(at: dest)
+            onComplete?("Saved backup v\(manifest.formatVersion) at \(dest.lastPathComponent).")
+        } catch {
+            onComplete?("Backup failed: \(error.localizedDescription)")
+        }
+    }
+}
+
+@MainActor
+public func presentBackupOpenPanel(onSelect: @escaping (URL) -> Void) {
+    let panel = NSOpenPanel()
+    panel.canChooseFiles = true
+    panel.canChooseDirectories = true
+    panel.allowsMultipleSelection = false
+    if panel.runModal() == .OK, let url = panel.url {
+        onSelect(url)
     }
 }
