@@ -167,3 +167,12 @@ Run **after the final code edit** via `swift test --package-path "/Users/tst/Des
 ## 15. Recommended Gate 6 Disposition
 
 Recommend **APPROVE GATE 6** (with existing Gate 5 manual Audio DSP listening checks remaining cleanly deferred to Phase 12, and PO interactive VoiceOver/manual checklist acknowledgment) and **authorize Phase 7 — Transcript Workspace (Zero AI)** only upon explicit Product-Owner sign-off.
+
+---
+
+## 16. Recorded Gate 6 Product-Owner Decision (2026-12-15)
+
+> **Gate 6 is APPROVED WITH CONDITIONS.** Phase 7 is authorized. Restore process-termination safety must be verified before implementing Phase 7 features. The SwiftUI runtime warning and final regression-test audit must be addressed within this execution. Outstanding manual and performance verification remains explicitly tracked:
+> - **Gate 5 (Phase 12 mandatory):** Equalizer, Speech Clarity, Dynamic Volume Normalization, Stationary FFT Noise Reduction, Peak Limiting, and audio output switching/hotplug.
+> - **Gate 6 (Outstanding manual):** Live VoiceOver walkthrough and Product-Owner Study Workspace manual QA.
+> - **Release performance variability (Phase 12):** 4K60 warmup dropped frames, intermittent steady-state dropped-frame spikes, long-lecture playback variability, and media-open/seek-latency variability.

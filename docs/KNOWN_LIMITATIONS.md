@@ -24,6 +24,10 @@ All limitations observed in Phases 0–4 are recorded honestly without concealme
     - **Adaptive Transport Layout (`800×520` w/ max `560 pt` Study panel):** `FloatingTransportBarView` adapts across `.regular` (`>= 640 pt` canvas), `.compact` (`380..<640 pt`), and `.ultraCompact` (`< 380 pt`) densities with secondary actions accessible inside the More menu and zero clipping/overlap down to `240 pt` canvas width. In `.ultraCompact` (`240 pt` canvas), transient wide error banners may truncate text cleanly inside the canvas bounds while controls remain unclipped.
     - **Curated Course → Subject → Lecture Hierarchy (`REQ-STD-006`) & Sentence-Level Transcript Repeat (`REQ-STD-007`):** Study records support editable categories, tags, bookmarks, chapters, flashcards, and Review Queue items in Phase 6; hierarchical `Collection` trees (`Courses → Subjects → Lectures`) belong to Phase 9 Media Library (`REQ-LIB-002`) and transcript-segment sentence repeat belongs to Phase 7 Transcript Workspace (`REQ-TRN-001`).
     - **Security-Scoped Bookmarks Under App Sandbox:** `MediaFingerprintService` + `SecurityScopedAccessSession` create/resolve `.withSecurityScope` bookmarks, while full App Sandbox (`com.apple.security.app-sandbox`) entitlement testing takes place in Phase 12 Release Hardening.
+14. **Conditional Gate 6 Open Release & Verification Items (2026-12-15):**
+    - **Gate 5 Deferred Manual Verification (Phase 12):** Audible Equalizer effectiveness/quality, Speech Clarity audible quality, Dynamic Volume Normalization, Stationary FFT Noise Reduction, Peak limiting, and audio output device switching/hotplug remain **NOT TESTED** manually.
+    - **Gate 6 Outstanding Manual Verification:** Live VoiceOver walkthrough and Product-Owner Study Workspace manual QA remain **NOT TESTED** manually.
+    - **Performance Items Requiring Final Release Verification (Phase 12):** 4K60 warmup dropped frames, intermittent steady-state dropped-frame spikes, long-lecture playback variability, and media-open/seek-latency variability on 8 GB Apple Silicon M1.
 
 ---
 
