@@ -30,7 +30,9 @@ let package = Package(
         .executable(name: "MacVideoPlayer", targets: ["MacVideoPlayer"]),
         .library(name: "Domain", targets: ["Domain"]),
         .library(name: "Persistence", targets: ["Persistence"]),
-        .library(name: "Playback", targets: ["Playback"])
+        .library(name: "DesignSystem", targets: ["DesignSystem"]),
+        .library(name: "Playback", targets: ["Playback"]),
+        .library(name: "PlayerUI", targets: ["PlayerUI"])
     ],
     dependencies: [
         .package(url: "https://github.com/groue/GRDB.swift.git", exact: "7.12.1")
@@ -51,6 +53,7 @@ let package = Package(
         .target(
             name: "Persistence",
             dependencies: [
+                "Domain",
                 .product(name: "GRDB", package: "GRDB.swift")
             ],
             path: "Sources/Persistence",
@@ -67,6 +70,14 @@ let package = Package(
             ]
         ),
         .target(
+            name: "DesignSystem",
+            dependencies: ["Domain"],
+            path: "Sources/DesignSystem",
+            swiftSettings: [
+                .swiftLanguageMode(.v6)
+            ]
+        ),
+        .target(
             name: "Playback",
             dependencies: ["Domain", "CLibmpv"],
             path: "Sources/Playback",
@@ -78,9 +89,17 @@ let package = Package(
             ],
             linkerSettings: libmpvLinkerSettings
         ),
+        .target(
+            name: "PlayerUI",
+            dependencies: ["Domain", "Persistence", "MediaServices", "Playback", "DesignSystem"],
+            path: "Sources/PlayerUI",
+            swiftSettings: [
+                .swiftLanguageMode(.v6)
+            ]
+        ),
         .executableTarget(
             name: "MacVideoPlayer",
-            dependencies: ["Domain", "Persistence", "MediaServices", "Playback"],
+            dependencies: ["Domain", "Persistence", "MediaServices", "Playback", "DesignSystem", "PlayerUI"],
             path: "Sources/App",
             swiftSettings: [
                 .swiftLanguageMode(.v6)
@@ -108,6 +127,15 @@ let package = Package(
             name: "LibmpvIntegrationTests",
             dependencies: ["Domain", "Playback", "MediaServices"],
             path: "Tests/LibmpvIntegrationTests",
+            swiftSettings: [
+                .swiftLanguageMode(.v6)
+            ],
+            linkerSettings: libmpvLinkerSettings
+        ),
+        .testTarget(
+            name: "AppPresentationTests",
+            dependencies: ["Domain", "Persistence", "MediaServices", "Playback", "DesignSystem", "PlayerUI"],
+            path: "Tests/AppPresentationTests",
             swiftSettings: [
                 .swiftLanguageMode(.v6)
             ],

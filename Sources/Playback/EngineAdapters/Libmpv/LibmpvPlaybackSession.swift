@@ -113,6 +113,30 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     public func load(media: MediaDescriptor) async throws {
+        // Validate file and publish .loading/.media before waiting so SwiftUI uncovers VideoSurfaceContainerView immediately.
+        try await onWorker {
+            guard FileManager.default.fileExists(atPath: media.url.path) || media.url.scheme != "file" else {
+                throw PlaybackError.fileNotFound(media.url.path)
+            }
+            self.pendingMedia = media
+            self.hasLoadedCurrentMedia = false
+            self.hasPlaybackStarted = false
+            self.hasSettledAfterSeek = true
+            self.currentState.status = .loading
+            self.currentState.media = media
+            self.currentState.currentTime = 0
+            self.currentState.bufferedTime = 0
+            self.currentState.duration = media.duration
+            self.currentState.abLoopA = nil
+            self.currentState.abLoopB = nil
+            self.currentState.audioTracks = []
+            self.currentState.subtitleTracks = []
+            self.currentState.chapters = []
+            try? self.setString("ab-loop-a", "no")
+            try? self.setString("ab-loop-b", "no")
+            self.publishState(force: true)
+        }
+
         // Ensure CAOpenGLLayer has mounted in an NSWindow and created mpv_render_context before vo=libmpv opens the decoder chain.
         let (layer, hostView) = await MainActor.run { (self.attachedLayer, self.renderView) }
         if let layer, let hostView, !layer.isRenderContextReady {
@@ -128,23 +152,8 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
                 try await Task.sleep(for: .milliseconds(15))
             }
         }
-        try await onWorker {
-            guard FileManager.default.fileExists(atPath: media.url.path) || media.url.scheme != "file" else {
-                throw PlaybackError.fileNotFound(media.url.path)
-            }
-            self.pendingMedia = media
-            self.hasLoadedCurrentMedia = false
-            self.hasPlaybackStarted = false
-            self.hasSettledAfterSeek = true
-            self.currentState.status = .loading
-            self.currentState.media = media
-            self.currentState.currentTime = 0
-            self.currentState.duration = media.duration
-            self.currentState.audioTracks = []
-            self.currentState.subtitleTracks = []
-            self.currentState.chapters = []
-            self.publishState(force: true)
 
+        try await onWorker {
             let rc = self.executeCommand(["loadfile", media.url.path, "replace"])
             if rc < 0 {
                 let err = PlaybackError.commandFailed(self.errorMessage(rc))
@@ -163,7 +172,13 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
             self.hasPlaybackStarted = false
             self.hasSettledAfterSeek = true
             self.pendingMedia = nil
-            self.currentState = PlaybackState(volume: self.currentState.volume, isMuted: self.currentState.isMuted)
+            self.currentState = PlaybackState(
+                playbackRate: self.currentState.playbackRate,
+                isPitchPreserved: self.currentState.isPitchPreserved,
+                isSubtitlesVisible: self.currentState.isSubtitlesVisible,
+                volume: self.currentState.volume,
+                isMuted: self.currentState.isMuted
+            )
             self.publishState(force: true)
             _ = handle
         }
@@ -253,6 +268,47 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
         }
     }
 
+    public func stepFrameForward() async throws {
+        try await onWorker {
+            let rc = self.executeCommand(["frame-step"])
+            guard rc >= 0 else {
+                throw PlaybackError.commandFailed(self.errorMessage(rc))
+            }
+            self.currentState.status = .paused
+            self.currentState.currentTime = self.getDouble("time-pos") ?? self.currentState.currentTime
+            self.publishState(force: true)
+        }
+    }
+
+    public func stepFrameBackward() async throws {
+        try await onWorker {
+            let rc = self.executeCommand(["frame-back-step"])
+            guard rc >= 0 else {
+                throw PlaybackError.commandFailed(self.errorMessage(rc))
+            }
+            self.currentState.status = .paused
+            self.currentState.currentTime = self.getDouble("time-pos") ?? self.currentState.currentTime
+            self.publishState(force: true)
+        }
+    }
+
+    public func setPlaybackRate(_ rate: Double) async throws {
+        try await onWorker {
+            let clamped = PlaybackSpeedPreset.clamp(rate)
+            try self.setDouble("speed", clamped)
+            self.currentState.playbackRate = clamped
+            self.publishState(force: true)
+        }
+    }
+
+    public func setPitchPreservation(_ enabled: Bool) async throws {
+        try await onWorker {
+            try self.setFlag("audio-pitch-correction", enabled)
+            self.currentState.isPitchPreserved = enabled
+            self.publishState(force: true)
+        }
+    }
+
     public func setVolume(_ normalized: Double) async throws {
         try await onWorker {
             let clamped = max(0.0, min(1.0, normalized))
@@ -291,6 +347,42 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
                 try self.setString(prop, "no")
             }
             self.refreshTracksAndMetadata()
+            self.publishState(force: true)
+        }
+    }
+
+    public func setSubtitlesVisible(_ visible: Bool) async throws {
+        try await onWorker {
+            try self.setFlag("sub-visibility", visible)
+            self.currentState.isSubtitlesVisible = visible
+            self.publishState(force: true)
+        }
+    }
+
+    public func setABLoop(a: TimeInterval?, b: TimeInterval?) async throws {
+        try await onWorker {
+            let normA = a.map { max(0, $0) }
+            let normB: TimeInterval?
+            if let aVal = normA, let bVal = b {
+                normB = max(aVal, bVal)
+            } else {
+                normB = b.map { max(0, $0) }
+            }
+
+            if let aVal = normA {
+                try self.setDouble("ab-loop-a", aVal)
+            } else {
+                try self.setString("ab-loop-a", "no")
+            }
+
+            if let bVal = normB {
+                try self.setDouble("ab-loop-b", bVal)
+            } else {
+                try self.setString("ab-loop-b", "no")
+            }
+
+            self.currentState.abLoopA = normA
+            self.currentState.abLoopB = normB
             self.publishState(force: true)
         }
     }
@@ -369,6 +461,14 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
         }
     }
 
+    public func currentStateSnapshot() async -> PlaybackState {
+        await onWorkerValue { self.currentState }
+    }
+
+    public func currentState() async -> PlaybackState {
+        await onWorkerValue { self.currentState }
+    }
+
     public func currentDiagnostics() async -> PlaybackDiagnostic {
         await onWorkerValue {
             PlaybackDiagnostic(
@@ -419,7 +519,10 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
 
         mpv_observe_property(handle, 0, "time-pos", MPV_FORMAT_DOUBLE)
         mpv_observe_property(handle, 0, "duration", MPV_FORMAT_DOUBLE)
+        mpv_observe_property(handle, 0, "demuxer-cache-time", MPV_FORMAT_DOUBLE)
         mpv_observe_property(handle, 0, "pause", MPV_FORMAT_FLAG)
+        mpv_observe_property(handle, 0, "speed", MPV_FORMAT_DOUBLE)
+        mpv_observe_property(handle, 0, "sub-visibility", MPV_FORMAT_FLAG)
         mpv_observe_property(handle, 0, "hwdec-current", MPV_FORMAT_STRING)
         mpv_observe_property(handle, 0, "track-list/count", MPV_FORMAT_INT64)
 
@@ -527,6 +630,21 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
             if prop.format == MPV_FORMAT_DOUBLE, let ptr = prop.data?.assumingMemoryBound(to: Double.self) {
                 currentState.duration = ptr.pointee
                 currentState.media?.duration = ptr.pointee
+                publishState(force: true)
+            }
+        case "demuxer-cache-time":
+            if prop.format == MPV_FORMAT_DOUBLE, let ptr = prop.data?.assumingMemoryBound(to: Double.self) {
+                currentState.bufferedTime = ptr.pointee
+                publishState(force: false)
+            }
+        case "speed":
+            if prop.format == MPV_FORMAT_DOUBLE, let ptr = prop.data?.assumingMemoryBound(to: Double.self) {
+                currentState.playbackRate = PlaybackSpeedPreset.clamp(ptr.pointee)
+                publishState(force: true)
+            }
+        case "sub-visibility":
+            if prop.format == MPV_FORMAT_FLAG, let ptr = prop.data?.assumingMemoryBound(to: Int32.self) {
+                currentState.isSubtitlesVisible = (ptr.pointee != 0)
                 publishState(force: true)
             }
         case "pause":

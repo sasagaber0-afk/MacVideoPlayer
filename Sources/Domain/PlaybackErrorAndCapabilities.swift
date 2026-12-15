@@ -66,6 +66,9 @@ public struct PlaybackCapabilities: Sendable, Equatable {
     public var activeDecoderMode: DecoderMode
     public var supportsExactSeek: Bool
     public var supportsFrameStepForward: Bool
+    public var supportsFrameStepBackward: Bool
+    public var supportsPitchCorrection: Bool
+    public var supportsScreenshotCapture: Bool
     public var supportsDualSubtitles: Bool
     public var isTLSVerificationEnabled: Bool
     public var renderBackendName: String
@@ -75,6 +78,9 @@ public struct PlaybackCapabilities: Sendable, Equatable {
         activeDecoderMode: DecoderMode = .unknown,
         supportsExactSeek: Bool = true,
         supportsFrameStepForward: Bool = true,
+        supportsFrameStepBackward: Bool = true,
+        supportsPitchCorrection: Bool = true,
+        supportsScreenshotCapture: Bool = true,
         supportsDualSubtitles: Bool = true,
         isTLSVerificationEnabled: Bool = true,
         renderBackendName: String = "CAOpenGLLayer (MPV_RENDER_API_TYPE_OPENGL)"
@@ -83,6 +89,9 @@ public struct PlaybackCapabilities: Sendable, Equatable {
         self.activeDecoderMode = activeDecoderMode
         self.supportsExactSeek = supportsExactSeek
         self.supportsFrameStepForward = supportsFrameStepForward
+        self.supportsFrameStepBackward = supportsFrameStepBackward
+        self.supportsPitchCorrection = supportsPitchCorrection
+        self.supportsScreenshotCapture = supportsScreenshotCapture
         self.supportsDualSubtitles = supportsDualSubtitles
         self.isTLSVerificationEnabled = isTLSVerificationEnabled
         self.renderBackendName = renderBackendName

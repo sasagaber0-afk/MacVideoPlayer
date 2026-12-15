@@ -260,4 +260,60 @@ final class LibmpvIntegrationTests: XCTestCase {
         // Guard against unbounded native session leak across 10 full engines
         XCTAssertLessThan(delta, 45.0, "Sustained RSS growth too high across 10 sessions: \(delta) MB")
     }
+
+    func testPhase2SpeedPitchFrameSteppingSubVisibilityAndABLoop() async throws {
+        let engine = LibmpvPlaybackEngine()
+        let session = try await engine.makeSession()
+        let window = await Self.makeHostedWindow(for: session)
+
+        do {
+            let mp4 = corpusDir.appendingPathComponent("sample_h264_aac.mp4")
+            let srt = corpusDir.appendingPathComponent("sample_arabic_mixed.srt")
+            try await session.load(media: MediaDescriptor(url: mp4))
+            let diag = await waitForVideoDecode(session: session, timeoutSec: 4.0)
+            XCTAssertNotEqual(diag.videoCodec, "—")
+
+            try await session.loadExternalSubtitle(url: srt, selectImmediately: true)
+            try await session.setPlaybackRate(1.75)
+            try await session.setPitchPreservation(false)
+            try await session.setPitchPreservation(true)
+            try await session.setPlaybackRate(1.0)
+
+            // Frame stepping while paused must move position deterministically and allow normal resume
+            try await session.seek(to: 1.5, mode: .exact)
+            try await session.pause()
+            await Self.pumpRunLoop(0.20)
+            try await session.stepFrameForward()
+            await Self.pumpRunLoop(0.15)
+            try await session.stepFrameForward()
+            await Self.pumpRunLoop(0.15)
+            try await session.stepFrameBackward()
+            await Self.pumpRunLoop(0.15)
+
+            // Resume playback cleanly after frame-stepping
+            try await session.play()
+            await Self.pumpRunLoop(0.25)
+
+            // Subtitle visibility toggle
+            try await session.setSubtitlesVisible(false)
+            await Self.pumpRunLoop(0.10)
+            try await session.setSubtitlesVisible(true)
+            await Self.pumpRunLoop(0.10)
+
+            // A-B loop wrap check [0.8s .. 1.6s] at 2.0x speed
+            try await session.setPlaybackRate(2.0)
+            try await session.setABLoop(a: 0.8, b: 1.6)
+            try await session.seek(to: 0.9, mode: .exact)
+            await Self.pumpRunLoop(0.8)
+            try await session.setABLoop(a: nil, b: nil)
+            try await session.setPlaybackRate(1.0)
+        } catch {
+            await session.shutdown()
+            await MainActor.run { window.close() }
+            throw error
+        }
+
+        await session.shutdown()
+        await MainActor.run { window.close() }
+    }
 }

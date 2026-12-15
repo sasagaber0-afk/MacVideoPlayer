@@ -1,8 +1,8 @@
 # ADR-001: Primary Playback Engine Selection (`libmpv`) & Dynamic LGPL Packaging
 
-**Status:** Accepted (Approved by Product Owner at Gate 0, 2026-12-15)  
+**Status:** Accepted (Gate 0 Approved 2026-12-15; Gate 1A Rendering Re-Validation Completed 2026-12-15)  
 **Date:** 2026-12-15  
-**Phase:** Phase 0 → Phase 1  
+**Phase:** Phase 0 → Phase 1 / Gate 1A → Phase 2  
 **Supporting Data:** [PLAYBACK_ENGINE_EVALUATION.md](../PLAYBACK_ENGINE_EVALUATION.md)
 
 ---
@@ -33,9 +33,13 @@ Three candidates were benchmarked empirically on Apple M1 (macOS 27.2.1): `libmp
    - Before app integration in Phase 1, establish a **reproducible, pinned, `arm64`-only dynamically linked LGPL `libmpv` build** (`Scripts/build_libmpv_lgpl.sh`) against LGPL-compatible FFmpeg dependencies (`--disable-gpl --disable-nonfree`), with GPL components disabled, TLS certificate verification enabled (`SecureTransport` / verified trust store), complete linkage & license audits (`BUILD_PROVENANCE.md`), and required LGPL notices + source/offer materials (`THIRD_PARTY_NOTICES.md`, `LGPL_SOURCE_OFFER.md`).
    - Dynamic linking does **not** eliminate LGPL compliance obligations; end-user library relinkability, copyright notices, build scripts/flags, and corresponding source availability remain mandatory.
 
-5. **Phase 1 Rendering Strategy (`CAOpenGLLayer` + `MPV_RENDER_API_TYPE_OPENGL` vs `MoltenVK` PR #7857):**
-   - Phase 0 `MPVWindowPoC` relied on `MPVKit`'s unmerged `0001-player-add-moltenvk-context.patch` (`wid` → `CAMetalLayer`). Upstream `mpv v0.42.0` does **not** ship `context_moltenvk.m`, and `libmpv`'s `mpv_render_context` officially supports `MPV_RENDER_API_TYPE_OPENGL` with `videotoolbox-gl` hardware interop.
-   - Therefore, Phase 1 adopts upstream **`MPV_RENDER_API_TYPE_OPENGL`** hosted in a dedicated **`CAOpenGLLayer`** subclass (`LibmpvOpenGLLayerView`) behind `VideoRenderHost` — zero unmerged mpv patches, full VideoToolbox zero-copy decode, clean Retina/display backing-scale tracking, and deterministic `mpv_render_context_free` teardown — while keeping `VideoRenderHost` abstracted to evaluate upstream `gpu-next`/Metal render APIs in future phases without leaking into UI or Domain.
+5. **Gate 1 & Gate 1A Rendering Strategy Validation (`CAOpenGLLayer` + `MPV_RENDER_API_TYPE_OPENGL` vs `cocoa-cb` vs `MoltenVK`):**
+   - Phase 0 `MPVWindowPoC` relied on `MPVKit`'s unmerged `0001-player-add-moltenvk-context.patch` (`wid` → `CAMetalLayer`). Upstream `mpv v0.41.0` / `v0.42.0` does **not** ship `context_moltenvk.m`, and `libmpv`'s `mpv_render_context` officially supports `MPV_RENDER_API_TYPE_OPENGL`, `D3D11`, and `SW` (no Metal/Vulkan render API).
+   - **Gate 1A `cocoa-cb` Investigation (Pinned Source Inspection + Isolated Build Spike):**
+     - Inspected upstream `mpv v0.41.0` (`41f6a645...`), `v0.42.0` (`b0841e8c...`), and `master` source (`meson.build`, `osdep/mac/app_hub.swift`, `osdep/mac/libmpv_helper.swift`, `video/out/cocoa_cb_common.swift`, `video/out/mac/gl_layer.swift`, `video/out/vo_libmpv.c`).
+     - Proved from source that `cocoa-cb` is **NOT** a native Metal renderer: it requires `gl-cocoa`, instantiates `GLLayer : CAOpenGLLayer`, and passes `MPV_RENDER_API_TYPE_OPENGL`. Even `--cocoa-cb-renderer` (`gpu` vs `gpu-next`), which only exists on unreleased `master` (absent in pinned `v0.41.0` and `v0.42.0`), still renders via `MPV_RENDER_API_TYPE_OPENGL` into a `CAOpenGLLayer`.
+     - Proved empirically in an isolated `-Dmacos-cocoa-cb=enabled` spike (`CocoaCBSpike` inside a SwiftUI `NSWindow` hosting an `NSView`) that `AppHub.initCocoaCb()` checks `NSApp is mpv.Application`, ignores `--wid`, and fails host app initialization with `[vo/libmpv] No render context set.` (`currentVO=nil`, `hwdec=nil`). Meanwhile `--vo=gpu --wid` fails with `Failed initializing any suitable GPU context!`.
+   - **Final Locked Decision:** Retain **`CAOpenGLLayer` (OpenGL 3.2 Core Profile) + `MPV_RENDER_API_TYPE_OPENGL`** inside `LibmpvOpenGLLayerView`, strictly encapsulated behind `VideoRenderHost` (`Playback/Abstractions/`). No UI or Domain code imports OpenGL or `CLibmpv`. This preserves verified `hwdec=videotoolbox`, 4K60 `dropped=0`, SwiftUI Liquid Glass overlays, deterministic teardown, and reproducible upstream-clean LGPL packaging while monitoring OpenGL deprecation (`RSK-11`) for a future migration once upstream `mpv` releases a non-OpenGL Metal/`libplacebo` `mpv_render_context` API (or an offscreen `CVPixelBuffer`/`AVSampleBufferDisplayLayer` bridge).
 
 ## Consequences
 

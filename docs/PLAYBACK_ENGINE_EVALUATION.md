@@ -81,3 +81,44 @@ All three harnesses ran on the identical 9-file synthetic legal corpus + real 87
 | **HDR / `libplacebo` readiness** | Uses `mpv` OpenGL renderer (`vo=libmpv`); sufficient for Phase 1–4 SDR/study; HDR EDR requires future render API update | Modern `libplacebo` Vulkan path, but depends on non-upstream patch or waiting for upstream `vo_libmpv` `gpu-next` |
 
 **Phase 1 Engineering Choice:** Use **`MPV_RENDER_API_TYPE_OPENGL` + `CAOpenGLLayer`** behind `VideoRenderHost` so our dynamic LGPL `libmpv` build stays 100% upstream-clean, avoids `MoltenVK`/`shaderc` bloat and unmerged patches, and cleanly abstracts the render surface for future Metal/Vulkan upgrades.
+
+---
+
+## 5. Gate 1A Rendering Architecture Investigation (`CAOpenGLLayer` vs Upstream `cocoa-cb`)
+
+Before locking Phase 2's rendering surface, upstream `mpv` `cocoa-cb` was audited directly from pinned source (`v0.41.0` `41f6a645...`, `v0.42.0` `b0841e8c...`, and `master`) and exercised in an isolated `-Dmacos-cocoa-cb=enabled` LGPL build + SwiftUI `NSViewRepresentable` spike (`CocoaCBSpike`).
+
+### Upstream Source Findings (Verified Directly in `mpv` Source)
+1. **`cocoa-cb` is OpenGL (`CAOpenGLLayer`), NOT Metal:** In `meson.build` (`v0.41.0:1629`, `v0.42.0:1681`, and `master`), `macos-cocoa-cb` requires `features['gl-cocoa']` and compiles `video/out/mac/gl_layer.swift` (`class GLLayer: CAOpenGLLayer`) alongside `osdep/mac/libmpv_helper.swift`, calling `mpv_render_context_create` with `MPV_RENDER_API_TYPE_OPENGL`. `MetalLayer` / `context_mac.m` (`macvk`) is ONLY used with `-Dvulkan=enabled` (`MoltenVK`) for standalone `mpv` windows, not `cocoa-cb` or `vo=libmpv`.
+2. **`--cocoa-cb-renderer` (`gpu` vs `gpu-next`) status:** Does **not** exist in pinned `v0.41.0` or `v0.42.0`; exists only on unreleased `master` (`osdep/mac/app_bridge.m:91`), where both `gpu` and `gpu-next` STILL pass `MPV_RENDER_API_TYPE_OPENGL` to `mpv_render_context_create` over `GLLayer : CAOpenGLLayer` (`master/osdep/mac/libmpv_helper.swift:40-49`).
+3. **Standalone-only design (`--wid` unsupported):** `osdep/mac/app_hub.swift:85` checks `if !isApplication { return }` (`NSApp is mpv.Application`) and `video/out/cocoa_cb_common.swift` creates its own `Window` (`NSWindow` subclass). `WinID` (`--wid`) is unread anywhere in `video/out/mac/*`, `osdep/mac/*`, or `cocoa_cb_common.swift`.
+4. **Empirical Spike Output (`CocoaCBSpike` on 1080p, 4K60, and 87m Lecture):**
+   - `cocoacb_no_ctx` (`vo=libmpv`, `macos-cocoa-cb` enabled, SwiftUI `NSWindow`): `initRC=0`, `hostSubviews=0`, `currentVO=nil`, `hwdec=nil`, `vcodec=nil` — fails with `[vo/libmpv] No render context set.` / `[cplayer] Error opening/initializing the selected video_out (--vo) device.`
+   - `cocoacb_wid` (`vo=libmpv --wid=<NSView*>`): identical failure (`[vo/libmpv] No render context set.`).
+   - `gpu_wid` (`vo=gpu --wid=<NSView*>`): fails with `[vo/gpu] Initializing GPU context 'auto'` → `[vo/gpu] Failed initializing any suitable GPU context!`.
+   - `gl_render_ctx` control (`vo=libmpv` + app `CAOpenGLLayer`): renders directly inside host `NSView` (`hasRenderCtx=yes`, `currentVO=libmpv`); furthermore, our production `LibmpvOpenGLLayerView` (with `kCGLOGLPVersion_3_2_Core`) achieves `hwdec=videotoolbox` and `dropped=0`, whereas a bare legacy GL 2.1 layer falls back to `hwdec=no` (`75.3%` CPU on 4K60).
+
+### Side-by-Side Comparison Matrix
+
+| Criterion | Existing `CAOpenGLLayer` (`LibmpvOpenGLLayerView`) | Cocoa Embedding (`cocoa-cb` in `mpv v0.41.0` / `v0.42.0`) |
+|---|---|---|
+| **Native integration** | **PASS:** Direct `VideoRenderHost` (`NSView` hosting `LibmpvCAOpenGLLayer`) inside SwiftUI `NSViewRepresentable` | **FAIL for app embedding:** Requires `NSApp is mpv.Application`; ignores `--wid`; spawns standalone `Window` only |
+| **Rendering backend** | OpenGL 3.2 Core Profile (`MPV_RENDER_API_TYPE_OPENGL` via `GLSL 4.10`) | Also `CAOpenGLLayer` + `MPV_RENDER_API_TYPE_OPENGL` (`v0.41`/`v0.42` only legacy `gpu`; `master` `gpu-next` still OpenGL) |
+| **Hardware decoding** | **VERIFIED:** `hwdec=videotoolbox` (`videotoolbox-gl`, `dropped=0`) | Failed VO init in host app (`hwdec=nil`, `currentVO=nil`) |
+| **SwiftUI compatibility** | **PASS:** Persistent `NSView` owned by `LibmpvPlaybackSession`, safe across panel toggles | **FAIL:** Fails init in `SwiftUI` `App` (`isApplication == false`, `hostSubviews=0`) |
+| **Liquid Glass overlay compatibility** | **PASS:** SwiftUI `.glassEffect(.regular)` layers cleanly over `CAOpenGLLayer` in `ZStack` | **FAIL:** No host `NSView` surface (`[vo/libmpv] No render context set.`) |
+| **Resize and Retina** | **PASS:** `needsDisplayOnBoundsChange`, `viewDidChangeBackingProperties`, `didChangeScreenNotification` (`scale=2.0`) | **FAIL (in host app):** No layer attached to host `NSView` |
+| **Fullscreen** | **PASS:** Uses host `NSWindow.toggleFullScreen` natively without losing playback | Standalone `Window` only (not host SwiftUI fullscreen) |
+| **1080p playback** | **PASS:** Open `219.5 ms`, CPU `14.5%`, RSS `129.08 MB`, `dropped=0` | **FAIL:** `[vo/libmpv] No render context set.` (`102.80 MB` idle RSS) |
+| **4K playback** | **PASS:** Open `187.9 ms`, CPU `24.0%`, RSS `163.36 MB`, `hwdec=videotoolbox`, `dropped=0` | **FAIL:** `[vo/libmpv] No render context set.` |
+| **CPU** | **PASS:** `14.5%` (1080p) / `24.0%` (4K60) / `15.1%` (87m lecture) | `3.0%–4.1%` idle (no VO / no decode frames rendered) |
+| **Memory** | **PASS:** 87m RSS `178.53 MB`; 10x cycle `+6.75 MB` Release / `-41.31 MB` XCTest | `102.8–123.9 MB` (failed VO setup) |
+| **Lifecycle stability** | **PASS:** Deterministic `mpv_render_context_free` → `mpv_terminate_destroy`; 0 crashes | Relies on global `AppHub.shared` singleton + `mpv.Application` delegate |
+| **Dependency footprint** | `libmpv.2.dylib` `3.5 MB` (15 total dylibs, `36 MB` app bundle) | Swells `libmpv.2.dylib` to `3.8 MB` (+`gl_layer` / `libswiftCoreFoundation`), plus standalone window chrome code |
+| **Licensing** | **LGPL v2.1+** (`--disable-gpl --disable-nonfree`, TLS ON via `SecureTransport`) | **LGPL v2.1+** (requires `gl-cocoa` OpenGL too) |
+| **Maintenance risk** | OpenGL deprecated since macOS 10.14 (`RSK-11`); mitigated by strict `VideoRenderHost` isolation | Same OpenGL deprecation (`swift.h:444`), **plus** upstream refuses host `NSApp`, **plus** `--cocoa-cb-renderer` only exists on unreleased `master` |
+
+### Gate 1A Automatic Decision
+
+**Decision: FALLBACK OUTCOME — RETAIN `CAOpenGLLayer` (`LibmpvOpenGLLayerView`) BEHIND `VideoRenderHost`.**  
+`cocoa-cb` offers zero Metal advantage (it is itself `CAOpenGLLayer`/OpenGL), does not support `--cocoa-cb-renderer` on pinned releases, and fails to embed inside a host SwiftUI/AppKit `NSView`. Our existing Core Profile 3.2 `CAOpenGLLayer` adapter already delivers verified `VideoToolbox` HW decode, 0-drop 4K60, full SwiftUI Liquid Glass compatibility, and clean LGPL packaging, with OpenGL completely hidden behind `VideoRenderHost` for future migration when upstream `mpv` exposes an official non-OpenGL (`Metal` / `libplacebo`) render-context API.

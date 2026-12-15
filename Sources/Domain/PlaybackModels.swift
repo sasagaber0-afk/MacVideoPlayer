@@ -124,7 +124,12 @@ public struct PlaybackState: Sendable, Equatable {
     public var status: PlaybackStatus
     public var currentTime: TimeInterval
     public var duration: TimeInterval
+    public var bufferedTime: TimeInterval
     public var playbackRate: Double
+    public var isPitchPreserved: Bool
+    public var isSubtitlesVisible: Bool
+    public var abLoopA: TimeInterval?
+    public var abLoopB: TimeInterval?
     public var volume: Double
     public var isMuted: Bool
     public var media: MediaDescriptor?
@@ -139,7 +144,12 @@ public struct PlaybackState: Sendable, Equatable {
         status: PlaybackStatus = .idle,
         currentTime: TimeInterval = 0,
         duration: TimeInterval = 0,
+        bufferedTime: TimeInterval = 0,
         playbackRate: Double = 1.0,
+        isPitchPreserved: Bool = true,
+        isSubtitlesVisible: Bool = true,
+        abLoopA: TimeInterval? = nil,
+        abLoopB: TimeInterval? = nil,
         volume: Double = 1.0,
         isMuted: Bool = false,
         media: MediaDescriptor? = nil,
@@ -153,7 +163,12 @@ public struct PlaybackState: Sendable, Equatable {
         self.status = status
         self.currentTime = currentTime
         self.duration = duration
+        self.bufferedTime = bufferedTime
         self.playbackRate = playbackRate
+        self.isPitchPreserved = isPitchPreserved
+        self.isSubtitlesVisible = isSubtitlesVisible
+        self.abLoopA = abLoopA
+        self.abLoopB = abLoopB
         self.volume = volume
         self.isMuted = isMuted
         self.media = media

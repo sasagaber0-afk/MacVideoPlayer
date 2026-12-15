@@ -109,9 +109,10 @@ public protocol PlaybackSession: AnyObject, Sendable {
 ## 4. Render Surface Lifecycle & Threading
 
 1. **Long-lived render view (`VideoRenderHost` / `LibmpvOpenGLLayerView`):** `LibmpvVideoSurfaceRepresentable` (`NSViewRepresentable`) hosts a persistent `LibmpvOpenGLLayerView` (`CAOpenGLLayer`) owned by `LibmpvPlaybackSession` — never recreated when SwiftUI toggles panels or resizes windows.
-2. **Why `MPV_RENDER_API_TYPE_OPENGL` in Phase 1 (vs `MoltenVK` PR #7857):**
-   - Upstream `mpv v0.42.0` provides `MPV_RENDER_API_TYPE_OPENGL` (`libmpv/render_gl.h`) with `videotoolbox-gl` zero-copy CVPixelBuffer hardware decode without unmerged `MoltenVK` context patches.
-   - All render setup/teardown is isolated inside `LibmpvOpenGLLayerView` behind `VideoRenderHost`, preserving clean migration to future upstream Metal/Vulkan render APIs.
+2. **Why `MPV_RENDER_API_TYPE_OPENGL` + `CAOpenGLLayer` Over `cocoa-cb` and `MoltenVK` PR #7857 (Gate 1 & Gate 1A Verified):**
+   - Upstream `mpv v0.41.0` / `v0.42.0` provides `MPV_RENDER_API_TYPE_OPENGL` (`libmpv/render_gl.h`) with `videotoolbox-gl` zero-copy `CVPixelBuffer` hardware decode without unmerged `MoltenVK` context patches.
+   - Gate 1A inspection and isolated spike testing proved `macos-cocoa-cb` is also OpenGL (`GLLayer : CAOpenGLLayer` + `MPV_RENDER_API_TYPE_OPENGL`), checks `NSApp is mpv.Application` (`AppHub.swift`), ignores `--wid`, and fails inside host SwiftUI/AppKit `NSView` embedding (`[vo/libmpv] No render context set.`). Even unreleased `master`'s `--cocoa-cb-renderer=gpu-next` still targets `MPV_RENDER_API_TYPE_OPENGL` rather than Metal.
+   - All OpenGL/CGL details stay strictly isolated inside `LibmpvOpenGLLayerView` behind `VideoRenderHost`, enabling future migration to an official non-OpenGL `mpv` Metal/`libplacebo` render API without touching Domain or UI modules.
 3. **Thread isolation:**
    - Dedicated `libmpv` worker serializes property/command mutations and drains `mpv_wait_event` via `mpv_set_wakeup_callback`, emitting throttled `PlaybackState` snapshots to `@MainActor`.
    - `mpv_render_context_set_update_callback` triggers asynchronous `setNeedsDisplay()` on the `CAOpenGLLayer` without blocking the engine worker.

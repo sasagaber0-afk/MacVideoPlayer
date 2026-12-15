@@ -1,0 +1,834 @@
+import AppKit
+import Combine
+import DesignSystem
+import Domain
+import Foundation
+import MediaServices
+import Persistence
+import Playback
+
+@MainActor
+public final class PlayerViewModel: ObservableObject {
+    @Published public private(set) var state = PlaybackState()
+    @Published public private(set) var capabilities = PlaybackCapabilities()
+    @Published public private(set) var diagnostics = PlaybackDiagnostic()
+    @Published public private(set) var auxiliaryInfo: AuxiliaryMediaInspection?
+    @Published public private(set) var renderHost: (any VideoRenderHost)?
+    @Published public private(set) var queue = PlaybackQueueState()
+    @Published public var preferences: PlayerPreferences
+    @Published public var layoutMode: WindowLayoutMode = .standard
+    @Published public var isControlsVisible: Bool = true
+    @Published public var isScrubbing: Bool = false
+    @Published public var isPointerHoveringControls: Bool = false
+    @Published public var isQueuePresented: Bool = false
+    @Published public var isShortcutsPresented: Bool = false
+    @Published public var isDiagnosticsPresented: Bool = false
+    @Published public private(set) var recentSessions: [RecentMediaSessionRecord] = []
+    @Published public private(set) var hudMessage: TransientHUDMessage?
+    @Published public private(set) var lastSavedScreenshotURL: URL?
+    @Published public var lastErrorBanner: String?
+
+    private let engine: any PlaybackEngine
+    private let database: AppDatabase?
+    private var session: (any PlaybackSession)?
+    private var activeSecurityAccess: SecurityScopedAccessSession?
+    private var activeSubtitleAccessSessions: [SecurityScopedAccessSession] = []
+    private var observationTasks: [Task<Void, Never>] = []
+    private var sessionStartupTask: Task<Void, Never>?
+    private var hideControlsTask: Task<Void, Never>?
+    private var hudTask: Task<Void, Never>?
+    private var lastPositionPersistUptime: UInt64 = 0
+    private var pendingAutoAdvanceForMediaID: UUID?
+    private var isShutDown = false
+
+    public static let playlistExtensions: Set<String> = ["m3u", "m3u8"]
+    public static let subtitleExtensions: Set<String> = ["srt", "vtt", "ass", "ssa"]
+
+    public init(engine: any PlaybackEngine, database: AppDatabase? = nil) {
+        self.engine = engine
+        self.database = database
+        self.preferences = (try? database?.loadPreferences()) ?? PlayerPreferences()
+        self.recentSessions = (try? database?.fetchRecentSessions(limit: 12)) ?? []
+    }
+
+    public func ensureSessionStarted() async -> (any VideoRenderHost)? {
+        guard !isShutDown else { return nil }
+        if let renderHost {
+            return renderHost
+        }
+        if let existingTask = sessionStartupTask {
+            await existingTask.value
+            return renderHost
+        }
+        let task = Task<Void, Never> { @MainActor [weak self] in
+            guard let self, !self.isShutDown else { return }
+            if self.renderHost != nil { return }
+            if let session = self.session {
+                self.renderHost = session.makeRenderHost()
+                return
+            }
+            do {
+                let newSession = try await self.engine.makeSession()
+                guard !self.isShutDown else {
+                    await newSession.shutdown()
+                    return
+                }
+                self.session = newSession
+                self.startObserving(session: newSession)
+                try? await newSession.setPlaybackRate(self.preferences.preferredPlaybackSpeed)
+                try? await newSession.setPitchPreservation(self.preferences.preservePitch)
+                if self.preferences.rememberVolume {
+                    try? await newSession.setVolume(self.preferences.defaultVolume)
+                }
+                self.renderHost = newSession.makeRenderHost()
+            } catch {
+                self.lastErrorBanner = error.localizedDescription
+            }
+        }
+        sessionStartupTask = task
+        await task.value
+        sessionStartupTask = nil
+        return renderHost
+    }
+
+    // MARK: - Opening, Queues & Playlists
+
+    public func openFile(url: URL) async {
+        await openFiles(urls: [url], replaceQueue: true)
+    }
+
+    public func openFiles(urls: [URL], replaceQueue: Bool = true) async {
+        var expanded: [QueueItem] = []
+        for url in urls {
+            let ext = url.pathExtension.lowercased()
+            if Self.playlistExtensions.contains(ext) {
+                let parsed = parsePlaylist(at: url)
+                expanded.append(contentsOf: parsed)
+            } else {
+                expanded.append(QueueItem(url: url, title: url.lastPathComponent))
+            }
+        }
+        guard !expanded.isEmpty else {
+            lastErrorBanner = PlaybackError.fileNotFound("No playable local items found.").localizedDescription
+            return
+        }
+
+        if replaceQueue {
+            queue.setQueue(expanded, startAt: 0)
+            if let first = queue.currentItem {
+                await loadQueueItem(first, allowResume: true)
+            }
+        } else {
+            let wasEmpty = queue.currentItem == nil
+            queue.enqueue(expanded)
+            if wasEmpty, let first = queue.currentItem {
+                await loadQueueItem(first, allowResume: true)
+            } else {
+                showHUD(symbol: "text.badge.plus", text: "Added \(expanded.count) to Queue")
+            }
+        }
+    }
+
+    public func enqueueFiles(urls: [URL]) async {
+        await openFiles(urls: urls, replaceQueue: false)
+    }
+
+    public func playQueueItem(at index: Int) async {
+        guard let item = queue.select(at: index) else { return }
+        await loadQueueItem(item, allowResume: true)
+    }
+
+    public func removeQueueItem(at index: Int) async {
+        let removingCurrent = queue.currentIndex == index
+        queue.remove(at: index)
+        if removingCurrent {
+            if let next = queue.currentItem {
+                await loadQueueItem(next, allowResume: false)
+            } else {
+                await stopPlayback()
+            }
+        }
+    }
+
+    public func moveQueueItems(fromOffsets source: IndexSet, toOffset destination: Int) {
+        queue.move(fromOffsets: source, toOffset: destination)
+    }
+
+    public func clearQueue() {
+        queue.clear()
+    }
+
+    public func nextItem(manual: Bool = true) async {
+        guard let next = queue.advanceNext(manual: manual) else { return }
+        await loadQueueItem(next, allowResume: !manual ? false : false)
+    }
+
+    public func previousItem() async {
+        guard let prev = queue.advancePrevious() else { return }
+        await loadQueueItem(prev, allowResume: false)
+    }
+
+    public func cycleRepeatMode() {
+        queue.repeatMode = queue.repeatMode.next()
+        showHUD(symbol: queue.repeatMode.systemImage, text: queue.repeatMode.displayTitle)
+    }
+
+    public func toggleShuffle() {
+        queue.isShuffleEnabled.toggle()
+        showHUD(symbol: "shuffle", text: queue.isShuffleEnabled ? "Shuffle On" : "Shuffle Off")
+    }
+
+    public func retryCurrentMedia() async {
+        guard let url = state.media?.url else { return }
+        await loadURLIntoSession(url, title: state.media?.title ?? url.lastPathComponent, allowResume: true)
+    }
+
+    private func parsePlaylist(at url: URL) -> [QueueItem] {
+        let access = SecurityScopedAccessSession(url: url)
+        defer { access.release() }
+        guard let content = try? String(contentsOf: url, encoding: .utf8) else {
+            lastErrorBanner = "Could not read playlist file: \(url.lastPathComponent)"
+            return []
+        }
+        return M3UPlaylistParser.parse(contents: content, baseDirectory: url.deletingLastPathComponent())
+    }
+
+    private func loadQueueItem(_ item: QueueItem, allowResume: Bool) async {
+        await loadURLIntoSession(item.url, title: item.title, allowResume: allowResume)
+    }
+
+    private func loadURLIntoSession(_ url: URL, title: String, allowResume: Bool) async {
+        lastErrorBanner = nil
+        pendingAutoAdvanceForMediaID = nil
+        _ = await ensureSessionStarted()
+        guard let session else { return }
+
+        persistCurrentPositionIfNeeded(force: true)
+
+        activeSecurityAccess?.release()
+        let access = SecurityScopedAccessSession(url: url)
+        activeSecurityAccess = access
+        let bookmark = access.makeBookmarkData()
+
+        let descriptor = MediaDescriptor(url: url, title: title)
+        do {
+            try await session.load(media: descriptor)
+            try? await session.setPlaybackRate(preferences.preferredPlaybackSpeed)
+            try? await session.setPitchPreservation(preferences.preservePitch)
+            if preferences.rememberVolume {
+                try? await session.setVolume(preferences.defaultVolume)
+            }
+
+            if allowResume,
+               preferences.resumePlaybackBehavior,
+               let previous = try? database?.fetchRecentSession(urlString: url.absoluteString),
+               ResumePositionPolicy.shouldResume(position: previous.lastPositionSeconds, duration: previous.durationSeconds) {
+                try? await session.seek(to: previous.lastPositionSeconds, mode: .approximate)
+                showHUD(symbol: "arrow.counterclockwise", text: "Resumed at \(TimecodeFormatter.format(previous.lastPositionSeconds))")
+            }
+
+            if let aux = await AVFoundationAuxiliaryInspector.inspectIfSupported(url: url) {
+                auxiliaryInfo = aux
+            } else {
+                auxiliaryInfo = nil
+            }
+            let record = RecentMediaSessionRecord(
+                urlString: url.absoluteString,
+                title: descriptor.title,
+                lastPositionSeconds: 0,
+                durationSeconds: auxiliaryInfo?.durationSeconds ?? 0,
+                lastOpenedAt: Date(),
+                securityBookmarkData: bookmark
+            )
+            try? database?.upsertRecentSession(record)
+            recentSessions = (try? database?.fetchRecentSessions(limit: 12)) ?? recentSessions
+            notifyUserActivity(showControls: true)
+        } catch {
+            lastErrorBanner = error.localizedDescription
+            notifyUserActivity(showControls: true)
+        }
+    }
+
+    public func loadExternalSubtitle(url: URL, selectImmediately: Bool = true) async {
+        guard let session else { return }
+        let subAccess = SecurityScopedAccessSession(url: url)
+        activeSubtitleAccessSessions.append(subAccess)
+        do {
+            try await session.loadExternalSubtitle(url: url, selectImmediately: selectImmediately)
+            showHUD(symbol: "captions.bubble.fill", text: url.lastPathComponent)
+        } catch {
+            lastErrorBanner = error.localizedDescription
+        }
+    }
+
+    // MARK: - Transport, Speed, Stepping, Audio/Subtitles
+
+    private func syncStateFromSession() async {
+        guard let session else { return }
+        self.state = await session.currentState()
+    }
+
+    public func togglePlayPause() async {
+        do {
+            if state.status == .ended {
+                await restartCurrentMedia()
+                return
+            }
+            try await session?.togglePlayPause()
+            await syncStateFromSession()
+            notifyUserActivity(showControls: true)
+        } catch {
+            lastErrorBanner = error.localizedDescription
+        }
+    }
+
+    public func play() async {
+        do {
+            try await session?.play()
+            await syncStateFromSession()
+            notifyUserActivity(showControls: true)
+        } catch {
+            lastErrorBanner = error.localizedDescription
+        }
+    }
+
+    public func pause() async {
+        do {
+            try await session?.pause()
+            await syncStateFromSession()
+            notifyUserActivity(showControls: true)
+        } catch {
+            lastErrorBanner = error.localizedDescription
+        }
+    }
+
+    public func restartCurrentMedia() async {
+        do {
+            try await session?.seek(to: 0, mode: .exact)
+            try await session?.play()
+            await syncStateFromSession()
+            notifyUserActivity(showControls: true)
+        } catch {
+            lastErrorBanner = error.localizedDescription
+        }
+    }
+
+    public func stopPlayback() async {
+        do {
+            persistCurrentPositionIfNeeded(force: true)
+            try await session?.stop()
+            await syncStateFromSession()
+            isControlsVisible = true
+        } catch {
+            lastErrorBanner = error.localizedDescription
+        }
+    }
+
+    public func seek(to seconds: TimeInterval, mode: SeekMode = .exact) async {
+        do {
+            let clamped: TimeInterval
+            if state.duration > 0 {
+                clamped = max(0, min(state.duration, seconds))
+            } else {
+                clamped = max(0, seconds)
+            }
+            try await session?.seek(to: clamped, mode: mode)
+            await syncStateFromSession()
+            notifyUserActivity(showControls: true)
+        } catch {
+            lastErrorBanner = error.localizedDescription
+        }
+    }
+
+    public func seekBy(delta: TimeInterval, showOverlay: Bool = true) async {
+        let target = state.currentTime + delta
+        await seek(to: target, mode: .exact)
+        if showOverlay {
+            let sign = delta >= 0 ? "+" : ""
+            showHUD(symbol: delta >= 0 ? "goforward" : "gobackward", text: "\(sign)\(Int(delta))s")
+        }
+    }
+
+    public func seekShort(forward: Bool) async {
+        let delta = forward ? preferences.shortSeekInterval : -preferences.shortSeekInterval
+        await seekBy(delta: delta, showOverlay: true)
+    }
+
+    public func seekLong(forward: Bool) async {
+        let delta = forward ? preferences.longSeekInterval : -preferences.longSeekInterval
+        await seekBy(delta: delta, showOverlay: true)
+    }
+
+    public func stepFrameForward() async {
+        do {
+            try await session?.stepFrameForward()
+            await syncStateFromSession()
+            showHUD(symbol: "forward.frame.fill", text: "Frame Forward")
+            notifyUserActivity(showControls: true)
+        } catch {
+            lastErrorBanner = error.localizedDescription
+        }
+    }
+
+    public func stepFrameBackward() async {
+        do {
+            try await session?.stepFrameBackward()
+            await syncStateFromSession()
+            showHUD(symbol: "backward.frame.fill", text: "Frame Backward")
+            notifyUserActivity(showControls: true)
+        } catch {
+            lastErrorBanner = error.localizedDescription
+        }
+    }
+
+    public func setPlaybackRate(_ rate: Double, persistAsDefault: Bool = true) async {
+        let clamped = PlaybackSpeedPreset.clamp(rate)
+        do {
+            try await session?.setPlaybackRate(clamped)
+            await syncStateFromSession()
+            if persistAsDefault {
+                preferences.preferredPlaybackSpeed = clamped
+                persistPreferences()
+            }
+            showHUD(symbol: "gauge.with.dots.needle.67percent", text: PlaybackSpeedPreset.format(clamped))
+            notifyUserActivity(showControls: true)
+        } catch {
+            lastErrorBanner = error.localizedDescription
+        }
+    }
+
+    public func stepPlaybackRate(delta: Double) async {
+        let next = PlaybackSpeedPreset.step(from: state.playbackRate, delta: delta)
+        await setPlaybackRate(next, persistAsDefault: true)
+    }
+
+    public func setPreservePitch(_ enabled: Bool) async {
+        do {
+            try await session?.setPitchPreservation(enabled)
+            await syncStateFromSession()
+            preferences.preservePitch = enabled
+            persistPreferences()
+            showHUD(symbol: "tuningfork", text: enabled ? "Pitch Correction On" : "Pitch Correction Off")
+        } catch {
+            lastErrorBanner = error.localizedDescription
+        }
+    }
+
+    public func setVolume(_ value: Double) async {
+        let clamped = max(0, min(1, value))
+        do {
+            try await session?.setVolume(clamped)
+            await syncStateFromSession()
+            if preferences.rememberVolume {
+                preferences.defaultVolume = clamped
+                persistPreferences()
+            }
+            showHUD(symbol: clamped <= 0.001 ? "speaker.slash.fill" : "speaker.wave.2.fill", text: "Volume \(Int((clamped * 100).rounded()))%")
+            notifyUserActivity(showControls: true)
+        } catch {
+            lastErrorBanner = error.localizedDescription
+        }
+    }
+
+    public func adjustVolume(delta: Double) async {
+        await setVolume(state.volume + delta)
+    }
+
+    public func toggleMute() async {
+        let nextMuted = !state.isMuted
+        do {
+            try await session?.setMuted(nextMuted)
+            await syncStateFromSession()
+            showHUD(symbol: nextMuted ? "speaker.slash.fill" : "speaker.wave.2.fill", text: nextMuted ? "Muted" : "Unmuted")
+            notifyUserActivity(showControls: true)
+        } catch {
+            lastErrorBanner = error.localizedDescription
+        }
+    }
+
+    public func selectAudioTrack(_ id: TrackID?) async {
+        do {
+            try await session?.selectAudioTrack(id)
+            await syncStateFromSession()
+            if let id, let track = state.audioTracks.first(where: { $0.id == id }) {
+                showHUD(symbol: "waveform", text: track.displayName)
+            } else {
+                showHUD(symbol: "speaker.slash", text: "Audio Disabled")
+            }
+        } catch {
+            lastErrorBanner = error.localizedDescription
+        }
+    }
+
+    public func selectSubtitleTrack(_ id: TrackID?, slot: SubtitleSlot) async {
+        do {
+            try await session?.selectSubtitleTrack(id, slot: slot)
+            if slot == .primary, id != nil, !state.isSubtitlesVisible {
+                try? await session?.setSubtitlesVisible(true)
+            }
+            await syncStateFromSession()
+        } catch {
+            lastErrorBanner = error.localizedDescription
+        }
+    }
+
+    public func toggleSubtitlesVisible() async {
+        let next = !state.isSubtitlesVisible
+        do {
+            try await session?.setSubtitlesVisible(next)
+            await syncStateFromSession()
+            showHUD(symbol: next ? "captions.bubble.fill" : "captions.bubble", text: next ? "Subtitles On" : "Subtitles Off")
+        } catch {
+            lastErrorBanner = error.localizedDescription
+        }
+    }
+
+    // MARK: - A-B Loop
+
+    public func setABLoopA(at seconds: TimeInterval? = nil) async {
+        let pointA = max(0, seconds ?? state.currentTime)
+        let currentB = state.abLoopB.map { max(pointA, $0) }
+        do {
+            try await session?.setABLoop(a: pointA, b: currentB)
+            await syncStateFromSession()
+            showHUD(symbol: "repeat.circle", text: "Loop A: \(TimecodeFormatter.format(pointA))")
+        } catch {
+            lastErrorBanner = error.localizedDescription
+        }
+    }
+
+    public func setABLoopB(at seconds: TimeInterval? = nil) async {
+        let pointB = max(0, seconds ?? state.currentTime)
+        let pointA = state.abLoopA ?? 0
+        do {
+            let finalA = min(pointA, pointB)
+            let finalB = max(pointA, pointB)
+            try await session?.setABLoop(a: finalA, b: finalB)
+            await syncStateFromSession()
+            showHUD(symbol: "repeat.circle.fill", text: "Loop \(TimecodeFormatter.format(finalA)) – \(TimecodeFormatter.format(finalB))")
+        } catch {
+            lastErrorBanner = error.localizedDescription
+        }
+    }
+
+    public func clearABLoop() async {
+        do {
+            try await session?.setABLoop(a: nil, b: nil)
+            await syncStateFromSession()
+            showHUD(symbol: "repeat.circle", text: "A–B Loop Cleared")
+        } catch {
+            lastErrorBanner = error.localizedDescription
+        }
+    }
+
+    public func cycleABLoop() async {
+        if state.abLoopA == nil {
+            await setABLoopA()
+        } else if state.abLoopB == nil {
+            await setABLoopB()
+        } else {
+            await clearABLoop()
+        }
+    }
+
+    // MARK: - Window Modes, Auto-Hide Controls & Screenshots
+
+    public func setLayoutMode(_ mode: WindowLayoutMode) {
+        layoutMode = mode
+        if mode == .minimal {
+            isQueuePresented = false
+        }
+        showHUD(symbol: mode.systemImage, text: "\(mode.displayTitle) Layout")
+        notifyUserActivity(showControls: mode != .minimal)
+    }
+
+    public func toggleTheaterMode() {
+        setLayoutMode(layoutMode == .theater ? .standard : .theater)
+    }
+
+    public func toggleMinimalMode() {
+        setLayoutMode(layoutMode == .minimal ? .standard : .minimal)
+    }
+
+    public func handleEscape(isWindowFullscreen: Bool) {
+        if isWindowFullscreen {
+            NSApp.keyWindow?.toggleFullScreen(nil)
+            return
+        }
+        if isShortcutsPresented {
+            isShortcutsPresented = false
+            return
+        }
+        if isDiagnosticsPresented {
+            isDiagnosticsPresented = false
+            return
+        }
+        if isQueuePresented {
+            isQueuePresented = false
+            return
+        }
+        if layoutMode != .standard {
+            setLayoutMode(.standard)
+            return
+        }
+        isControlsVisible.toggle()
+        if isControlsVisible {
+            scheduleControlsAutoHide()
+        }
+    }
+
+    public func notifyUserActivity(showControls: Bool = true) {
+        if showControls && !isControlsVisible {
+            isControlsVisible = true
+        }
+        scheduleControlsAutoHide()
+    }
+
+    public func setPointerHoveringControls(_ hovering: Bool) {
+        isPointerHoveringControls = hovering
+        if hovering {
+            isControlsVisible = true
+            hideControlsTask?.cancel()
+            hideControlsTask = nil
+        } else {
+            scheduleControlsAutoHide()
+        }
+    }
+
+    public func setScrubbing(_ scrubbing: Bool) {
+        isScrubbing = scrubbing
+        if scrubbing {
+            isControlsVisible = true
+            hideControlsTask?.cancel()
+            hideControlsTask = nil
+        } else {
+            scheduleControlsAutoHide()
+        }
+    }
+
+    private func scheduleControlsAutoHide() {
+        hideControlsTask?.cancel()
+        guard state.media != nil,
+              state.status == .playing,
+              !isScrubbing,
+              !isPointerHoveringControls,
+              !isQueuePresented,
+              !isShortcutsPresented,
+              !isDiagnosticsPresented else {
+            return
+        }
+        let delay = preferences.autoHideControlsDelay
+        hideControlsTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self else { return }
+            if self.state.status == .playing && !self.isScrubbing && !self.isPointerHoveringControls && !self.isQueuePresented {
+                self.isControlsVisible = false
+            }
+        }
+    }
+
+    @discardableResult
+    public func captureUserScreenshot(destinationDirectory: URL? = nil) async -> URL? {
+        guard let session else { return nil }
+        let baseDir = destinationDirectory ?? Self.defaultScreenshotsDirectory
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss-SSS"
+        let stamp = formatter.string(from: Date())
+        let filename = "MacVideoPlayer-\(stamp).png"
+        let outURL = baseDir.appendingPathComponent(filename)
+
+        do {
+            try await session.captureRawPNG(includeSubtitles: state.isSubtitlesVisible, destination: outURL)
+            lastSavedScreenshotURL = outURL
+            showHUD(symbol: "camera.fill", text: "Saved Screenshot")
+            return outURL
+        } catch {
+            lastErrorBanner = error.localizedDescription
+            return nil
+        }
+    }
+
+    public func captureRawScreenshot(to url: URL) async {
+        do {
+            try await session?.captureRawPNG(includeSubtitles: state.isSubtitlesVisible, destination: url)
+        } catch {
+            lastErrorBanner = error.localizedDescription
+        }
+    }
+
+    public static var defaultScreenshotsDirectory: URL {
+        let pictures = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        return pictures.appendingPathComponent("MacVideoPlayer Screenshots", isDirectory: true)
+    }
+
+    // MARK: - Preferences & Diagnostics
+
+    public func updatePreferences(_ mutate: (inout PlayerPreferences) -> Void) {
+        mutate(&preferences)
+        preferences.preferredPlaybackSpeed = PlaybackSpeedPreset.clamp(preferences.preferredPlaybackSpeed)
+        persistPreferences()
+    }
+
+    public func resetPreferences() {
+        preferences = PlayerPreferences()
+        persistPreferences()
+        Task {
+            try? await session?.setPlaybackRate(preferences.preferredPlaybackSpeed)
+            try? await session?.setPitchPreservation(preferences.preservePitch)
+            try? await session?.setVolume(preferences.defaultVolume)
+        }
+        showHUD(symbol: "arrow.counterclockwise", text: "Preferences Reset")
+    }
+
+    private func persistPreferences() {
+        try? database?.savePreferences(preferences)
+    }
+
+    public func refreshDiagnostics() async {
+        guard let session else { return }
+        diagnostics = await session.currentDiagnostics()
+    }
+
+    public func shutdown() async {
+        guard !isShutDown else { return }
+        isShutDown = true
+        sessionStartupTask?.cancel()
+        sessionStartupTask = nil
+
+        hideControlsTask?.cancel()
+        hideControlsTask = nil
+        hudTask?.cancel()
+        hudTask = nil
+
+        persistCurrentPositionIfNeeded(force: true)
+        if preferences.rememberVolume {
+            preferences.defaultVolume = state.volume
+            persistPreferences()
+        }
+
+        observationTasks.forEach { $0.cancel() }
+        observationTasks.removeAll()
+        if let session {
+            await session.shutdown()
+            self.session = nil
+        }
+        self.renderHost = nil
+        activeSecurityAccess?.release()
+        activeSecurityAccess = nil
+        activeSubtitleAccessSessions.forEach { $0.release() }
+        activeSubtitleAccessSessions.removeAll()
+    }
+
+    // MARK: - Private Observation & Helpers
+
+    private func showHUD(symbol: String, text: String) {
+        hudTask?.cancel()
+        let msg = TransientHUDMessage(symbol: symbol, text: text)
+        hudMessage = msg
+        hudTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled, let self else { return }
+            if self.hudMessage?.id == msg.id {
+                self.hudMessage = nil
+            }
+        }
+    }
+
+    private func persistCurrentPositionIfNeeded(force: Bool) {
+        guard let media = state.media else { return }
+        let now = DispatchTime.now().uptimeNanoseconds
+        if !force && now - lastPositionPersistUptime < 5_000_000_000 { // max once every 5s during playback
+            return
+        }
+        lastPositionPersistUptime = now
+        let pos = state.status == .ended ? 0 : state.currentTime
+        let record = RecentMediaSessionRecord(
+            urlString: media.url.absoluteString,
+            title: media.title,
+            lastPositionSeconds: pos,
+            durationSeconds: state.duration,
+            lastOpenedAt: Date(),
+            securityBookmarkData: activeSecurityAccess?.makeBookmarkData()
+        )
+        try? database?.upsertRecentSession(record)
+        recentSessions = (try? database?.fetchRecentSessions(limit: 12)) ?? recentSessions
+    }
+
+    private func startObserving(session: any PlaybackSession) {
+        observationTasks.forEach { $0.cancel() }
+        observationTasks = [
+            Task { [weak self] in
+                for await newState in session.stateStream {
+                    guard !Task.isCancelled, let self else { break }
+                    let prevStatus = self.state.status
+                    self.state = newState
+                    if let currentIdx = self.queue.currentIndex,
+                       self.queue.items.indices.contains(currentIdx),
+                       newState.duration > 0,
+                       self.queue.items[currentIdx].duration <= 0 {
+                        var copy = self.queue.items
+                        copy[currentIdx].duration = newState.duration
+                        self.queue = PlaybackQueueState(
+                            items: copy,
+                            currentIndex: currentIdx,
+                            repeatMode: self.queue.repeatMode,
+                            isShuffleEnabled: self.queue.isShuffleEnabled
+                        )
+                    }
+                    if case let .failed(err) = newState.status {
+                        self.lastErrorBanner = err.localizedDescription
+                        self.isControlsVisible = true
+                    } else if newState.status == .paused || newState.status == .ended {
+                        self.hideControlsTask?.cancel()
+                        self.isControlsVisible = true
+                        if prevStatus != newState.status {
+                            self.persistCurrentPositionIfNeeded(force: true)
+                        }
+                    } else if prevStatus != .playing && newState.status == .playing {
+                        self.scheduleControlsAutoHide()
+                    }
+                    if newState.status == .playing {
+                        self.persistCurrentPositionIfNeeded(force: false)
+                    }
+                }
+            },
+            Task { [weak self] in
+                for await newCaps in session.capabilitiesStream {
+                    guard !Task.isCancelled else { break }
+                    self?.capabilities = newCaps
+                }
+            },
+            Task { [weak self] in
+                for await event in session.eventStream {
+                    guard !Task.isCancelled, let self else { break }
+                    switch event {
+                    case let .error(err):
+                        self.lastErrorBanner = err.localizedDescription
+                        self.isControlsVisible = true
+                    case .endOfFile:
+                        await self.handleEndOfFile()
+                    default:
+                        break
+                    }
+                }
+            }
+        ]
+    }
+
+    private func handleEndOfFile() async {
+        let currentID = state.media?.id
+        guard pendingAutoAdvanceForMediaID != currentID else { return }
+        pendingAutoAdvanceForMediaID = currentID
+
+        if queue.repeatMode == .one {
+            await restartCurrentMedia()
+            return
+        }
+        if queue.hasNext, let next = queue.advanceNext(manual: false) {
+            await loadQueueItem(next, allowResume: false)
+            return
+        }
+        isControlsVisible = true
+    }
+}

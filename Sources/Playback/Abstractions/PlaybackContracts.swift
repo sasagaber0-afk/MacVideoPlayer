@@ -27,14 +27,21 @@ public protocol PlaybackSession: AnyObject, Sendable {
     func stop() async throws
     func togglePlayPause() async throws
     func seek(to seconds: TimeInterval, mode: SeekMode) async throws
+    func stepFrameForward() async throws
+    func stepFrameBackward() async throws
+    func setPlaybackRate(_ rate: Double) async throws
+    func setPitchPreservation(_ enabled: Bool) async throws
     func setVolume(_ normalized: Double) async throws
     func setMuted(_ muted: Bool) async throws
 
     func selectAudioTrack(_ id: TrackID?) async throws
     func selectSubtitleTrack(_ id: TrackID?, slot: SubtitleSlot) async throws
+    func setSubtitlesVisible(_ visible: Bool) async throws
     func loadExternalSubtitle(url: URL, selectImmediately: Bool) async throws
     func removeExternalSubtitle(_ id: TrackID) async throws
+    func setABLoop(a: TimeInterval?, b: TimeInterval?) async throws
 
     func captureRawPNG(includeSubtitles: Bool, destination: URL) async throws
+    func currentState() async -> PlaybackState
     func currentDiagnostics() async -> PlaybackDiagnostic
 }

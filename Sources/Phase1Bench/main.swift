@@ -82,7 +82,7 @@ struct Phase1Bench {
         let tReady = DispatchTime.now().uptimeNanoseconds
         let startupMs = Double(tReady - tStart) / 1_000_000.0
 
-        print("=== Phase 1 Release Benchmark (Apple M1 / 8 GB / Dynamic LGPL libmpv) ===")
+        print("=== Release Benchmark (Apple M1 / 8 GB / Dynamic LGPL libmpv / Phase 2) ===")
         print(String(format: "Cold engine+window startup: %.2f ms | Initial RSS: %.2f MB", startupMs, currentRSSMB()))
 
         let mediaTargets: [(String, URL, Double)] = [
@@ -110,6 +110,47 @@ struct Phase1Bench {
             print(String(format: "[%@] open=%.1fms cpu=%.1f%% rss=%.2fMB hwdec=%@ tls=%@ dropped=%lld",
                          label, openMs, cpuPct, currentRSSMB(), diag.hwdecCurrent,
                          diag.tlsVerifyEnabled ? "yes" : "no", diag.droppedFrameCount))
+        }
+
+        // Phase 2 Benchmarks: Timeline rapid seeking & Dynamic Window Resize during real lecture playback
+        if FileManager.default.fileExists(atPath: realLecture.path) {
+            try await session.load(media: MediaDescriptor(url: realLecture))
+            await waitForDecodedVideo(session: session, timeoutSec: 4.0)
+
+            let seekStart = DispatchTime.now().uptimeNanoseconds
+            let seekTargets = stride(from: 60.0, through: 2100.0, by: 150.0) // 14 seeks
+            var seekCount = 0
+            for t in seekTargets {
+                try await session.seek(to: t, mode: .exact)
+                seekCount += 1
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+            let seekWallMs = Double(DispatchTime.now().uptimeNanoseconds - seekStart) / 1_000_000.0
+            let avgSeekMs = seekWallMs / Double(max(1, seekCount))
+
+            let resizeStart = DispatchTime.now().uptimeNanoseconds
+            let resizeCPU0 = processCPUTimeSeconds()
+            let sizes: [NSSize] = [
+                NSSize(width: 800, height: 520),
+                NSSize(width: 1280, height: 800),
+                NSSize(width: 1600, height: 960),
+                NSSize(width: 960, height: 600),
+                NSSize(width: 1280, height: 720)
+            ]
+            for sz in sizes {
+                window.setContentSize(sz)
+                host.hostView.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                try? await Task.sleep(for: .milliseconds(40))
+            }
+            let resizeWallSec = Double(DispatchTime.now().uptimeNanoseconds - resizeStart) / 1_000_000_000.0
+            let resizeCPUPct = ((processCPUTimeSeconds() - resizeCPU0) / resizeWallSec) * 100.0
+            let resizeDiag = await session.currentDiagnostics()
+
+            print(String(format: "[Timeline Seek 14x on 87m Lecture] total=%.1fms avg=%.1fms/seek rss=%.2fMB",
+                         seekWallMs, avgSeekMs, currentRSSMB()))
+            print(String(format: "[Window Resize 5x (800..1600)] wall=%.1fms cpu=%.1f%% rss=%.2fMB dropped=%lld",
+                         resizeWallSec * 1000.0, resizeCPUPct, currentRSSMB(), resizeDiag.droppedFrameCount))
         }
 
         await session.shutdown()

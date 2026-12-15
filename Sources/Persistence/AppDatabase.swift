@@ -1,3 +1,4 @@
+import Domain
 import Foundation
 import GRDB
 
@@ -96,6 +97,22 @@ public final class AppDatabase: @unchecked Sendable {
             )
         }
 
+        migrator.registerMigration("v2_phase2_preferences") { db in
+            let existingCount = try Int.fetchOne(
+                db,
+                sql: "SELECT COUNT(*) FROM app_metadata WHERE key = ?",
+                arguments: ["player_preferences_v1"]
+            ) ?? 0
+            if existingCount == 0 {
+                let data = try JSONEncoder().encode(PlayerPreferences())
+                let json = String(decoding: data, as: UTF8.self)
+                try db.execute(
+                    sql: "INSERT INTO app_metadata (key, value, updatedAt) VALUES (?, ?, ?)",
+                    arguments: ["player_preferences_v1", json, Date()]
+                )
+            }
+        }
+
         return migrator
     }
 
@@ -118,12 +135,49 @@ public final class AppDatabase: @unchecked Sendable {
         }
     }
 
+    public func fetchRecentSession(urlString: String) throws -> RecentMediaSessionRecord? {
+        try dbWriter.read { db in
+            try RecentMediaSessionRecord
+                .filter(Column("urlString") == urlString)
+                .fetchOne(db)
+        }
+    }
+
     public func fetchRecentSessions(limit: Int = 20) throws -> [RecentMediaSessionRecord] {
         try dbWriter.read { db in
             try RecentMediaSessionRecord
                 .order(Column("lastOpenedAt").desc)
                 .limit(limit)
                 .fetchAll(db)
+        }
+    }
+
+    public func loadPreferences() throws -> PlayerPreferences {
+        try dbWriter.read { db in
+            guard let json = try String.fetchOne(
+                db,
+                sql: "SELECT value FROM app_metadata WHERE key = ?",
+                arguments: ["player_preferences_v1"]
+            ),
+                  let data = json.data(using: .utf8),
+                  let decoded = try? JSONDecoder().decode(PlayerPreferences.self, from: data) else {
+                return PlayerPreferences()
+            }
+            return decoded
+        }
+    }
+
+    public func savePreferences(_ preferences: PlayerPreferences) throws {
+        let encoded = try JSONEncoder().encode(preferences)
+        let json = String(decoding: encoded, as: UTF8.self)
+        try dbWriter.write { db in
+            try db.execute(
+                sql: """
+                INSERT INTO app_metadata (key, value, updatedAt) VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updatedAt = excluded.updatedAt
+                """,
+                arguments: ["player_preferences_v1", json, Date()]
+            )
         }
     }
 
