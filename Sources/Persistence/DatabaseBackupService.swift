@@ -62,10 +62,50 @@ public enum DatabaseBackupError: Error, LocalizedError, Sendable {
 /// Manages WAL-safe `.mvpbak` local backup bundles (`manifest.json` + consistent SQLite snapshot)
 /// and recoverable atomic restores without touching original media or subtitle files.
 public enum DatabaseBackupService {
-    public enum RestoreStage: Sendable {
+    public enum RestoreStage: String, Sendable {
         case afterRecoverySnapshot
         case afterTargetRemoval
         case afterPayloadCopyBeforeVerify
+        case afterCommittedBeforeCleanup
+    }
+
+    public enum RestoreJournalPhase: String, Codable, Sendable {
+        case preparing
+        case replacing
+        case verifying
+        case committed
+    }
+
+    public struct RestoreJournalRecord: Codable, Sendable, Equatable {
+        public var phase: RestoreJournalPhase
+        public var targetDatabasePath: String
+        public var recoverySnapshotPath: String
+        public var stagedPayloadPath: String
+        public var expectedRestoredSHA256: String
+        public var startedAt: Date
+    }
+
+    public enum InterruptedRestoreRecoveryReport: Sendable, Equatable {
+        case restoredPreviousDatabase(recoveryPath: String, interruptedPhase: RestoreJournalPhase)
+        case completedCommittedRestore
+
+        public var userMessage: String {
+            switch self {
+            case let .restoredPreviousDatabase(recoveryPath, phase):
+                let snapName = URL(fileURLWithPath: recoveryPath).lastPathComponent
+                return "Recovered previous database after interrupted restore (stage: \(phase.rawValue)). Recovery snapshot preserved at \(snapName)."
+            case .completedCommittedRestore:
+                return "Finalized previously committed database restore cleanly."
+            }
+        }
+    }
+
+    public static func restoreJournalURL(for targetDatabaseURL: URL) -> URL {
+        URL(fileURLWithPath: targetDatabaseURL.path + ".restore-state.json")
+    }
+
+    public static func restoreStagingURL(for targetDatabaseURL: URL) -> URL {
+        URL(fileURLWithPath: targetDatabaseURL.path + ".restore-staging.sqlite")
     }
 
     public static let bundleExtension = "mvpbak"
@@ -160,7 +200,8 @@ public enum DatabaseBackupService {
         return manifest
     }
 
-    /// Replaces `targetDatabaseURL` with the verified backup payload while keeping an automatic recovery copy.
+    /// Replaces `targetDatabaseURL` with the verified backup payload while maintaining a durable restore journal
+    /// (`.restore-state.json`) + verified recovery copy so abrupt process termination or in-process errors recover safely.
     /// Callers MUST drop open `AppDatabase` references pointing at `targetDatabaseURL` first and reopen afterward.
     @discardableResult
     public static func restoreBackup(
@@ -172,6 +213,8 @@ public enum DatabaseBackupService {
         let manifest = try validateBackup(at: bundleURL)
         let fm = FileManager.default
         let backupSQLite = bundleURL.appendingPathComponent("database.sqlite")
+        let journalURL = restoreJournalURL(for: targetDatabaseURL)
+        let stagingURL = restoreStagingURL(for: targetDatabaseURL)
 
         let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
         let fallbackRecovery = targetDatabaseURL
@@ -180,6 +223,7 @@ public enum DatabaseBackupService {
             .appendingPathComponent("pre-restore-\(stamp)-\(UUID().uuidString.prefix(6)).sqlite")
         let effectiveRecovery = recoveryBackupURL ?? fallbackRecovery
         try fm.createDirectory(at: effectiveRecovery.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createDirectory(at: targetDatabaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
 
         if fm.fileExists(atPath: targetDatabaseURL.path) {
             if let existingPool = try? DatabasePool(path: targetDatabaseURL.path) {
@@ -195,46 +239,168 @@ public enum DatabaseBackupService {
             }
         }
 
+        // Stage backup payload beside target before touching the active database.
+        removeSQLiteWithSidecars(at: stagingURL)
+        try fm.copyItem(at: backupSQLite, to: stagingURL)
+
+        var journal = RestoreJournalRecord(
+            phase: .preparing,
+            targetDatabasePath: targetDatabaseURL.path,
+            recoverySnapshotPath: effectiveRecovery.path,
+            stagedPayloadPath: stagingURL.path,
+            expectedRestoredSHA256: manifest.sqliteSHA256,
+            startedAt: Date()
+        )
+        try writeRestoreJournal(journal, to: journalURL)
+
         do {
             try faultHook?(.afterRecoverySnapshot)
 
-            // Remove existing sqlite + stale WAL/SHM sidecars cleanly before copying verified snapshot into place.
-            for suffix in ["", "-wal", "-shm"] {
-                let path = targetDatabaseURL.path + suffix
-                if fm.fileExists(atPath: path) {
-                    try fm.removeItem(atPath: path)
-                }
-            }
+            journal.phase = .replacing
+            try writeRestoreJournal(journal, to: journalURL)
+
+            // Remove existing sqlite + stale WAL/SHM sidecars cleanly before placing verified snapshot.
+            removeSQLiteWithSidecars(at: targetDatabaseURL)
             try faultHook?(.afterTargetRemoval)
 
-            try fm.createDirectory(at: targetDatabaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try fm.copyItem(at: backupSQLite, to: targetDatabaseURL)
+            try fm.copyItem(at: stagingURL, to: targetDatabaseURL)
+            journal.phase = .verifying
+            try writeRestoreJournal(journal, to: journalURL)
             try faultHook?(.afterPayloadCopyBeforeVerify)
 
-            // Verify opening + migrating (e.g. upgrading a v5 backup safely to v6) + full FK/integrity check.
-            let opened = try AppDatabase.openOnDisk(at: targetDatabaseURL, createPreMigrationBackup: false)
+            // Verify opening + migrating + full FK/integrity check before marking restore committed.
+            let opened = try AppDatabase.openOnDisk(
+                at: targetDatabaseURL,
+                createPreMigrationBackup: false,
+                runRestoreRecovery: false
+            )
             let ok = try opened.verifyIntegrity()
             try? opened.close()
             guard ok else {
                 throw DatabaseBackupError.integrityCheckFailed
             }
+
+            journal.phase = .committed
+            try writeRestoreJournal(journal, to: journalURL)
+            try faultHook?(.afterCommittedBeforeCleanup)
+
+            removeSQLiteWithSidecars(at: stagingURL)
+            try? fm.removeItem(at: journalURL)
             return (manifest, effectiveRecovery)
         } catch {
-            if fm.fileExists(atPath: effectiveRecovery.path) {
-                for suffix in ["", "-wal", "-shm"] {
-                    let path = targetDatabaseURL.path + suffix
-                    if fm.fileExists(atPath: path) {
-                        try? fm.removeItem(atPath: path)
-                    }
-                }
-                try? fm.copyItem(at: effectiveRecovery, to: targetDatabaseURL)
-                if let recovered = try? AppDatabase.openOnDisk(at: targetDatabaseURL, createPreMigrationBackup: false) {
-                    _ = try? recovered.verifyIntegrity()
-                    try? recovered.close()
-                }
-            }
+            try? rollbackTargetFromRecovery(
+                targetDatabaseURL: targetDatabaseURL,
+                recoveryURL: effectiveRecovery,
+                stagingURL: stagingURL,
+                journalURL: journalURL
+            )
             throw DatabaseBackupError.restoreFailedRecovered(originalError: error.localizedDescription)
         }
+    }
+
+    /// Inspects `<targetDatabaseURL.path>.restore-state.json` on startup and recovers atomically
+    /// if a previous process terminated mid-restore. Never deletes `recoverySnapshotPath`.
+    public static func recoverInterruptedRestoreIfNeeded(
+        for targetDatabaseURL: URL
+    ) throws -> InterruptedRestoreRecoveryReport? {
+        let fm = FileManager.default
+        let journalURL = restoreJournalURL(for: targetDatabaseURL)
+        guard fm.fileExists(atPath: journalURL.path) else {
+            return nil
+        }
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let journalData = try? Data(contentsOf: journalURL),
+              let journal = try? decoder.decode(RestoreJournalRecord.self, from: journalData) else {
+            throw DatabaseBackupError.integrityCheckFailed
+        }
+
+        let stagingURL = URL(fileURLWithPath: journal.stagedPayloadPath)
+        let recoveryURL = URL(fileURLWithPath: journal.recoverySnapshotPath)
+
+        if journal.phase == .committed,
+           fm.fileExists(atPath: targetDatabaseURL.path),
+           verifySQLiteIntegrityReadOnly(at: targetDatabaseURL) {
+            removeSQLiteWithSidecars(at: stagingURL)
+            try? fm.removeItem(at: journalURL)
+            return .completedCommittedRestore
+        }
+
+        try rollbackTargetFromRecovery(
+            targetDatabaseURL: targetDatabaseURL,
+            recoveryURL: recoveryURL,
+            stagingURL: stagingURL,
+            journalURL: journalURL
+        )
+        return .restoredPreviousDatabase(
+            recoveryPath: journal.recoverySnapshotPath,
+            interruptedPhase: journal.phase
+        )
+    }
+
+    private static func rollbackTargetFromRecovery(
+        targetDatabaseURL: URL,
+        recoveryURL: URL,
+        stagingURL: URL,
+        journalURL: URL
+    ) throws {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: recoveryURL.path) else {
+            if !fm.fileExists(atPath: targetDatabaseURL.path) {
+                throw DatabaseBackupError.missingDatabasePayload
+            }
+            removeSQLiteWithSidecars(at: stagingURL)
+            try? fm.removeItem(at: journalURL)
+            return
+        }
+
+        removeSQLiteWithSidecars(at: targetDatabaseURL)
+        try fm.copyItem(at: recoveryURL, to: targetDatabaseURL)
+        let reopened = try AppDatabase.openOnDisk(
+            at: targetDatabaseURL,
+            createPreMigrationBackup: false,
+            runRestoreRecovery: false
+        )
+        let ok = try reopened.verifyIntegrity()
+        try? reopened.close()
+        guard ok else {
+            throw DatabaseBackupError.integrityCheckFailed
+        }
+        removeSQLiteWithSidecars(at: stagingURL)
+        try? fm.removeItem(at: journalURL)
+    }
+
+    private static func verifySQLiteIntegrityReadOnly(at url: URL) -> Bool {
+        var config = Configuration()
+        config.readonly = true
+        guard let queue = try? DatabaseQueue(path: url.path, configuration: config) else {
+            return false
+        }
+        defer { try? queue.close() }
+        return (try? queue.read { db in
+            let integrity = try String.fetchOne(db, sql: "PRAGMA integrity_check") ?? "error"
+            let fk = try Row.fetchAll(db, sql: "PRAGMA foreign_key_check")
+            return integrity.lowercased() == "ok" && fk.isEmpty
+        }) ?? false
+    }
+
+    private static func removeSQLiteWithSidecars(at url: URL) {
+        let fm = FileManager.default
+        for suffix in ["", "-wal", "-shm"] {
+            let path = url.path + suffix
+            if fm.fileExists(atPath: path) {
+                try? fm.removeItem(atPath: path)
+            }
+        }
+    }
+
+    private static func writeRestoreJournal(_ journal: RestoreJournalRecord, to url: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(journal)
+        try data.write(to: url, options: [.atomic])
     }
 
     private static func sha256Hex(_ data: Data) -> String {

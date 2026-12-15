@@ -441,9 +441,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 await viewModel.refreshDiagnostics()
                 let diag = viewModel.diagnostics
                 let errNote = viewModel.lastErrorBanner ?? "none"
-                print(String(format: "AppSmokeResult: openMs=%.1f cpu=%.1f%% rss=%.2fMB dropped=%lld time=%.2f rate=%.2f hwdec=%@ tls=%@ codec=%@ err=%@",
+                let recNote = viewModel.persistenceWarningBanner ?? "none"
+                print(String(format: "AppSmokeResult: openMs=%.1f cpu=%.1f%% rss=%.2fMB dropped=%lld time=%.2f rate=%.2f hwdec=%@ tls=%@ codec=%@ err=%@ recovery=%@",
                              openMs, cpuPct, rssMB, diag.droppedFrameCount, viewModel.state.currentTime, viewModel.state.playbackRate,
-                             diag.hwdecCurrent, diag.tlsVerifyEnabled ? "true" : "false", diag.videoCodec, errNote))
+                             diag.hwdecCurrent, diag.tlsVerifyEnabled ? "true" : "false", diag.videoCodec, errNote, recNote))
                 viewModel.isBlindReviewPresented = false
                 viewModel.isDiagnosticsPresented = false
                 viewModel.isShortcutsPresented = false

@@ -40,7 +40,7 @@ public final class PlayerViewModel: ObservableObject {
     @Published public var videoPresets: [VideoPreset] = VideoPreset.builtInPresets
     @Published public var activeVideoPresetID: String? = "builtin.video.standard"
     @Published public var zoomPersistencePolicy: ZoomPersistencePolicy = .resetOnNewVideo
-    @Published public var canvasSize: CGSize = CGSize(width: 1280, height: 720)
+    public internal(set) var canvasSize: CGSize = CGSize(width: 1280, height: 720)
     @Published public var audioProcessingState: AudioProcessingState = AudioProcessingState()
     @Published public var audioPresets: [AudioPreset] = AudioPreset.builtInPresets
     @Published public var activeAudioPresetID: String? = "builtin.audio.standard"
@@ -126,6 +126,9 @@ public final class PlayerViewModel: ObservableObject {
         }
         if let aPresets = try? database?.fetchAudioPresets(), !aPresets.isEmpty {
             self.audioPresets = aPresets
+        }
+        if let recovery = database?.interruptedRestoreRecovery {
+            self.persistenceWarningBanner = recovery.userMessage
         }
     }
 

@@ -42,8 +42,14 @@ public struct StudyNotesTabView: View {
             viewModel.isTextEditingFocused = focused
         }
         .onDisappear {
-            viewModel.isTextEditingFocused = false
-            viewModel.saveUnsavedNoteDraftIfNeeded()
+            Task { @MainActor in
+                if viewModel.isTextEditingFocused {
+                    viewModel.isTextEditingFocused = false
+                }
+                if viewModel.hasUnsavedNoteDraft {
+                    viewModel.saveUnsavedNoteDraftIfNeeded()
+                }
+            }
         }
         .sheet(item: $editingNote) { note in
             EditStudyNoteSheet(viewModel: viewModel, note: note)
@@ -312,7 +318,13 @@ private struct EditStudyNoteSheet: View {
         .padding(20)
         .frame(width: 480)
         .onChange(of: focused) { _, val in viewModel.isTextEditingFocused = val }
-        .onDisappear { viewModel.isTextEditingFocused = false }
+        .onDisappear {
+            Task { @MainActor in
+                if viewModel.isTextEditingFocused {
+                    viewModel.isTextEditingFocused = false
+                }
+            }
+        }
     }
 }
 
@@ -481,7 +493,13 @@ public struct StudyBookmarksTabView: View {
             }
         }
         .onChange(of: isFocused) { _, val in viewModel.isTextEditingFocused = val }
-        .onDisappear { viewModel.isTextEditingFocused = false }
+        .onDisappear {
+            Task { @MainActor in
+                if viewModel.isTextEditingFocused {
+                    viewModel.isTextEditingFocused = false
+                }
+            }
+        }
         .sheet(item: $editingBookmark) { bm in
             EditBookmarkSheet(viewModel: viewModel, bookmark: bm)
         }
@@ -527,7 +545,13 @@ private struct EditBookmarkSheet: View {
         .padding(20)
         .frame(width: 400)
         .onChange(of: focused) { _, val in viewModel.isTextEditingFocused = val }
-        .onDisappear { viewModel.isTextEditingFocused = false }
+        .onDisappear {
+            Task { @MainActor in
+                if viewModel.isTextEditingFocused {
+                    viewModel.isTextEditingFocused = false
+                }
+            }
+        }
     }
 }
 

@@ -40,7 +40,31 @@ private func waitForDecodedVideo(session: any PlaybackSession, timeoutSec: Doubl
 struct Phase1Bench {
     static func main() {
         setbuf(stdout, nil)
-        guard CommandLine.arguments.count >= 3 else {
+        let args = CommandLine.arguments
+        if let crashIdx = args.firstIndex(of: "--test-restore-crash"), crashIdx + 1 < args.count {
+            let bundlePath = args[crashIdx + 1]
+            guard let stageIdx = args.firstIndex(of: "--crash-stage"), stageIdx + 1 < args.count,
+                  let dbIdx = args.firstIndex(of: "--db-path"), dbIdx + 1 < args.count,
+                  let stage = DatabaseBackupService.RestoreStage(rawValue: args[stageIdx + 1]) else {
+                fputs("Invalid --test-restore-crash args\n", stderr)
+                exit(2)
+            }
+            let dbURL = URL(fileURLWithPath: args[dbIdx + 1])
+            let bundleURL = URL(fileURLWithPath: bundlePath)
+            do {
+                _ = try DatabaseBackupService.restoreBackup(from: bundleURL, to: dbURL) { currentStage in
+                    if currentStage == stage {
+                        // Terminate immediately via SIGKILL without running in-process catch rollback.
+                        kill(getpid(), SIGKILL)
+                    }
+                }
+                exit(0)
+            } catch {
+                fputs("Restore error before SIGKILL: \(error)\n", stderr)
+                exit(3)
+            }
+        }
+        guard args.count >= 3 else {
             fputs("Usage: Phase1Bench <corpus_dir> <real_lecture_mp4>\n", stderr)
             exit(1)
         }

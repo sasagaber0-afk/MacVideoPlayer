@@ -227,7 +227,18 @@ public struct FloatingTransportBarView: View {
                     .accessibilityIdentifier("player.fullscreenButton")
                     .accessibilityLabel(isFullscreen ? "Exit Fullscreen" : "Enter Fullscreen")
                 }
-                .popover(isPresented: $viewModel.isDelayPopoverPresented, arrowEdge: .top) {
+                .popover(
+                    isPresented: Binding(
+                        get: { viewModel.isDelayPopoverPresented },
+                        set: { next in
+                            guard viewModel.isDelayPopoverPresented != next else { return }
+                            Task { @MainActor in
+                                viewModel.isDelayPopoverPresented = next
+                            }
+                        }
+                    ),
+                    arrowEdge: .top
+                ) {
                     SyncDelayPopoverView(viewModel: viewModel)
                 }
             }

@@ -397,12 +397,10 @@ public struct PlayerWindowView: View {
                         .allowsHitTesting(false)
                 }
             }
-            .onAppear {
-                let sz = geo.size
-                Task { @MainActor in viewModel.updateCanvasSize(sz) }
-            }
-            .onChange(of: geo.size) { _, newSize in
-                Task { @MainActor in viewModel.updateCanvasSize(newSize) }
+            .onGeometryChange(for: CGSize.self) { proxy in
+                proxy.size
+            } action: { newSize in
+                viewModel.updateCanvasSize(newSize)
             }
             .animation(MVPDesignTokens.Motion.controlsFade(reduceMotion: reduceMotion), value: viewModel.isControlsVisible)
             .clipped()

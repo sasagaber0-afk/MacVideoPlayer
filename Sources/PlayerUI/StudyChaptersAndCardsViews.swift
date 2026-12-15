@@ -196,7 +196,13 @@ public struct StudyChaptersAndMarkersTabView: View {
             .padding(12)
         }
         .onChange(of: focused) { _, val in viewModel.isTextEditingFocused = val }
-        .onDisappear { viewModel.isTextEditingFocused = false }
+        .onDisappear {
+            Task { @MainActor in
+                if viewModel.isTextEditingFocused {
+                    viewModel.isTextEditingFocused = false
+                }
+            }
+        }
         .sheet(item: $editingChapter) { ch in
             EditUserChapterSheet(viewModel: viewModel, chapter: ch)
         }
@@ -246,7 +252,13 @@ private struct EditUserChapterSheet: View {
         .padding(20)
         .frame(width: 360)
         .onChange(of: focused) { _, val in viewModel.isTextEditingFocused = val }
-        .onDisappear { viewModel.isTextEditingFocused = false }
+        .onDisappear {
+            Task { @MainActor in
+                if viewModel.isTextEditingFocused {
+                    viewModel.isTextEditingFocused = false
+                }
+            }
+        }
     }
 }
 
@@ -287,7 +299,13 @@ public struct StudyQuestionsAndCardsTabView: View {
             }
         }
         .onChange(of: focused) { _, val in viewModel.isTextEditingFocused = val }
-        .onDisappear { viewModel.isTextEditingFocused = false }
+        .onDisappear {
+            Task { @MainActor in
+                if viewModel.isTextEditingFocused {
+                    viewModel.isTextEditingFocused = false
+                }
+            }
+        }
     }
 
     private var questionSection: some View {

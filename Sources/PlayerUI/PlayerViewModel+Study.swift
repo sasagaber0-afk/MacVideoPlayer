@@ -957,13 +957,13 @@ extension PlayerViewModel {
 
         do {
             let outcome = try DatabaseBackupService.restoreBackup(from: bundleURL, to: targetURL, faultHook: faultHook)
-            let reopened = try AppDatabase.openOnDisk(at: targetURL, createPreMigrationBackup: false)
+            let reopened = try AppDatabase.openOnDisk(at: targetURL, createPreMigrationBackup: false, runRestoreRecovery: false)
             try reopened.finalizeOrphanedActiveStudySessions()
             reloadViewModelState(from: reopened)
             showHUD(symbol: "arrow.uturn.backward.circle.fill", text: "Backup restored cleanly")
             return outcome.manifest
         } catch {
-            if let recovered = try? AppDatabase.openOnDisk(at: targetURL, createPreMigrationBackup: false) {
+            if let recovered = try? AppDatabase.openOnDisk(at: targetURL, createPreMigrationBackup: false, runRestoreRecovery: false) {
                 try? recovered.finalizeOrphanedActiveStudySessions()
                 reloadViewModelState(from: recovered)
             }

@@ -34,14 +34,17 @@ public struct RecentMediaSessionRecord: Codable, FetchableRecord, PersistableRec
 
 public final class AppDatabase: @unchecked Sendable {
     public let dbWriter: any DatabaseWriter
+    public let interruptedRestoreRecovery: DatabaseBackupService.InterruptedRestoreRecoveryReport?
 
     public init(
         _ dbWriter: any DatabaseWriter,
         migrateUpTo target: String? = nil,
         preMigrationBackupURL: URL? = nil,
+        interruptedRestoreRecovery: DatabaseBackupService.InterruptedRestoreRecoveryReport? = nil,
         testMigrationInjection: (@Sendable (inout DatabaseMigrator) -> Void)? = nil
     ) throws {
         self.dbWriter = dbWriter
+        self.interruptedRestoreRecovery = interruptedRestoreRecovery
         var effectiveMigrator = Self.migrator
         if let testMigrationInjection {
             testMigrationInjection(&effectiveMigrator)
@@ -69,9 +72,13 @@ public final class AppDatabase: @unchecked Sendable {
     public static func openOnDisk(
         at url: URL,
         migrateUpTo target: String? = nil,
-        createPreMigrationBackup: Bool = true
+        createPreMigrationBackup: Bool = true,
+        runRestoreRecovery: Bool = true
     ) throws -> AppDatabase {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let restoreRecovery: DatabaseBackupService.InterruptedRestoreRecoveryReport? = runRestoreRecovery
+            ? try DatabaseBackupService.recoverInterruptedRestoreIfNeeded(for: url)
+            : nil
         let existedBefore = FileManager.default.fileExists(atPath: url.path)
         var config = Configuration()
         config.prepareDatabase { db in
@@ -86,7 +93,12 @@ public final class AppDatabase: @unchecked Sendable {
             let backupsDir = url.deletingLastPathComponent().appendingPathComponent("Backups", isDirectory: true)
             backupURL = backupsDir.appendingPathComponent("pre-migration-\(stamp)-\(UUID().uuidString.prefix(6)).sqlite")
         }
-        return try AppDatabase(pool, migrateUpTo: target, preMigrationBackupURL: backupURL)
+        return try AppDatabase(
+            pool,
+            migrateUpTo: target,
+            preMigrationBackupURL: backupURL,
+            interruptedRestoreRecovery: restoreRecovery
+        )
     }
 
     public static func makeInMemory() throws -> AppDatabase {

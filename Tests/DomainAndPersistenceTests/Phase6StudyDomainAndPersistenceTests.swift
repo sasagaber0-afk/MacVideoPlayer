@@ -516,4 +516,103 @@ final class Phase6StudyDomainAndPersistenceTests: XCTestCase {
         XCTAssertEqual(try sha256File(videoURL), origVideoSHA)
         XCTAssertEqual(try sha256File(srtURL), origSRTSHA)
     }
+
+    func testGate7PreflightSubprocessSIGKILLRestoreRecoveryAcrossAllCriticalBoundaries() async throws {
+        let testBinDir = Bundle(for: Self.self).bundleURL.deletingLastPathComponent()
+        let benchURL = testBinDir.appendingPathComponent("Phase1Bench")
+        XCTAssertTrue(
+            FileManager.default.isExecutableFile(atPath: benchURL.path),
+            "Expected compiled Phase1Bench helper at \(benchURL.path)"
+        )
+
+        let dir = try makeTempDir("mvp-sigkill-restore")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let videoURL = dir.appendingPathComponent("CrashLecture.mp4")
+        try FileManager.default.copyItem(at: corpusDir.appendingPathComponent("sample_h264_aac.mp4"), to: videoURL)
+        let sample = try await MediaFingerprintService.sample(url: videoURL)
+        let origVideoSHA = try sha256File(videoURL)
+
+        let stages: [(stage: DatabaseBackupService.RestoreStage, expectedPhase: DatabaseBackupService.RestoreJournalPhase, expectCommitted: Bool)] = [
+            (.afterRecoverySnapshot, .preparing, false),
+            (.afterTargetRemoval, .replacing, false),
+            (.afterPayloadCopyBeforeVerify, .verifying, false),
+            (.afterCommittedBeforeCleanup, .committed, true)
+        ]
+
+        for entry in stages {
+            let subDir = dir.appendingPathComponent("stage-\(entry.stage.rawValue)", isDirectory: true)
+            try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+            let dbURL = subDir.appendingPathComponent("live.sqlite")
+
+            let db = try AppDatabase.openOnDisk(at: dbURL)
+            var prefs = try db.loadPreferences()
+            prefs.shortSeekInterval = 7.0
+            try db.savePreferences(prefs)
+            let trackKey = videoURL.standardizedFileURL.absoluteString
+            try db.saveTrackPreference(MediaTrackPreference(mediaKey: trackKey, subtitleDelay: 0.35))
+
+            let item = try db.createMediaItem(url: videoURL, title: "Crash Test Lecture", sample: sample)
+            try db.saveNote(StudyNote(mediaItemID: item.id, timestampSec: 12, title: "Backed Note", bodyMarkdown: "present in mvpbak"))
+
+            let bundleURL = subDir.appendingPathComponent("backup.mvpbak", isDirectory: true)
+            _ = try DatabaseBackupService.createBackup(from: db, destinationBundleURL: bundleURL, appVersion: "0.7.0")
+
+            try db.saveNote(StudyNote(mediaItemID: item.id, timestampSec: 40, title: "Pre-Crash Live Note", bodyMarkdown: "must survive SIGKILL recovery"))
+            try db.close()
+
+            // Inject SIGKILL inside separate subprocess at the target boundary
+            let proc = Process()
+            proc.executableURL = benchURL
+            proc.arguments = [
+                "--test-restore-crash", bundleURL.path,
+                "--crash-stage", entry.stage.rawValue,
+                "--db-path", dbURL.path
+            ]
+            try proc.run()
+            proc.waitUntilExit()
+
+            XCTAssertEqual(proc.terminationReason, .uncaughtSignal, "Expected SIGKILL at \(entry.stage.rawValue)")
+            XCTAssertEqual(proc.terminationStatus, SIGKILL, "Expected exit signal 9 at \(entry.stage.rawValue)")
+            XCTAssertTrue(
+                FileManager.default.fileExists(atPath: DatabaseBackupService.restoreJournalURL(for: dbURL).path),
+                "Restore journal must exist on disk after SIGKILL at \(entry.stage.rawValue)"
+            )
+
+            // Relaunch startup recovery via AppDatabase.openOnDisk(at:) (before Pool opens -> must NOT open empty DB!)
+            let reopened = try AppDatabase.openOnDisk(at: dbURL, createPreMigrationBackup: false, runRestoreRecovery: true)
+            XCTAssertTrue(try reopened.verifyIntegrity())
+
+            guard let report = reopened.interruptedRestoreRecovery else {
+                XCTFail("Expected non-nil interruptedRestoreRecovery report at \(entry.stage.rawValue)")
+                try? reopened.close()
+                continue
+            }
+
+            let notes = try reopened.fetchNotes(mediaItemID: item.id)
+            if entry.expectCommitted {
+                XCTAssertEqual(report, .completedCommittedRestore)
+                XCTAssertEqual(notes.count, 1)
+                XCTAssertEqual(notes.first?.title, "Backed Note")
+            } else {
+                guard case let .restoredPreviousDatabase(recPath, phase) = report else {
+                    XCTFail("Expected .restoredPreviousDatabase, got \(report)")
+                    try? reopened.close()
+                    continue
+                }
+                XCTAssertEqual(phase, entry.expectedPhase)
+                XCTAssertTrue(FileManager.default.fileExists(atPath: recPath), "Recovery snapshot must remain preserved on disk")
+                XCTAssertEqual(notes.count, 2, "Both live notes must survive SIGKILL at \(entry.stage.rawValue)")
+                XCTAssertEqual(try reopened.loadPreferences().shortSeekInterval, 7.0, accuracy: 0.01)
+                XCTAssertEqual(try reopened.fetchTrackPreference(mediaKey: trackKey)?.subtitleDelay ?? 0, 0.35, accuracy: 0.001)
+            }
+
+            // Cleanup of journal & staging files must be complete after startup recovery
+            XCTAssertFalse(FileManager.default.fileExists(atPath: DatabaseBackupService.restoreJournalURL(for: dbURL).path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: DatabaseBackupService.restoreStagingURL(for: dbURL).path))
+            try reopened.close()
+        }
+
+        XCTAssertEqual(try sha256File(videoURL), origVideoSHA)
+    }
 }
