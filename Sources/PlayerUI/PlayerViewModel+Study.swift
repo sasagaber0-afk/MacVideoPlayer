@@ -74,6 +74,7 @@ extension PlayerViewModel {
             studySessions = try database.fetchStudySessions(mediaItemID: mediaID)
             savedABLoops = try database.fetchABLoopPresets(mediaItemID: mediaID)
             stagedABLoop = savedABLoops.first
+            loadTranscriptState(for: mediaID)
             persistenceWarningBanner = nil
         } catch {
             persistenceWarningBanner = "Failed to load study records: \(error.localizedDescription)"
@@ -92,10 +93,13 @@ extension PlayerViewModel {
         studySessions = []
         savedABLoops = []
         stagedABLoop = nil
+        clearTranscriptState()
     }
 
     func flushStudyStateBeforeMediaSwitch() {
+        flushUnsavedTranscriptEditsIfNeeded()
         saveUnsavedNoteDraftIfNeeded()
+        clearTemporarySegmentRepeatOnMediaSwitch()
         if watchedTracker.closeOpenSegmentIfNeeded(), let activeID = activeMediaItemID {
             do {
                 try database?.replaceWatchedIntervals(watchedTracker.currentIntervalsIncludingOpen, for: activeID)
@@ -348,7 +352,8 @@ extension PlayerViewModel {
         tags: [String] = [],
         colorToken: StudyColorToken = .slate,
         chapterID: UUID? = nil,
-        bookmarkID: UUID? = nil
+        bookmarkID: UUID? = nil,
+        transcriptSegmentID: UUID? = nil
     ) -> StudyNote? {
         guard let mediaID = activeMediaItemID else { return nil }
         let trimmedBody = bodyMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -364,6 +369,9 @@ extension PlayerViewModel {
             existing.colorToken = colorToken
             existing.chapterID = chapterID
             existing.bookmarkID = bookmarkID
+            if let transcriptSegmentID {
+                existing.transcriptSegmentID = transcriptSegmentID
+            }
             existing.updatedAt = now
             note = existing
         } else {
@@ -378,6 +386,7 @@ extension PlayerViewModel {
                 colorToken: colorToken,
                 chapterID: chapterID,
                 bookmarkID: bookmarkID,
+                transcriptSegmentID: transcriptSegmentID,
                 createdAt: now,
                 updatedAt: now
             )
@@ -580,11 +589,13 @@ extension PlayerViewModel {
         category: String = "Active Recall",
         tags: [String] = [],
         timestampSec: TimeInterval? = nil,
+        transcriptSegmentID: UUID? = nil,
         enqueueImmediately: Bool = true
     ) -> Flashcard? {
         guard let mediaID = activeMediaItemID else { return nil }
         let card = Flashcard(
             mediaItemID: mediaID,
+            transcriptSegmentID: transcriptSegmentID,
             timestampSec: StudyTimestampValidator.sanitize(timestampSec ?? state.currentTime),
             frontText: frontText.trimmingCharacters(in: .whitespacesAndNewlines),
             backText: backText.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -929,7 +940,7 @@ extension PlayerViewModel {
         let manifest = try DatabaseBackupService.createBackup(
             from: database,
             destinationBundleURL: destinationBundleURL,
-            appVersion: "0.6.1"
+            appVersion: "0.7.0"
         )
         showHUD(symbol: "externaldrive.badge.checkmark", text: "Backup saved (.mvpbak)")
         return manifest

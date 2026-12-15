@@ -30,6 +30,7 @@ public struct PlayerWindowView: View {
     public let onOpenFilePanel: () -> Void
     public let onAddQueuePanel: () -> Void
     public let onOpenSubtitlePanel: () -> Void
+    public let onImportTranscriptPanel: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var systemColorScheme
@@ -41,12 +42,14 @@ public struct PlayerWindowView: View {
         viewModel: PlayerViewModel,
         onOpenFilePanel: @escaping () -> Void,
         onAddQueuePanel: @escaping () -> Void,
-        onOpenSubtitlePanel: @escaping () -> Void
+        onOpenSubtitlePanel: @escaping () -> Void,
+        onImportTranscriptPanel: @escaping () -> Void = {}
     ) {
         self.viewModel = viewModel
         self.onOpenFilePanel = onOpenFilePanel
         self.onAddQueuePanel = onAddQueuePanel
         self.onOpenSubtitlePanel = onOpenSubtitlePanel
+        self.onImportTranscriptPanel = onImportTranscriptPanel
     }
 
     private var effectiveColorScheme: ColorScheme? {
@@ -81,7 +84,7 @@ public struct PlayerWindowView: View {
             }
 
             if viewModel.isStudyModePresented && viewModel.layoutMode != .minimal {
-                StudyWorkspaceView(viewModel: viewModel)
+                StudyWorkspaceView(viewModel: viewModel, onImportTranscriptPanel: onImportTranscriptPanel)
                     .transition(.move(edge: .trailing))
             }
 

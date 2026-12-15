@@ -4,6 +4,7 @@ import SwiftUI
 
 public enum StudyWorkspaceTab: String, CaseIterable, Identifiable {
     case notes = "Notes"
+    case transcript = "Transcript"
     case bookmarks = "Bookmarks"
     case chapters = "Chapters"
     case flashcards = "Q & Cards"
@@ -11,9 +12,21 @@ public enum StudyWorkspaceTab: String, CaseIterable, Identifiable {
 
     public var id: String { rawValue }
 
+    public var compactTitle: String {
+        switch self {
+        case .notes: "Notes"
+        case .transcript: "Script"
+        case .bookmarks: "Marks"
+        case .chapters: "Chaps"
+        case .flashcards: "Cards"
+        case .review: "Queue"
+        }
+    }
+
     public var systemImage: String {
         switch self {
         case .notes: "note.text"
+        case .transcript: "doc.text.magnifyingglass"
         case .bookmarks: "bookmark"
         case .chapters: "list.bullet.rectangle"
         case .flashcards: "rectangle.on.rectangle.angled"
@@ -24,10 +37,12 @@ public enum StudyWorkspaceTab: String, CaseIterable, Identifiable {
 
 public struct StudyWorkspaceView: View {
     @ObservedObject public var viewModel: PlayerViewModel
+    public let onImportTranscriptPanel: () -> Void
     @State private var dragStartWidth: Double?
 
-    public init(viewModel: PlayerViewModel) {
+    public init(viewModel: PlayerViewModel, onImportTranscriptPanel: @escaping () -> Void = {}) {
         self.viewModel = viewModel
+        self.onImportTranscriptPanel = onImportTranscriptPanel
     }
 
     private var selectedTab: StudyWorkspaceTab {
@@ -227,23 +242,41 @@ public struct StudyWorkspaceView: View {
     }
 
     private var tabPicker: some View {
-        Picker(
-            "Study Section",
-            selection: Binding(
-                get: { selectedTab },
-                set: { next in
-                    viewModel.setStudyWorkspacePreferences { $0.selectedTabRaw = next.rawValue }
+        let isNarrow = viewModel.studyWorkspacePreferences.panelWidth < 430
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(StudyWorkspaceTab.allCases) { tab in
+                    let isSelected = selectedTab == tab
+                    Button {
+                        viewModel.setStudyWorkspacePreferences { $0.selectedTabRaw = tab.rawValue }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: tab.systemImage)
+                                .font(.caption2)
+                            Text(isNarrow ? tab.compactTitle : tab.rawValue)
+                                .font(.caption.weight(isSelected ? .semibold : .regular))
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, isNarrow ? 7 : 9)
+                        .padding(.vertical, 5)
+                        .background(
+                            isSelected ? Color.accentColor.opacity(0.18) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 6)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .strokeBorder(isSelected ? Color.accentColor.opacity(0.45) : Color.clear, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(tab.rawValue)
+                    .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+                    .accessibilityIdentifier("study.tab.\(tab.id)")
                 }
-            )
-        ) {
-            ForEach(StudyWorkspaceTab.allCases) { tab in
-                Text(tab.rawValue).tag(tab)
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
         .accessibilityIdentifier("study.tabPicker")
     }
 
@@ -266,6 +299,8 @@ public struct StudyWorkspaceView: View {
             switch selectedTab {
             case .notes:
                 StudyNotesTabView(viewModel: viewModel)
+            case .transcript:
+                TranscriptWorkspaceView(viewModel: viewModel, onImportTranscriptPanel: onImportTranscriptPanel)
             case .bookmarks:
                 StudyBookmarksTabView(viewModel: viewModel)
             case .chapters:

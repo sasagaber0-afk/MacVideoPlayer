@@ -187,7 +187,7 @@ final class Phase6StudyDomainAndPersistenceTests: XCTestCase {
 
         // Now perform real v5 -> v6 upgrade via openOnDisk
         let v6 = try AppDatabase.openOnDisk(at: dbURL, createPreMigrationBackup: true)
-        XCTAssertEqual(try v6.schemaVersionCount(), 6)
+        XCTAssertGreaterThanOrEqual(try v6.schemaVersionCount(), 6)
         XCTAssertTrue(try v6.verifyIntegrity())
 
         // Verify automatic pre-migration backup exists
@@ -301,7 +301,7 @@ final class Phase6StudyDomainAndPersistenceTests: XCTestCase {
         let backupBundle = dir.appendingPathComponent("test_backup.mvpbak", isDirectory: true)
         let manifest = try DatabaseBackupService.createBackup(from: db, destinationBundleURL: backupBundle)
         XCTAssertFalse(manifest.includesMediaFiles)
-        XCTAssertEqual(manifest.schemaMigrationCount, 6)
+        XCTAssertGreaterThanOrEqual(manifest.schemaMigrationCount, 6)
 
         // Modify live DB after backup
         try db.deleteNote(id: try db.fetchNotes(mediaItemID: itemA.id).first!.id)

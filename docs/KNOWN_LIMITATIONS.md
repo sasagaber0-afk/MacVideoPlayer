@@ -67,3 +67,10 @@ All limitations observed in Phases 0–4 are recorded honestly without concealme
    - Stationary FFT Noise Reduction (`afftdn`) (`NOT TESTED` manually).
    - Peak limiting (`alimiter`) (`NOT TESTED` manually).
    - Audio output device switching and hotplug behavior (`NOT TESTED` manually).
+
+---
+
+## 5. Phase 7 Transcript Workspace Scope & Deferred Items
+
+1. **Zero-AI Transcript Scope:** Transcript Workspace supports offline import (TXT, SRT, WebVTT, ASS/SSA) and manual authoring/editing only. Plain-text `.txt` imports remain explicitly untimed (`startSec = nil`) without invented timestamps; automatic speech recognition (ASR) and AI generation are excluded.
+2. **Deferred Manual & Release Verification (Gate 5 / Gate 6 / Gate 7 -> Phase 12):** Live VoiceOver walkthrough, Product-Owner Study & Transcript Workspace manual QA, Gate 5 Audio Studio DSP listening/hotplug checks, release performance variability (4K60 warmup/steady-state spikes, long-lecture & seek variability), and Apple Developer ID signing/notarization remain `NOT TESTED` / deferred to Phase 12.

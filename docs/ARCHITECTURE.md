@@ -146,3 +146,11 @@ MacVideoPlayer/
 ├── Tests/               # Unit, integration (corpus), and XCUITest suites
 └── docs/                # Product spec, ADRs, traceability, test strategy, phase reports
 ```
+
+---
+
+## Phase 7 Additions — Transcript Workspace (Zero AI)
+
+- **Domain (`TranscriptModels.swift`, `TranscriptParser.swift`):** Pure `Sendable` `TranscriptDocument`, `TranscriptSegment`, `TranscriptImportDiagnostic`, `TranscriptTimelineIndex` (`O(log N)` binary search with prefix-max-end pruning), and offline parser for TXT (untimed), SRT, WebVTT, and ASS/SSA.
+- **Persistence (`TranscriptRepository.swift`, `AppDatabase.swift` `v7`):** Transactional transcript import/replacement (preserving `study_notes` and `flashcards` by nulling `transcriptSegmentID`), FTS5 `unicode61` search with punctuation `LIKE` fallback, and durable restore-state journal recovery (`DatabaseBackupService`).
+- **PlayerUI (`TranscriptWorkspaceView.swift`, `PlayerViewModel+Transcript.swift`):** Integrated `Script` tab inside `StudyWorkspaceView` with debounced search, Follow Playback, sync offset (`±3600s`), manual segment authoring/editing, study item creation, and temporary A-B segment repeat.

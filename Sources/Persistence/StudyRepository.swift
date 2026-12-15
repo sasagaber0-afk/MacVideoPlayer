@@ -1262,7 +1262,7 @@ public extension AppDatabase {
         }
     }
 
-    private static func buildFTSPrefixQuery(_ query: String) -> String? {
+    static func buildFTSPrefixQuery(_ query: String) -> String? {
         let tokens = query
             .components(separatedBy: CharacterSet.alphanumerics.inverted)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }

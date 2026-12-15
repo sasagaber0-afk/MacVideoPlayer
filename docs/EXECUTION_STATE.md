@@ -1,0 +1,26 @@
+# Execution State — MacVideoPlayer Autonomous Roadmap
+
+- **Last Updated:** 2026-12-16
+- **Current Phase:** Phase 8 — Smart Timeline (next)
+- **Authorization:** Continuous autonomous execution through Phase 12 authorized via `/goal` (2026-12-16); intermediate technical gates advance automatically without stopping; final external review ZIP and product-owner release acceptance remain mandatory after Phase 12.
+- **Completed Technical Gates:**
+  - Gate 0: PASS
+  - Gate 1: PASS
+  - Gate 1A & Gate 2: PASS (`efd1d08`)
+  - Gate 3 & Performance Investigation: PASS (`6ba71e4`, `46da3ad`, `ec79c4e`)
+  - Gate 4: PASS (`66e4d04`)
+  - Gate 5: APPROVED WITH CONDITIONS (`d2c399f`, `e03a648`)
+  - Gate 6 / 6A: APPROVED WITH CONDITIONS (`8c8a926`, `99c591d`, `8c0a89e`, `32fa9cd`)
+  - Pre-flight Gate 6 Residual Hardening: PASS (`8a24665`)
+  - Gate 7 (Technical Gate): PASS (Phase 7 commit pending immediately after doc updates)
+- **Current Task:** Commit Phase 7 (`feat: implement phase 7 transcript workspace`) and begin Phase 8 — Smart Timeline.
+- **Unresolved Blockers:** None blocking Phase 8.
+- **Deferred Manual Verification (Tracked for Phase 12 / Product Owner):**
+  - Gate 5 Audio Studio DSP audible effectiveness & output device switching/hotplug.
+  - Live VoiceOver accessibility walkthrough.
+  - Product-owner manual QA of Study Workspace & Transcript Workspace.
+  - Release performance variability (4K60 warmup dropped frames, steady-state spikes, long-lecture & seek latency variability).
+  - Apple Developer ID signing & notarization.
+- **Latest Verified Automated Suite:** 49 / 49 PASS (Libmpv 10, DomainAndPersistence 29, AppPresentation 10), 0 SwiftUI warnings.
+- **Latest Packaged Build:** `Dist/MacVideoPlayer.app` (`v0.7.0`, Build 8, arm64 Release, Apple Development signed).
+- **Next Required Action:** Plan and execute Phase 8 — Smart Timeline (thumbnail extraction/caching, timeline markers & filters, A-B display, fine seek/zoom, optional waveform evaluation).

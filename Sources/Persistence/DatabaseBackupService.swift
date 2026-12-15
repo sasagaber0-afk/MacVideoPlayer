@@ -110,13 +110,13 @@ public enum DatabaseBackupService {
 
     public static let bundleExtension = "mvpbak"
     public static let supportedFormatVersion = 1
-    public static let maxSupportedSchemaMigrations = 6
+    public static let maxSupportedSchemaMigrations = 7
 
     @discardableResult
     public static func createBackup(
         from database: AppDatabase,
         destinationBundleURL: URL,
-        appVersion: String = "0.6.1"
+        appVersion: String = "0.7.0"
     ) throws -> DatabaseBackupManifest {
         let fm = FileManager.default
         let stagingDir = fm.temporaryDirectory.appendingPathComponent("mvpbak-stage-\(UUID().uuidString)", isDirectory: true)

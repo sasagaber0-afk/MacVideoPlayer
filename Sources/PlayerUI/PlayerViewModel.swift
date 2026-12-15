@@ -77,6 +77,28 @@ public final class PlayerViewModel: ObservableObject {
     @Published public var pendingNoteDraftTitle: String = ""
     @Published public var pendingNoteDraftBody: String = ""
     @Published public var pendingNoteDraftTimestamp: TimeInterval = 0
+    // Phase 7 Transcript Workspace state (logic in PlayerViewModel+Transcript.swift)
+    @Published public internal(set) var activeTranscript: TranscriptDocument?
+    @Published public internal(set) var transcriptSegments: [TranscriptSegment] = []
+    @Published public internal(set) var activeTranscriptSegmentID: UUID?
+    @Published public var selectedTranscriptSegmentID: UUID?
+    @Published public var transcriptSearchQuery: String = ""
+    @Published public internal(set) var transcriptSearchMatches: [TranscriptSearchMatch] = []
+    @Published public internal(set) var currentTranscriptMatchIndex: Int = 0
+    @Published public var isFollowPlaybackEnabled: Bool = true
+    @Published public var isEditingTranscriptSegment: Bool = false
+    @Published public var editingTranscriptSegmentID: UUID?
+    @Published public var editingTranscriptDraftText: String = ""
+    @Published public var editingTranscriptDraftStartText: String = ""
+    @Published public var editingTranscriptDraftEndText: String = ""
+    @Published public var hasUnsavedTranscriptEdits: Bool = false
+    @Published public var pendingTranscriptImport: PendingTranscriptImport?
+    @Published public internal(set) var isImportingTranscript: Bool = false
+    @Published public internal(set) var temporarySegmentRepeat: TemporarySegmentRepeatState?
+    var transcriptIndex = TranscriptTimelineIndex(segments: [])
+    var transcriptSearchTask: Task<Void, Never>?
+    var transcriptImportTask: Task<Void, Never>?
+    var transcriptGeneration: UInt64 = 0
     // Phase 3 track state (logic lives in PlayerViewModel+Tracks.swift)
     @Published public internal(set) var sidecarCandidates: [SidecarSubtitleCandidate] = []
     @Published public internal(set) var externalSubtitleSources: [TrackID: SubtitleSourceKind] = [:]
@@ -279,6 +301,8 @@ public final class PlayerViewModel: ObservableObject {
     }
 
     private func loadURLIntoSession(_ url: URL, title: String, allowResume: Bool) async {
+        // Hold off periodic position persistence until the stored resume position has been read and applied.
+        lastPositionPersistUptime = DispatchTime.now().uptimeNanoseconds
         lastErrorBanner = nil
         pendingIdentityResolution = nil
         missingMediaItem = nil
@@ -400,6 +424,7 @@ public final class PlayerViewModel: ObservableObject {
                 }
             }
 
+            lastPositionPersistUptime = DispatchTime.now().uptimeNanoseconds
             guard loadGeneration == activeLoadGeneration else { return }
             if pendingIdentityResolution == nil {
                 await applyTrackState(for: url)
@@ -949,8 +974,16 @@ public final class PlayerViewModel: ObservableObject {
         hudTask = nil
         studyTimerTickTask?.cancel()
         studyTimerTickTask = nil
+        transcriptSearchTask?.cancel()
+        transcriptSearchTask = nil
+        transcriptImportTask?.cancel()
+        transcriptImportTask = nil
         removeSleepObservers()
 
+        if temporarySegmentRepeat != nil {
+            temporarySegmentRepeat = nil
+            try? await session?.setABLoop(a: nil, b: nil)
+        }
         persistCurrentPositionIfNeeded(force: true)
         flushStudyStateBeforeMediaSwitch()
         if preferences.rememberVolume {
@@ -1048,6 +1081,7 @@ public final class PlayerViewModel: ObservableObject {
                     let prevStatus = self.state.status
                     self.state = newState
                     self.recordWatchedPlaybackTick(newState: newState)
+                    self.updateActiveTranscriptSegment(forMediaTime: newState.currentTime)
                     if let currentIdx = self.queue.currentIndex,
                        self.queue.items.indices.contains(currentIdx),
                        newState.duration > 0,

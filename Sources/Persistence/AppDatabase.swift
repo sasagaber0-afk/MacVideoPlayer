@@ -589,6 +589,64 @@ public final class AppDatabase: @unchecked Sendable {
             }
         }
 
+        migrator.registerMigration("v7_phase7_transcript_workspace") { db in
+            try db.create(table: "transcripts") { t in
+                t.column("id", .text).primaryKey()
+                t.column("mediaItemID", .text).notNull().references("media_items", onDelete: .cascade)
+                t.column("title", .text).notNull()
+                t.column("sourceFormat", .text).notNull()
+                t.column("sourceFilename", .text)
+                t.column("sourceFilePath", .text)
+                t.column("syncOffsetSec", .double).notNull().defaults(to: 0)
+                t.column("isPrimary", .boolean).notNull().defaults(to: true)
+                t.column("importDiagnosticsJSON", .text).notNull().defaults(to: "[]")
+                t.column("createdAt", .datetime).notNull()
+                t.column("updatedAt", .datetime).notNull()
+            }
+            try db.create(index: "idx_transcripts_media_primary", on: "transcripts", columns: ["mediaItemID", "isPrimary"])
+
+            try db.create(table: "transcript_segments") { t in
+                t.column("id", .text).primaryKey()
+                t.column("transcriptID", .text).notNull().references("transcripts", onDelete: .cascade)
+                t.column("mediaItemID", .text).notNull().references("media_items", onDelete: .cascade)
+                t.column("sortOrder", .integer).notNull()
+                t.column("startSec", .double)
+                t.column("endSec", .double)
+                t.column("text", .text).notNull()
+                t.column("createdAt", .datetime).notNull()
+                t.column("updatedAt", .datetime).notNull()
+            }
+            try db.create(index: "idx_transcript_segments_doc_order", on: "transcript_segments", columns: ["transcriptID", "sortOrder"])
+            try db.create(index: "idx_transcript_segments_media_start", on: "transcript_segments", columns: ["mediaItemID", "startSec"])
+
+            try db.create(index: "idx_study_notes_transcript_segment", on: "study_notes", columns: ["transcriptSegmentID"])
+            try db.create(index: "idx_flashcards_transcript_segment", on: "flashcards", columns: ["transcriptSegmentID"])
+
+            // FTS5 Unicode61 index synchronized by triggers for multilingual Arabic/English transcript search.
+            try db.execute(sql: """
+                CREATE VIRTUAL TABLE transcript_segments_fts USING fts5(
+                    text,
+                    content='transcript_segments',
+                    content_rowid='rowid',
+                    tokenize='unicode61'
+                );
+                CREATE TRIGGER transcript_segments_ai AFTER INSERT ON transcript_segments BEGIN
+                    INSERT INTO transcript_segments_fts(rowid, text)
+                    VALUES (new.rowid, new.text);
+                END;
+                CREATE TRIGGER transcript_segments_ad AFTER DELETE ON transcript_segments BEGIN
+                    INSERT INTO transcript_segments_fts(transcript_segments_fts, rowid, text)
+                    VALUES('delete', old.rowid, old.text);
+                END;
+                CREATE TRIGGER transcript_segments_au AFTER UPDATE ON transcript_segments BEGIN
+                    INSERT INTO transcript_segments_fts(transcript_segments_fts, rowid, text)
+                    VALUES('delete', old.rowid, old.text);
+                    INSERT INTO transcript_segments_fts(rowid, text)
+                    VALUES (new.rowid, new.text);
+                END;
+            """)
+        }
+
         return migrator
     }
 

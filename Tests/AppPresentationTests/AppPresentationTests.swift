@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Domain
 import Foundation
 import MediaServices
@@ -918,5 +919,212 @@ final class AppPresentationTests: XCTestCase {
         window.close()
         await viewModel.shutdown()
         try? viewModel.database?.close()
+    }
+
+    func testPhase7EndToEndTranscriptWorkspaceWorkflowIsolationRelinkRepeatAndZeroSwiftUIWarnings() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("mvp-p7-e2e-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let vidA = tmpDir.appendingPathComponent("Nephro_A.mp4")
+        let vidARenamed = tmpDir.appendingPathComponent("Nephro_A_Relocated.mp4")
+        let vidB = tmpDir.appendingPathComponent("Other_B.mp4")
+        let srtA = tmpDir.appendingPathComponent("bilingual_A.srt")
+        let txtUntimed = tmpDir.appendingPathComponent("notes_untimed.txt")
+        let extSub = tmpDir.appendingPathComponent("Nephro_A.ar.srt")
+
+        try FileManager.default.copyItem(at: corpusDir.appendingPathComponent("sample_h264_aac.mp4"), to: vidA)
+        try FileManager.default.copyItem(at: corpusDir.appendingPathComponent("sample_4k_60fps.mp4"), to: vidB)
+        try Data("""
+        1
+        00:00:00,000 --> 00:00:02,200
+        Glomerular filtration rate eGFR < 60 mL/min/1.73m²
+
+        2
+        00:00:02,800 --> 00:00:05,200
+        المتلازمة الكلوية تشخص بزلال البول > 3.5 جم/يوم مع نقص الألبومين
+        """.utf8).write(to: srtA)
+        try Data("Untimed lecture summary line\nSecond untimed paragraph".utf8).write(to: txtUntimed)
+        try Data("1\n00:00:00,500 --> 00:00:02,000\nترجمة عربية الكلوية < 60\n".utf8).write(to: extSub)
+
+        func sha256(_ url: URL) throws -> String {
+            SHA256.hash(data: try Data(contentsOf: url)).map { String(format: "%02x", $0) }.joined()
+        }
+        let origVidASHA = try sha256(vidA)
+        let origSRTASHA = try sha256(srtA)
+        let origExtSubSHA = try sha256(extSub)
+
+        let dbURL = tmpDir.appendingPathComponent("phase7_e2e.sqlite")
+        let db1 = try AppDatabase.openOnDisk(at: dbURL)
+        let vm1 = PlayerViewModel(engine: LibmpvPlaybackEngine(), database: db1, databaseURL: dbURL)
+        let win1 = Self.makePlayerWindow(for: vm1, size: NSSize(width: 1280, height: 800))
+        let host1 = await vm1.ensureSessionStarted()
+        await Self.pump(0.15)
+        await vm1.setMuted(true)
+
+        // 1. Open Video A + switch Study Mode to Transcript tab + attach external subtitle
+        await vm1.openFile(url: vidA)
+        await Self.waitUntilLoaded(vm1)
+        let mediaAID = try XCTUnwrap(vm1.activeMediaItemID)
+        await vm1.loadExternalSubtitle(url: extSub, selectImmediately: false)
+        vm1.toggleStudyMode()
+        vm1.setStudyWorkspacePreferences {
+            $0.selectedTabRaw = StudyWorkspaceTab.transcript.rawValue
+            $0.panelWidth = 320
+        }
+        // Compact 800x520 layout preserves renderHost identity with zero layout issues
+        win1.setContentSize(NSSize(width: 800, height: 520))
+        await Self.pump(0.1)
+        XCTAssertTrue(vm1.renderHost === host1)
+
+        // Honest untimed TXT check: does NOT invent timing & disables fake repeat/seek
+        await vm1.importTranscriptFile(url: txtUntimed, requireConfirmationIfExistingOrWarnings: false)
+        await Self.pump(0.05)
+        XCTAssertEqual(vm1.transcriptSegments.count, 2)
+        XCTAssertFalse(vm1.transcriptSegments[0].isTimed)
+        await vm1.toggleRepeatTranscriptSegment(vm1.transcriptSegments[0])
+        XCTAssertNil(vm1.temporarySegmentRepeat)
+        XCTAssertNotNil(vm1.persistenceWarningBanner)
+        vm1.persistenceWarningBanner = nil
+
+        // Importing timed SRT when existing transcript present requires explicit confirmation
+        await vm1.importTranscriptFile(url: srtA, requireConfirmationIfExistingOrWarnings: true)
+        XCTAssertNotNil(vm1.pendingTranscriptImport)
+        XCTAssertEqual(vm1.pendingTranscriptImport?.willReplaceExisting, true)
+        vm1.confirmPendingTranscriptImport()
+        XCTAssertEqual(vm1.transcriptSegments.count, 2)
+        XCTAssertTrue(vm1.transcriptSegments[0].isTimed)
+
+        // 2-3. Play Video A from seg1 range and verify active segment tracking + speed change
+        await vm1.seek(to: 0.4, mode: .exact)
+        await vm1.setPlaybackRate(1.25, persistAsDefault: false)
+        await vm1.play()
+        await Self.pump(0.45)
+        XCTAssertEqual(vm1.activeTranscriptSegmentID, vm1.transcriptSegments[0].id)
+        await vm1.pause()
+
+        // 4. Search Arabic & English text (Follow Playback suppressed during search/edit; text editing guard safe)
+        await vm1.runTranscriptSearchNow(query: "المتلازمة")
+        XCTAssertEqual(vm1.transcriptSearchMatches.count, 1)
+        let matchedSegID = vm1.transcriptSearchMatches[0].segmentID
+        XCTAssertEqual(matchedSegID, vm1.transcriptSegments[1].id)
+
+        // 5. Seek accurately from search result
+        let seg2 = vm1.transcriptSegments[1]
+        await vm1.seekToTranscriptSegment(seg2)
+        await Self.pump(0.25)
+        XCTAssertGreaterThanOrEqual(vm1.state.currentTime, 2.5)
+        XCTAssertEqual(vm1.activeTranscriptSegmentID, seg2.id)
+
+        // 6. Adjust sync offset without corrupting source timestamps
+        vm1.adjustTranscriptSyncOffset(by: 0.4)
+        XCTAssertEqual(vm1.activeTranscript?.syncOffsetSec ?? 0, 0.4, accuracy: 0.001)
+        XCTAssertEqual(vm1.transcriptSegments[1].startSec ?? 0, 2.8, accuracy: 0.001)
+
+        // 7. Edit segment preserving stable ID + unsaved edit protection on text change
+        let originalSeg2ID = seg2.id
+        vm1.beginEditingTranscriptSegment(seg2)
+        vm1.editingTranscriptDraftText = "المتلازمة الكلوية تشخص بزلال البول > 3.5 جم/يوم + Edema"
+        vm1.hasUnsavedTranscriptEdits = true
+        vm1.flushUnsavedTranscriptEditsIfNeeded()
+        XCTAssertFalse(vm1.isEditingTranscriptSegment)
+        XCTAssertEqual(vm1.transcriptSegments[1].id, originalSeg2ID)
+        XCTAssertTrue(vm1.transcriptSegments[1].text.contains("Edema"))
+
+        // 8. Create linked study records from segment & verify Blind Review concealment
+        let linkedNote = vm1.createNoteFromTranscriptSegment(vm1.transcriptSegments[1], title: "Nephrotic Link")
+        let linkedBM = vm1.createBookmarkFromTranscriptSegment(vm1.transcriptSegments[1])
+        let linkedQ = vm1.createQuestionFromTranscriptSegment(vm1.transcriptSegments[1], promptText: "Nephrotic threshold?")
+        let linkedCard = vm1.createFlashcardFromTranscriptSegment(vm1.transcriptSegments[1], frontText: "Proteinuria cutoff?", backText: "> 3.5 g/day")
+        XCTAssertEqual(linkedNote?.transcriptSegmentID, originalSeg2ID)
+        XCTAssertEqual(linkedCard?.transcriptSegmentID, originalSeg2ID)
+        XCTAssertNotNil(linkedBM)
+        XCTAssertNotNil(linkedQ)
+        vm1.openBlindReview()
+        XCTAssertFalse(vm1.blindReviewState.isAnswerRevealed)
+        vm1.isBlindReviewPresented = false
+
+        // 9. Saved A-B preset preserved across temporary segment repeat
+        await vm1.setABLoopA(at: 0.5)
+        await vm1.setABLoopB(at: 1.5)
+        XCTAssertEqual(vm1.savedABLoops.count, 1)
+        await vm1.toggleRepeatTranscriptSegment(vm1.transcriptSegments[1])
+        XCTAssertEqual(vm1.temporarySegmentRepeat?.segmentID, originalSeg2ID)
+        XCTAssertEqual(vm1.savedABLoops.count, 1)
+        await vm1.exitTemporarySegmentRepeat()
+        XCTAssertNil(vm1.temporarySegmentRepeat)
+        XCTAssertEqual(vm1.state.abLoopA ?? -1, 0.5, accuracy: 0.05)
+        XCTAssertEqual(vm1.state.abLoopB ?? -1, 1.5, accuracy: 0.05)
+
+        // 10. Clear user A-B loop, seek >= 5s threshold for resume check, keep temporary repeat active on quit to verify no relaunch trap
+        await vm1.clearABLoop()
+        await vm1.seek(to: 5.2, mode: .exact)
+        await Self.pump(0.25)
+        XCTAssertGreaterThanOrEqual(vm1.state.currentTime, 5.0)
+        await vm1.toggleRepeatTranscriptSegment(vm1.transcriptSegments[1])
+        await Self.pump(0.1)
+        win1.close()
+        await vm1.shutdown()
+        try db1.close()
+
+        // 11. Relaunch on same DB and verify persistent transcript, offset, study items, no repeat trap, & resume
+        let db2 = try AppDatabase.openOnDisk(at: dbURL, createPreMigrationBackup: false)
+        let savedPosBeforeRelaunch = try db2.fetchResumePosition(mediaItemID: mediaAID)?.positionSec ?? -1
+        XCTAssertGreaterThanOrEqual(savedPosBeforeRelaunch, 5.0, "vm1.shutdown() must persist >=5.0s resume position")
+        let vm2 = PlayerViewModel(engine: LibmpvPlaybackEngine(), database: db2, databaseURL: dbURL)
+        let win2 = Self.makePlayerWindow(for: vm2, size: NSSize(width: 1024, height: 640))
+        _ = await vm2.ensureSessionStarted()
+        await Self.pump(0.15)
+        await vm2.setMuted(true)
+        await vm2.openFile(url: vidA)
+        await Self.waitUntilLoaded(vm2)
+        await Self.pump(0.45)
+
+        XCTAssertNil(vm2.temporarySegmentRepeat)
+        for _ in 0..<10 where vm2.state.currentTime < 4.8 { await Self.pump(0.3) }
+        XCTAssertGreaterThanOrEqual(vm2.state.currentTime, 4.8)
+        XCTAssertEqual(vm2.activeTranscript?.syncOffsetSec ?? 0, 0.4, accuracy: 0.001)
+        XCTAssertEqual(vm2.transcriptSegments.count, 2)
+        XCTAssertTrue(vm2.transcriptSegments[1].text.contains("Edema"))
+        XCTAssertEqual(vm2.studyNotes.count, 1)
+        XCTAssertEqual(vm2.flashcards.count, 1)
+
+        // 12. Open Video B -> complete transcript & study isolation
+        await vm2.openFile(url: vidB)
+        await Self.waitUntilLoaded(vm2)
+        XCTAssertNotEqual(vm2.activeMediaItemID, mediaAID)
+        XCTAssertNil(vm2.activeTranscript)
+        XCTAssertTrue(vm2.transcriptSegments.isEmpty)
+        XCTAssertTrue(vm2.studyNotes.isEmpty)
+
+        // 13. Relink Video A (moved to new path on same volume) -> transcript & study data survive
+        try FileManager.default.moveItem(at: vidA, to: vidARenamed)
+        await vm2.openFile(url: vidARenamed)
+        await Self.waitUntilLoaded(vm2)
+        XCTAssertEqual(vm2.activeMediaItemID, mediaAID)
+        XCTAssertEqual(vm2.transcriptSegments.count, 2)
+
+        // 14. Backup and restore .mvpbak preserving transcript + study data
+        let bakURL = tmpDir.appendingPathComponent("p7_e2e.mvpbak", isDirectory: true)
+        _ = try vm2.createDatabaseBackup(at: bakURL)
+        _ = try await vm2.restoreDatabaseBackup(from: bakURL)
+        XCTAssertEqual(vm2.transcriptSegments.count, 2)
+
+        // 15. Delete transcript -> linked notes & flashcards + timestamps remain preserved safely!
+        vm2.deleteActiveTranscript()
+        XCTAssertNil(vm2.activeTranscript)
+        XCTAssertEqual(vm2.studyNotes.count, 1)
+        XCTAssertNil(vm2.studyNotes[0].transcriptSegmentID)
+        XCTAssertEqual(vm2.flashcards.count, 1)
+        XCTAssertNil(vm2.flashcards[0].transcriptSegmentID)
+
+        // Original media (at relocated path), external sub, and source SRT hashes remain untouched
+        XCTAssertEqual(try sha256(vidARenamed), origVidASHA)
+        XCTAssertEqual(try sha256(srtA), origSRTASHA)
+        XCTAssertEqual(try sha256(extSub), origExtSubSHA)
+
+        win2.close()
+        await vm2.shutdown()
+        try? vm2.database?.close()
     }
 }

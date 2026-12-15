@@ -89,6 +89,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func presentImportTranscriptPanel() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        var types: [UTType] = [.plainText]
+        for ext in ["txt", "srt", "vtt", "ass", "ssa"] {
+            if let ut = UTType(filenameExtension: ext) ?? UTType(filenameExtension: ext, conformingTo: .data) {
+                types.append(ut)
+            }
+        }
+        panel.allowedContentTypes = types
+        panel.message = "Select a local TXT, SRT, WebVTT, ASS, or SSA transcript file"
+        if panel.runModal() == .OK, let url = panel.url {
+            Task { @MainActor in
+                await viewModel.importTranscriptFile(url: url)
+            }
+        }
+    }
+
     @MainActor
     private func ensureMainWindow(size: NSSize?) async -> NSWindow {
         let waitDeadline = Date().addingTimeInterval(0.4)
@@ -120,7 +140,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 viewModel: viewModel,
                 onOpenFilePanel: { [weak self] in self?.presentOpenFilePanel(replaceQueue: true) },
                 onAddQueuePanel: { [weak self] in self?.presentOpenFilePanel(replaceQueue: false) },
-                onOpenSubtitlePanel: { [weak self] in self?.presentOpenSubtitlePanel() }
+                onOpenSubtitlePanel: { [weak self] in self?.presentOpenSubtitlePanel() },
+                onImportTranscriptPanel: { [weak self] in self?.presentImportTranscriptPanel() }
             )
         )
         self.fallbackWindow = win
@@ -136,6 +157,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let args = CommandLine.arguments
         var openPath: String?
         var subPath: String?
+        var transcriptPath: String?
+        var transcriptQueryArg: String?
         var seekSec: Double?
         var screenshotOut: String?
         var uiScreenshotOut: String?
@@ -174,6 +197,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if idx + 1 < args.count { openPath = args[idx + 1]; idx += 2 } else { idx += 1 }
             case "--sub":
                 if idx + 1 < args.count { subPath = args[idx + 1]; idx += 2 } else { idx += 1 }
+            case "--transcript":
+                if idx + 1 < args.count { transcriptPath = args[idx + 1]; idx += 2 } else { idx += 1 }
+            case "--transcript-query":
+                if idx + 1 < args.count { transcriptQueryArg = args[idx + 1]; idx += 2 } else { idx += 1 }
             case "--seek":
                 if idx + 1 < args.count { seekSec = Double(args[idx + 1]); idx += 2 } else { idx += 1 }
             case "--smoke-screenshot":
@@ -356,6 +383,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let subPath {
                 await viewModel.loadExternalSubtitle(url: URL(fileURLWithPath: subPath), selectImmediately: true)
             }
+            if let transcriptPath {
+                await viewModel.importTranscriptFile(url: URL(fileURLWithPath: transcriptPath), requireConfirmationIfExistingOrWarnings: false)
+                if let transcriptQueryArg {
+                    await viewModel.runTranscriptSearchNow(query: transcriptQueryArg)
+                }
+            }
             if let subPresetID,
                let preset = viewModel.subtitlePresets.first(where: { $0.id == subPresetID }) {
                 viewModel.applySubtitlePreset(preset)
@@ -468,7 +501,8 @@ struct MacVideoPlayerApp: App {
                 viewModel: appDelegate.viewModel,
                 onOpenFilePanel: { appDelegate.presentOpenFilePanel(replaceQueue: true) },
                 onAddQueuePanel: { appDelegate.presentOpenFilePanel(replaceQueue: false) },
-                onOpenSubtitlePanel: { appDelegate.presentOpenSubtitlePanel() }
+                onOpenSubtitlePanel: { appDelegate.presentOpenSubtitlePanel() },
+                onImportTranscriptPanel: { appDelegate.presentImportTranscriptPanel() }
             )
             .navigationTitle(appDelegate.viewModel.state.media?.title ?? "MacVideoPlayer")
         }
@@ -488,6 +522,12 @@ struct MacVideoPlayerApp: App {
                 }
                 .keyboardShortcut("o", modifiers: [.command, .option])
                 .disabled(appDelegate.viewModel.state.media == nil)
+
+                Button("Import Transcript (TXT/SRT/VTT)…") {
+                    appDelegate.presentImportTranscriptPanel()
+                }
+                .keyboardShortcut("t", modifiers: [.command, .option])
+                .disabled(appDelegate.viewModel.activeMediaItemID == nil)
 
                 Divider()
 

@@ -128,3 +128,10 @@ Every primary screen and inspector must explicitly implement:
 ## 5. Preview & Verification Rule
 
 Before any Phase 2+ feature is marked complete, produce SwiftUI `#Preview` blocks for Light and Dark appearances across compact (`800×520`), standard (`1280×800`), and wide (`1600×960`) sizes, **plus** run the live macOS app against real bright and dark video frames and inspect screenshots directly.
+
+---
+
+## Phase 7 Transcript Workspace Tokens & Layout
+
+- `StudyWorkspaceView` uses a scrollable 6-tab bar (`Notes`, `Script`, `Marks`, `Chaps`, `Cards`, `Queue`) with compact titles below `430 pt` so `800×520` windows with `320 pt` panels never clip controls.
+- `TranscriptWorkspaceView` uses `LazyVStack` + `ScrollViewReader`, distinct active-segment accent border vs search-match highlight, explicit `"Untimed"` badges for plain-text imports, and native confirmation sheets before replacing transcripts or importing with parser warnings.

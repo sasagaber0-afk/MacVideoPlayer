@@ -754,4 +754,58 @@ final class LibmpvIntegrationTests: XCTestCase {
         await session.shutdown()
         await MainActor.run { window.close() }
     }
+
+    func testPhase7TranscriptTimelineEnginePlaybackSyncExactSeekAndTemporarySegmentRepeat() async throws {
+        let engine = LibmpvPlaybackEngine()
+        let session = try await engine.makeSession()
+        let window = await Self.makeHostedWindow(for: session)
+
+        do {
+            try await session.setVolume(0.0)
+            try await session.setMuted(true)
+            let vid = corpusDir.appendingPathComponent("sample_h264_aac.mp4")
+            let mediaID = UUID()
+            let txID = UUID()
+            let seg1 = TranscriptSegment(transcriptID: txID, mediaItemID: mediaID, sortOrder: 0, startSec: 0.0, endSec: 2.5, text: "Segment 1")
+            let seg2 = TranscriptSegment(transcriptID: txID, mediaItemID: mediaID, sortOrder: 1, startSec: 3.5, endSec: 5.5, text: "Segment 2")
+            let index = TranscriptTimelineIndex(segments: [seg1, seg2])
+
+            try await session.load(media: MediaDescriptor(id: mediaID, url: vid))
+            _ = await session.waitUntilMediaReady(timeout: 5.0)
+            _ = await waitForVideoDecode(session: session, timeoutSec: 4.0)
+            try await session.setPlaybackRate(1.5)
+            try await session.play()
+            await Self.pumpRunLoop(0.5)
+
+            let st1 = await session.currentState()
+            XCTAssertEqual(index.activeSegmentID(at: st1.currentTime, offset: 0, mediaDuration: st1.duration), seg1.id)
+
+            // Exact seek to Segment 2 effective start with +0.2s sync offset (3.7s) preserving playing state
+            try await session.pause()
+            let seekTarget = seg2.effectiveStart(offset: 0.2)!
+            try await session.seek(to: seekTarget, mode: .exact)
+            await Self.pumpRunLoop(0.3)
+            let st2 = await session.currentState()
+            XCTAssertGreaterThanOrEqual(st2.currentTime, 3.5)
+            XCTAssertEqual(index.activeSegmentID(at: st2.currentTime, offset: 0.2, mediaDuration: st2.duration), seg2.id)
+
+            // Temporary repeat via engine A-B loop wraps cleanly then restores/clears
+            let interval = seg2.effectiveRepeatInterval(offset: 0.2, mediaDuration: st2.duration)!
+            try await session.setABLoop(a: interval.start, b: interval.end)
+            let stLoop = await session.currentState()
+            XCTAssertEqual(stLoop.abLoopA ?? -1, interval.start, accuracy: 0.05)
+            XCTAssertEqual(stLoop.abLoopB ?? -1, interval.end, accuracy: 0.05)
+            try await session.setABLoop(a: nil, b: nil)
+            let stCleared = await session.currentState()
+            XCTAssertNil(stCleared.abLoopA)
+            XCTAssertNil(stCleared.abLoopB)
+        } catch {
+            await session.shutdown()
+            await MainActor.run { window.close() }
+            throw error
+        }
+
+        await session.shutdown()
+        await MainActor.run { window.close() }
+    }
 }
