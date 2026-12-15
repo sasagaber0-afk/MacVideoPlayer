@@ -2,6 +2,7 @@
 .build/
 .swiftpm/
 DerivedData/
+Dist/
 *.xcodeproj/xcuserdata/
 *.xcworkspace/xcuserdata/
 *.xcuserstate
@@ -22,6 +23,9 @@ Spike/TestCorpus/*.mkv
 Spike/TestCorpus/*.mov
 Spike/TestCorpus/*.webm
 Spike/TestCorpus/*.ts
+
+# Generated dynamic LGPL engine binaries (reproduced deterministically via Scripts/build_libmpv_lgpl.sh)
+Vendor/libmpv/lib/*.dylib
 
 # Local spike build caches or logs
 Spike/**/.build/

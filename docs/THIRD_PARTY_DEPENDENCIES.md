@@ -1,37 +1,50 @@
 # MacVideoPlayer — Third-Party Dependencies Inventory
 
-**Last Updated:** 2026-12-15 (Phase 0)  
-**Zero Telemetry Policy:** No analytics, crash-reporting, tracking, or AI SDKs are permitted.
+**Last Updated:** 2026-12-15 (Phase 1)  
+**Zero Telemetry & Zero AI Policy:** No analytics, crash-reporting, tracking, or AI SDKs are permitted.
 
 ---
 
-## 1. Active Spike-Only Dependencies (`Spike/EngineSpike/`)
+## 1. Active Production Dependencies (MacVideoPlayer App & Libraries)
 
-| Package / Library | Pinned Version / Ref | License | Usage Scope | Production Decision |
-|---|---|---|---|---|
-| `MPVKit` (`_MPVKit` LGPL product) | `1.1.1` (`mpv v0.42.0`, `FFmpeg n9.1`, `MoltenVK 1.4.2`, `libass 0.17.5`) | LGPL v2.1+ / LGPL v3 (excl. `-GPL` targets) | **Phase 0 Spike Only** (`MPVSpikeRunner`, `MPVWindowPoC`) | **Replace before release** with reproducible dynamic LGPL build (fixes static LGPL linking, `-GPL` fetch bloat, and `tls-verify=false` patch) |
-| `VLCKit` (`VideoLAN`) | `master` @ `84c293abe0` (`VLCKit-4.0-20261209-2142.zip`) | LGPL v2.1+ | **Phase 0 Spike Only** (`VLCKitSpikeRunner`) | **Not selected** (rejected at Phase 0 evaluation; remove spike cache cleanly) |
+### A. Swift Package Manager (`Package.swift` + `Package.resolved`)
 
-### Transitive Libraries Inside `MPVKit 1.1.1` (`_MPVKit` LGPL Target)
+| Package | Pinned Version | Resolved Commit | License | Target Module | Purpose |
+|---|---|---|---|---|---|
+| `GRDB.swift` | `exact: "7.12.1"` | `ba709ef3c4976c5bde0eea7e997d6a7e31ac1c8d` | MIT | `Persistence` | SQLite `DatabasePool`, WAL, migrations, transaction-safe records |
 
-*Verified directly from `MPVKit 1.1.1` `Package.swift`:*
-- `Libmpv` (`mpv v0.42.0`, LGPL v2.1+)
-- `FFmpeg` (`Libavcodec`, `Libavdevice`, `Libavfilter`, `Libavformat`, `Libavutil`, `Libswresample`, `Libswscale` `n9.1`, LGPL v2.1+)
-- `Libass` (`0.17.5`, ISC), `Libfreetype` (`0.17.5` recipe, FTL/GPLv2), `Libharfbuzz` (`0.17.5` recipe, MIT), `Libfribidi` (`0.17.5` recipe, LGPL v2.1+), `Libunibreak` (`0.17.5` recipe, zlib)
-- `MoltenVK` (`1.4.2`, Apache-2.0), `Libshaderc_combined` (`2025.5.0`, Apache-2.0), `Libplacebo` (`7.387.0`, LGPL v2.1+), `lcms2` (`2.17.0`, MIT), `Libdovi` (`3.3.2`, MIT)
-- `Libdav1d` (`1.5.3`, BSD-2-Clause), `Libuavs3d` (`1.2.1-fix`, BSD-3-Clause), `Libuchardet` (`0.0.8`, MPL-1.1/GPLv2+/LGPLv2.1+), `Libbluray` (`1.4.0`, LGPL v2.1+), `Libluajit` (`2.1.0-fix`, MIT)
-- `GnuTLS` (`3.8.11`, LGPL v2.1+), `nettle` / `hogweed` / `gmp` (LGPL v3+ / GPL/LGPL dual — verify pure LGPL v3 configuration when building custom dynamic FFmpeg/TLS via Apple `SecureTransport` or OpenSSL 3 Apache-2.0 instead!), `Libssl`/`Libcrypto` (`3.3.5`, Apache-2.0)
+### B. Reproducible Dynamic LGPL Playback Stack (`Scripts/build_libmpv_lgpl.sh` -> `Vendor/libmpv/` -> `Contents/Frameworks/`)
 
-*Strict Exclusion Rule:* **Never** link `MPVKit-GPL`, `Libmpv-GPL`, `Libav*-GPL`, `Libsmbclient`, `libx264`, or `libx265` GPL components into the MacVideoPlayer app target unless the entire application is explicitly licensed under GPL v3.
+All binaries are built natively for `arm64`, `MACOSX_DEPLOYMENT_TARGET=26.0`, with GPL/nonfree disabled (`--disable-gpl --disable-nonfree`, `-Dgpl=false`) and TLS verification intact (`SecureTransport`). Complete SHA-256 checksums are recorded in `Vendor/libmpv/BUILD_PROVENANCE.md`.
+
+| Component | Tag | Pinned Commit / Source | License | Bundled Dynamic Libraries (`Contents/Frameworks/`) | Role |
+|---|---|---|---|---|---|
+| `mpv` (`libmpv`) | `v0.41.0` | `41f6a645068483470267271e1d09966ca3b9f413` | LGPL v2.1+ | `libmpv.2.dylib` | Core playback, track control, OpenGL render API (`vo=libmpv`) |
+| `FFmpeg` | `n9.1` | `74e4393595cf2b5857f0da925c4e0dd74ea306e5` | LGPL v2.1+ | `libavcodec.63.dylib`, `libavdevice.63.dylib`, `libavfilter.12.dylib`, `libavformat.63.dylib`, `libavutil.61.dylib`, `libswresample.7.dylib`, `libswscale.10.dylib` | Demuxing, decoding, VideoToolbox HW accel, SecureTransport TLS |
+| `libplacebo` | `v7.387.0` | `275f7dea27924cdd34ab2e6c20e448b6bc4fab65` | LGPL v2.1+ | `libplacebo.387.dylib` | Color management & OpenGL GPU rendering pipeline (`-Dvulkan=disabled`) |
+| `libass` | `0.17.5` | `4a05d8127f525943ebf45fdc6497c9e665947f0d` | ISC | `libass.9.dylib` | ASS/SRT/VTT subtitle rendering (`-Dcoretext=enabled`) |
+| `dav1d` | `1.5.5` | `6c7bee685677fd997a431302be4fea8ea4017606` | BSD-2-Clause | `libdav1d.7.dylib` | Fast software AV1 video decoding on M1 |
+| `HarfBuzz` | `15.2.0` | `ed51d202cfd0c29372d3ee056eb0dc715688a410` | MIT | `libharfbuzz.0.dylib` (unused raster/vector/subset/gpu sublibs stripped on app pack) | OpenType Arabic contextual shaping |
+| `FriBidi` | `v1.0.18` | `15393e4937aa95bcf865d92143735746aeb654fa` | LGPL v2.1+ | `libfribidi.0.dylib` | Unicode Bidirectional Algorithm (UAX #9) |
+| `FreeType` | `VER-2-14-3` | `0a0221a1347e2f1e07c395263540026e9a0aa7c7` | FreeType License (FTL) | `libfreetype.6.dylib` | Glyph rasterization |
+| `libunibreak` | `libunibreak_8_0_1` | `libunibreak-8.0.1.tar.gz` | zlib/libpng | `libunibreak.8.dylib` | Unicode line breaking |
+
+**Excluded Components:** Zero GPL libraries (`x264`, `x265`, `libsmbclient`, `MPVKit-GPL`, `gnutls`/`nettle`/`gmp`) and zero `MPVKit` prebuilts exist in the application target. TLS uses Apple `SecureTransport` via system Security.framework rather than GnuTLS.
 
 ---
 
-## 2. Planned Dependencies (Not Yet Added to App Target)
+## 2. Retired Phase 0 Evaluation Spikes (`Spike/EngineSpike/` Only — Not Linked by App)
 
-| Candidate Package | URL | License | Target Phase | Purpose & Gate Condition |
-|---|---|---|---|---|
-| `GRDB.swift` | https://github.com/groue/GRDB.swift | MIT | Phase 3 / Phase 6 | SQLite toolkit, `DatabaseMigrator`, FTS5, `Database.backup(to:)`. Verify exact pinned version (e.g. `7.12.1`) before adding. |
-| `KeyboardShortcuts` | https://github.com/sindresorhus/KeyboardShortcuts | MIT | Phase 11 | Strictly optional, user-opted-in global shortcuts only. Native SwiftUI `.keyboardShortcut` handles all in-app shortcuts. |
-| `Sparkle` | https://sparkle-project.org | MIT | Phase 12 | Optional signed app updates if direct DMG/ZIP release requires auto-update; verify EdDSA signing & HTTPS appcast. |
-| `swift-snapshot-testing` | https://github.com/pointfreeco/swift-snapshot-testing | MIT | Phase 2+ (Test Target Only) | Snapshot regression tests alongside interaction/functional tests. |
-| `SwiftLint` / `SwiftFormat` | realm / nicklockwood | MIT | Phase 1+ (Dev Tooling) | Optional code linting & formatting if installed in dev toolchain. |
+| Spike Dependency | Version | Status | Disposition |
+|---|---|---|---|
+| `MPVKit` (`_MPVKit`) | `1.1.1` | Retired spike artifact | **Excluded from production per Gate 0.** Rejected due to static binary structure, upstream `0004-default-tls-verify-off.patch`, and `--disable-encoders`. |
+| `VLCKit` (`VideoLAN`) | `4.0.0-dev` (`84c293abe0`) | Rejected at Gate 0 | **Not used.** Retained only under isolated `Spike/EngineSpike/VLCKitSpike/`. |
+
+---
+
+## 3. Future Planned Dependencies (Not Added Yet)
+
+| Candidate Package | License | Target Phase | Gate Condition |
+|---|---|---|---|
+| `KeyboardShortcuts` | MIT | Phase 11 | Strictly optional opt-in global shortcuts only |
+| `Sparkle` | MIT | Phase 12 | Direct DMG/ZIP release auto-updater (EdDSA + HTTPS appcast) |

@@ -1,8 +1,8 @@
 # ADR-002: macOS Deployment Target, CPU Architecture, and UI Foundation
 
-**Status:** Proposed — Awaiting Product-Owner Approval  
+**Status:** Accepted (Approved by Product Owner at Gate 0, 2026-12-15)  
 **Date:** 2026-12-15  
-**Phase:** Phase 0
+**Phase:** Phase 0 → Phase 1
 
 ---
 
@@ -19,14 +19,14 @@ Environment discovery on the primary development machine verified:
 
 ## Decision
 
-1. **Minimum Deployment Target — macOS 26.0+:** Adopt **macOS 26.0** as the baseline deployment target so native Liquid Glass (`glassEffect`, `GlassEffectContainer`), modern SwiftUI window/inspector APIs, and modern Swift concurrency operate natively without maintaining fragile custom blur stacks. *(Contingency: If broader macOS 15 support is requested by the Product Owner, gate Liquid Glass with `@available(macOS 26.0, *)` and provide an honest `NSVisualEffectView`/`.ultraThinMaterial` fallback without promising Liquid Glass parity.)*
-2. **Primary CPU Architecture — Apple Silicon (`arm64`):** Prioritize `arm64` builds and VideoToolbox hardware acceleration (`H.264`, `HEVC 8/10-bit`, `VP9` verified active on M1). Universal `arm64 + x86_64` binaries are deferred pending explicit Product-Owner confirmation of whether Intel Mac support is required (universal native media libraries double app bundle footprint).
+1. **Minimum Deployment Target — macOS 26.0+:** Approved baseline deployment target so native Liquid Glass (`glassEffect`, `GlassEffectContainer`), modern SwiftUI window/inspector APIs, and Swift 6 concurrency operate natively without fragile custom blur stacks.
+2. **CPU Architecture — Apple Silicon (`arm64`) Only:** Approved `arm64`-only target for this release. Do not spend implementation time on Intel (`x86_64`) or Universal Binaries; keep build scripts and `Playback` boundaries modular enough to revisit `x86_64` in the future if needed.
 3. **Native UI Foundation — SwiftUI + AppKit Hybrid with Swift 6:**
    - Primary UI, navigation, inspectors, settings, and Liquid Glass functional bars in **SwiftUI**.
-   - Media canvas hosting (`CAMetalLayer`), window management, native menus, drag-and-drop hooks, and display-link/backing-scale tracking in **AppKit**.
+   - Media canvas hosting (`CAOpenGLLayer` render host in Phase 1, abstracted behind `VideoRenderHost`), window management, native menus, drag-and-drop hooks, and backing-scale/display tracking in **AppKit**.
    - Strict concurrency (`@MainActor` UI state, isolated `actor` / serialized worker for media engine and persistence).
 
 ## Consequences
 
-- **Positive:** Native Apple ergonomics, zero Electron/Chromium memory overhead, genuine Liquid Glass functional layer, first-class VoiceOver/Reduce Transparency/Increase Contrast behavior.
-- **Trade-off / PO Sign-off Required:** Excludes macOS 15 and earlier unless a fallback is explicitly authorized; Intel (`x86_64`) support requires explicit PO confirmation before Phase 12 universal packaging.
+- **Positive:** Native Apple ergonomics, zero Electron/Chromium memory overhead, genuine Liquid Glass functional layer, smaller `arm64`-only dynamic engine footprint, first-class VoiceOver/Reduce Transparency/Increase Contrast behavior.
+- **Trade-offs (Accepted):** Excludes macOS 15 and earlier and Intel Macs for this release.

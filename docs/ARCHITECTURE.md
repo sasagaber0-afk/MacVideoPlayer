@@ -1,6 +1,6 @@
 # MacVideoPlayer — System Architecture
 
-**Target Platform:** Native macOS (`macOS 26+` baseline; Swift 6 strict concurrency; SwiftUI + AppKit)  
+**Target Platform:** Native macOS (`macOS 26.0+`, `arm64` Apple Silicon only; Swift 6 strict concurrency; SwiftUI + AppKit)  
 **Skill Bindings:** `.agents/skills/swiftui-macos-engineering/SKILL.md`, `.agents/skills/media-engine-integration/SKILL.md`
 
 ---
@@ -26,9 +26,9 @@ flowchart TD
     AppCoord["App & Window Management\n(WindowCoordinator, MenuCommands, Shortcuts)"]
     Domain["Domain Layer (Sendable Models & Use Cases)\n(PlaybackState, MediaDescriptor, StudyNote, Flashcard, SubtitleStyle)"]
     PAL["Playback Abstraction Layer\n(PlaybackEngine, PlaybackSession, PlaybackEvent, PlaybackCapabilities)"]
-    Adapter["Engine Adapter Layer (Actor / Serialized Worker)\n(LibmpvPlaybackAdapter, RenderLayerHost NSView)"]
-    Native["Native Rendering & Media Core\n(libmpv + libplacebo/MoltenVK CAMetalLayer or OpenGL + CoreAudio + VideoToolbox)"]
-    Services["MediaServices (Off-Main-Thread)\n(FileAccess/Bookmarks, Metadata/AVAsset, Thumbnailer, SubtitleMatcher)"]
+    Adapter["Engine Adapter Layer (Actor / Serialized Worker)\n(LibmpvPlaybackSession, LibmpvOpenGLLayerView / VideoRenderHost)"]
+    Native["Native Rendering & Media Core\n(Dynamic LGPL libmpv + MPV_RENDER_API_TYPE_OPENGL + VideoToolbox GL + CoreAudio)"]
+    Services["MediaServices (Off-Main-Thread)\n(SecurityScopedFileAccess, AVFoundation Auxiliary Inspector, Thumbnailer, SubtitleMatcher)"]
     Persistence["Persistence Layer\n(GRDB.swift SQLite, Migrations, FTS5, Backup/Restore)"]
 
     UI --> AppCoord
@@ -108,11 +108,15 @@ public protocol PlaybackSession: AnyObject, Sendable {
 
 ## 4. Render Surface Lifecycle & Threading
 
-1. **Long-lived render view:** `PlayerSurfaceView` (`NSViewRepresentable`) receives a stable reference to `RenderSurfaceController` held by `PlaybackSession` — never recreated when SwiftUI toggles Study panels or inspector tabs.
-2. **Thread isolation:**
-   - Dedicated libmpv event worker (`DispatchQueue` / Swift concurrency executor running `mpv_wait_event` loop with `mpv_set_wakeup_callback`) reads properties and emits `PlaybackState` snapshots throttled cleanly (~15 Hz UI time ticks during playback, immediate on pause/seek/track change) to `@MainActor`.
-   - On window/session teardown: cancel pending observation tasks → stop wakeup callback → `mpv_terminate_destroy` → release `CAMetalLayer` host.
-3. **Zero-size & display transition safety:** Guard `drawableSize` (`max(1, width * scale)`), update `contentsScale` on `windowDidChangeBackingProperties`, and pause swapchain resize during live miniaturization edge cases.
+1. **Long-lived render view (`VideoRenderHost` / `LibmpvOpenGLLayerView`):** `LibmpvVideoSurfaceRepresentable` (`NSViewRepresentable`) hosts a persistent `LibmpvOpenGLLayerView` (`CAOpenGLLayer`) owned by `LibmpvPlaybackSession` — never recreated when SwiftUI toggles panels or resizes windows.
+2. **Why `MPV_RENDER_API_TYPE_OPENGL` in Phase 1 (vs `MoltenVK` PR #7857):**
+   - Upstream `mpv v0.42.0` provides `MPV_RENDER_API_TYPE_OPENGL` (`libmpv/render_gl.h`) with `videotoolbox-gl` zero-copy CVPixelBuffer hardware decode without unmerged `MoltenVK` context patches.
+   - All render setup/teardown is isolated inside `LibmpvOpenGLLayerView` behind `VideoRenderHost`, preserving clean migration to future upstream Metal/Vulkan render APIs.
+3. **Thread isolation:**
+   - Dedicated `libmpv` worker serializes property/command mutations and drains `mpv_wait_event` via `mpv_set_wakeup_callback`, emitting throttled `PlaybackState` snapshots to `@MainActor`.
+   - `mpv_render_context_set_update_callback` triggers asynchronous `setNeedsDisplay()` on the `CAOpenGLLayer` without blocking the engine worker.
+   - Deterministic teardown order: detach render update callback → `mpv_render_context_free` → `mpv_terminate_destroy` → release layer host.
+4. **Retina, resize & display transition safety:** Guard `contentsScale` against `window.backingScaleFactor` in `viewDidChangeBackingProperties` and `NSWindow.didChangeScreenNotification`, clamp zero-size viewport bounds, and synchronize FBO viewport dimensions inside `draw(inCGLContext:pixelFormat:forLayerTime:displayTime:)`.
 
 ---
 

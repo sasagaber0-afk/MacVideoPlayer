@@ -1,0 +1,750 @@
+import AppKit
+import CLibmpv
+import CoreGraphics
+import Domain
+import Foundation
+
+private func libmpvWakeupCallback(_ ctx: UnsafeMutableRawPointer?) {
+    guard let ctx else { return }
+    let session = Unmanaged<LibmpvPlaybackSession>.fromOpaque(ctx).takeUnretainedValue()
+    session.signalWakeup()
+}
+
+public final class LibmpvPlaybackEngine: PlaybackEngine {
+    public let engineIdentifier = "libmpv-dynamic-lgpl"
+
+    public init() {}
+
+    public func makeSession() async throws -> any PlaybackSession {
+        try await LibmpvPlaybackSession()
+    }
+}
+
+public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
+    public let stateStream: AsyncStream<PlaybackState>
+    public let eventStream: AsyncStream<PlaybackEvent>
+    public let capabilitiesStream: AsyncStream<PlaybackCapabilities>
+
+    private let stateContinuation: AsyncStream<PlaybackState>.Continuation
+    private let eventContinuation: AsyncStream<PlaybackEvent>.Continuation
+    private let capabilitiesContinuation: AsyncStream<PlaybackCapabilities>.Continuation
+
+    private let workerQueue = DispatchQueue(label: "com.macvideoplayer.libmpv.worker", qos: .userInitiated)
+    private let wakeupSource: DispatchSourceUserDataAdd
+
+    private let handleLock = NSLock()
+    private nonisolated(unsafe) var safeHandle: OpaquePointer?
+    private nonisolated(unsafe) weak var attachedLayer: LibmpvCAOpenGLLayer?
+    private var mpv: OpaquePointer?
+    private var renderView: LibmpvOpenGLLayerView?
+    private var currentState = PlaybackState()
+    private var currentCapabilities = PlaybackCapabilities()
+    private var pendingMedia: MediaDescriptor?
+    private var recentLogs: [String] = []
+    private var isShutDown = false
+    private var hasLoadedCurrentMedia = false
+    private var hasPlaybackStarted = false
+    private var hasSettledAfterSeek = true
+    private var lastTimePublishUptime: UInt64 = 0
+
+    public init() async throws {
+        var sCont: AsyncStream<PlaybackState>.Continuation!
+        self.stateStream = AsyncStream(bufferingPolicy: .bufferingNewest(1)) { sCont = $0 }
+        self.stateContinuation = sCont
+
+        var eCont: AsyncStream<PlaybackEvent>.Continuation!
+        self.eventStream = AsyncStream(bufferingPolicy: .unbounded) { eCont = $0 }
+        self.eventContinuation = eCont
+
+        var cCont: AsyncStream<PlaybackCapabilities>.Continuation!
+        self.capabilitiesStream = AsyncStream(bufferingPolicy: .bufferingNewest(1)) { cCont = $0 }
+        self.capabilitiesContinuation = cCont
+
+        self.wakeupSource = DispatchSource.makeUserDataAddSource(queue: workerQueue)
+
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            workerQueue.async {
+                do {
+                    try self.initializeEngineOnWorker()
+                    cont.resume()
+                } catch {
+                    cont.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    deinit {
+        wakeupSource.setEventHandler {}
+        wakeupSource.cancel()
+        let layerToDetach = handleLock.withLock { () -> LibmpvCAOpenGLLayer? in
+            safeHandle = nil
+            let layer = attachedLayer
+            attachedLayer = nil
+            return layer
+        }
+        layerToDetach?.detach()
+        if !isShutDown, let handle = mpv {
+            mpv_set_wakeup_callback(handle, nil, nil)
+            mpv_terminate_destroy(handle)
+            mpv = nil
+        }
+    }
+
+    fileprivate func signalWakeup() {
+        wakeupSource.add(data: 1)
+    }
+
+    @MainActor
+    public func makeRenderHost() -> any VideoRenderHost {
+        if let existing = renderView {
+            return existing
+        }
+        let view = LibmpvOpenGLLayerView(frame: NSRect(x: 0, y: 0, width: 1280, height: 720))
+        self.renderView = view
+        let handleToAttach = handleLock.withLock { () -> OpaquePointer? in
+            attachedLayer = view.glLayer
+            return safeHandle
+        }
+        if let handleToAttach {
+            view.attach(mpvHandle: handleToAttach)
+        }
+        return view
+    }
+
+    public func load(media: MediaDescriptor) async throws {
+        // Ensure CAOpenGLLayer has mounted in an NSWindow and created mpv_render_context before vo=libmpv opens the decoder chain.
+        let (layer, hostView) = await MainActor.run { (self.attachedLayer, self.renderView) }
+        if let layer, let hostView, !layer.isRenderContextReady {
+            let deadline = Date().addingTimeInterval(3.0)
+            while !layer.isRenderContextReady && Date() < deadline {
+                await MainActor.run {
+                    if hostView.window != nil && hostView.bounds.width > 1 && hostView.bounds.height > 1 {
+                        hostView.nudgeRenderDisplay()
+                    }
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+                }
+                if layer.isRenderContextReady { break }
+                try await Task.sleep(for: .milliseconds(15))
+            }
+        }
+        try await onWorker {
+            guard FileManager.default.fileExists(atPath: media.url.path) || media.url.scheme != "file" else {
+                throw PlaybackError.fileNotFound(media.url.path)
+            }
+            self.pendingMedia = media
+            self.hasLoadedCurrentMedia = false
+            self.hasPlaybackStarted = false
+            self.hasSettledAfterSeek = true
+            self.currentState.status = .loading
+            self.currentState.media = media
+            self.currentState.currentTime = 0
+            self.currentState.duration = media.duration
+            self.currentState.audioTracks = []
+            self.currentState.subtitleTracks = []
+            self.currentState.chapters = []
+            self.publishState(force: true)
+
+            let rc = self.executeCommand(["loadfile", media.url.path, "replace"])
+            if rc < 0 {
+                let err = PlaybackError.commandFailed(self.errorMessage(rc))
+                self.currentState.status = .failed(err)
+                self.publishState(force: true)
+                throw err
+            }
+        }
+    }
+
+    public func unload() async {
+        await onWorkerVoid {
+            guard let handle = self.mpv, !self.isShutDown else { return }
+            _ = self.executeCommand(["stop"])
+            self.hasLoadedCurrentMedia = false
+            self.hasPlaybackStarted = false
+            self.hasSettledAfterSeek = true
+            self.pendingMedia = nil
+            self.currentState = PlaybackState(volume: self.currentState.volume, isMuted: self.currentState.isMuted)
+            self.publishState(force: true)
+            _ = handle
+        }
+    }
+
+    public func shutdown() async {
+        let host = await MainActor.run { self.renderView }
+        let layerToDetach = handleLock.withLock { () -> LibmpvCAOpenGLLayer? in
+            safeHandle = nil
+            let layer = attachedLayer
+            attachedLayer = nil
+            return layer
+        }
+        if let host {
+            await MainActor.run {
+                host.detach()
+            }
+        } else {
+            layerToDetach?.detach()
+        }
+        await onWorkerVoid {
+            guard !self.isShutDown else { return }
+            self.isShutDown = true
+            self.wakeupSource.setEventHandler {}
+            self.wakeupSource.cancel()
+            if let handle = self.mpv {
+                mpv_set_wakeup_callback(handle, nil, nil)
+                mpv_terminate_destroy(handle)
+                self.mpv = nil
+            }
+            self.stateContinuation.finish()
+            self.eventContinuation.finish()
+            self.capabilitiesContinuation.finish()
+        }
+    }
+
+    public func play() async throws {
+        try await onWorker {
+            try self.setFlag("pause", false)
+            self.currentState.status = .playing
+            self.publishState(force: true)
+        }
+    }
+
+    public func pause() async throws {
+        try await onWorker {
+            try self.setFlag("pause", true)
+            self.currentState.status = .paused
+            self.publishState(force: true)
+        }
+    }
+
+    public func stop() async throws {
+        try await onWorker {
+            let rc = self.executeCommand(["stop"])
+            guard rc >= 0 else { throw PlaybackError.commandFailed(self.errorMessage(rc)) }
+            self.currentState.status = .idle
+            self.currentState.currentTime = 0
+            self.publishState(force: true)
+        }
+    }
+
+    public func togglePlayPause() async throws {
+        try await onWorker {
+            guard let handle = self.mpv else { throw PlaybackError.engineInitializationFailed("Engine unavailable") }
+            var paused: Int32 = 1
+            mpv_get_property(handle, "pause", MPV_FORMAT_FLAG, &paused)
+            let nextPaused = paused == 0
+            try self.setFlag("pause", nextPaused)
+            self.currentState.status = nextPaused ? .paused : .playing
+            self.publishState(force: true)
+        }
+    }
+
+    public func seek(to seconds: TimeInterval, mode: SeekMode) async throws {
+        try await onWorker {
+            let clamped = max(0, seconds)
+            let seekFlag = mode == .exact ? "absolute+exact" : "absolute+keyframes"
+            self.hasSettledAfterSeek = false
+            let rc = self.executeCommand(["seek", String(format: "%.3f", clamped), seekFlag])
+            guard rc >= 0 else {
+                self.hasSettledAfterSeek = true
+                throw PlaybackError.commandFailed(self.errorMessage(rc))
+            }
+            self.currentState.currentTime = clamped
+            self.publishState(force: true)
+        }
+    }
+
+    public func setVolume(_ normalized: Double) async throws {
+        try await onWorker {
+            let clamped = max(0.0, min(1.0, normalized))
+            try self.setDouble("volume", clamped * 100.0)
+            self.currentState.volume = clamped
+            self.publishState(force: true)
+        }
+    }
+
+    public func setMuted(_ muted: Bool) async throws {
+        try await onWorker {
+            try self.setFlag("mute", muted)
+            self.currentState.isMuted = muted
+            self.publishState(force: true)
+        }
+    }
+
+    public func selectAudioTrack(_ id: TrackID?) async throws {
+        try await onWorker {
+            if let id {
+                try self.setInt64("aid", Int64(id.rawValue))
+            } else {
+                try self.setString("aid", "no")
+            }
+            self.refreshTracksAndMetadata()
+            self.publishState(force: true)
+        }
+    }
+
+    public func selectSubtitleTrack(_ id: TrackID?, slot: SubtitleSlot) async throws {
+        try await onWorker {
+            let prop = slot == .primary ? "sid" : "secondary-sid"
+            if let id {
+                try self.setInt64(prop, Int64(id.rawValue))
+            } else {
+                try self.setString(prop, "no")
+            }
+            self.refreshTracksAndMetadata()
+            self.publishState(force: true)
+        }
+    }
+
+    public func loadExternalSubtitle(url: URL, selectImmediately: Bool) async throws {
+        try await onWorker {
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                throw PlaybackError.subtitleLoadFailed("File not found: \(url.path)")
+            }
+            let mode = selectImmediately ? "select" : "auto"
+            let rc = self.executeCommand(["sub-add", url.path, mode])
+            guard rc >= 0 else {
+                throw PlaybackError.subtitleLoadFailed(self.errorMessage(rc))
+            }
+            self.refreshTracksAndMetadata()
+            self.publishState(force: true)
+            self.eventContinuation.yield(.tracksChanged)
+        }
+    }
+
+    public func removeExternalSubtitle(_ id: TrackID) async throws {
+        try await onWorker {
+            let rc = self.executeCommand(["sub-remove", String(id.rawValue)])
+            guard rc >= 0 else {
+                throw PlaybackError.subtitleLoadFailed(self.errorMessage(rc))
+            }
+            self.refreshTracksAndMetadata()
+            self.publishState(force: true)
+            self.eventContinuation.yield(.tracksChanged)
+        }
+    }
+
+    public func captureRawPNG(includeSubtitles: Bool, destination: URL) async throws {
+        // Wait briefly for any in-flight file load or seek to settle so FBO capture reflects the target timestamp.
+        let settleDeadline = Date().addingTimeInterval(2.5)
+        while Date() < settleDeadline {
+            let settled = await onWorkerValue {
+                let isSeeking = self.getFlag("seeking") ?? false
+                return self.hasLoadedCurrentMedia && self.hasPlaybackStarted && !isSeeking && self.hasSettledAfterSeek
+            }
+            if settled { break }
+            await MainActor.run {
+                self.renderView?.nudgeRenderDisplay()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.015))
+            }
+            try await Task.sleep(for: .milliseconds(15))
+        }
+
+        let (layer, pixelSize) = await MainActor.run { () -> (LibmpvCAOpenGLLayer?, (Int32, Int32)) in
+            guard let view = self.renderView else { return (nil, (1280, 720)) }
+            let scale = view.window?.backingScaleFactor ?? view.glLayer.contentsScale
+            let w = max(1280, Int32(view.bounds.width * scale))
+            let h = max(720, Int32(view.bounds.height * scale))
+            return (view.glLayer, (w, h))
+        }
+        guard let layer else {
+            throw PlaybackError.commandFailed("No OpenGL render surface attached for PNG capture")
+        }
+
+        let previousSubVisibility: Bool? = await onWorkerValue {
+            guard !includeSubtitles else { return nil }
+            let prev = self.getFlag("sub-visibility") ?? true
+            try? self.setFlag("sub-visibility", false)
+            return prev
+        }
+        defer {
+            if let prev = previousSubVisibility {
+                workerQueue.async { [weak self] in
+                    try? self?.setFlag("sub-visibility", prev)
+                }
+            }
+        }
+
+        try await MainActor.run {
+            try layer.captureRenderedPNG(to: destination, width: pixelSize.0, height: pixelSize.1)
+        }
+    }
+
+    public func currentDiagnostics() async -> PlaybackDiagnostic {
+        await onWorkerValue {
+            PlaybackDiagnostic(
+                engineVersion: self.getString("mpv-version") ?? "unknown",
+                ffmpegVersion: self.getString("ffmpeg-version") ?? "unknown",
+                libassVersion: self.getString("libass-version") ?? "unknown",
+                renderBackend: self.currentCapabilities.renderBackendName,
+                hwdecCurrent: self.getString("hwdec-current") ?? "none",
+                tlsVerifyEnabled: self.getFlag("tls-verify") ?? false,
+                videoCodec: (self.hasLoadedCurrentMedia && self.hasPlaybackStarted ? self.getString("video-codec") : nil) ?? "—",
+                audioCodec: (self.hasLoadedCurrentMedia && self.hasPlaybackStarted ? self.getString("audio-codec-name") : nil) ?? "—",
+                pixelFormat: self.getString("video-params/pixelformat") ?? "—",
+                droppedFrameCount: self.getInt64("frame-drop-count") ?? 0,
+                recentLogs: self.recentLogs
+            )
+        }
+    }
+
+    // MARK: - Worker internals
+
+    private func initializeEngineOnWorker() throws {
+        guard let handle = mpv_create() else {
+            throw PlaybackError.engineInitializationFailed("mpv_create returned nil")
+        }
+        self.mpv = handle
+
+        mpv_set_option_string(handle, "vo", "libmpv")
+        mpv_set_option_string(handle, "hwdec", "videotoolbox")
+        mpv_set_option_string(handle, "ao", "coreaudio")
+        mpv_set_option_string(handle, "keep-open", "yes")
+        mpv_set_option_string(handle, "audio-pitch-correction", "yes")
+        mpv_set_option_string(handle, "sub-auto", "no")
+        mpv_set_option_string(handle, "sub-font", "Geeza Pro")
+        mpv_set_option_string(handle, "sub-font-size", "48")
+        mpv_set_option_string(handle, "tls-verify", "yes")
+        mpv_request_log_messages(handle, "warn")
+
+        let initRC = mpv_initialize(handle)
+        guard initRC >= 0 else {
+            let msg = errorMessage(initRC)
+            mpv_destroy(handle)
+            self.mpv = nil
+            throw PlaybackError.engineInitializationFailed(msg)
+        }
+        handleLock.withLock {
+            self.safeHandle = handle
+        }
+
+        mpv_observe_property(handle, 0, "time-pos", MPV_FORMAT_DOUBLE)
+        mpv_observe_property(handle, 0, "duration", MPV_FORMAT_DOUBLE)
+        mpv_observe_property(handle, 0, "pause", MPV_FORMAT_FLAG)
+        mpv_observe_property(handle, 0, "hwdec-current", MPV_FORMAT_STRING)
+        mpv_observe_property(handle, 0, "track-list/count", MPV_FORMAT_INT64)
+
+        wakeupSource.setEventHandler { [weak self] in
+            self?.drainEventsOnWorker()
+        }
+        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+        mpv_set_wakeup_callback(handle, libmpvWakeupCallback, selfPtr)
+        wakeupSource.resume()
+
+        let tlsOn = getFlag("tls-verify") ?? false
+        currentCapabilities.isTLSVerificationEnabled = tlsOn
+        capabilitiesContinuation.yield(currentCapabilities)
+        stateContinuation.yield(currentState)
+    }
+
+    private func drainEventsOnWorker() {
+        guard let handle = mpv, !isShutDown else { return }
+        while let ev = mpv_wait_event(handle, 0) {
+            let id = ev.pointee.event_id
+            if id == MPV_EVENT_NONE { break }
+
+            switch id {
+            case MPV_EVENT_LOG_MESSAGE:
+                if let logPtr = ev.pointee.data?.assumingMemoryBound(to: mpv_event_log_message.self) {
+                    let prefix = logPtr.pointee.prefix.map { String(cString: $0) } ?? ""
+                    let text = logPtr.pointee.text.map { String(cString: $0) } ?? ""
+                    let line = "[\(prefix)] \(text.trimmingCharacters(in: .whitespacesAndNewlines))"
+                    recentLogs.append(line)
+                    if recentLogs.count > 40 { recentLogs.removeFirst() }
+                }
+
+            case MPV_EVENT_START_FILE:
+                hasLoadedCurrentMedia = false
+                hasPlaybackStarted = false
+                hasSettledAfterSeek = true
+
+            case MPV_EVENT_FILE_LOADED:
+                hasLoadedCurrentMedia = true
+                refreshTracksAndMetadata()
+                currentState.status = (getFlag("pause") ?? false) ? .paused : .playing
+                publishState(force: true)
+                if let media = currentState.media {
+                    eventContinuation.yield(.mediaLoaded(media))
+                }
+
+            case MPV_EVENT_VIDEO_RECONFIG:
+                refreshDecoderCapability()
+                refreshTracksAndMetadata()
+                publishState(force: true)
+
+            case MPV_EVENT_PLAYBACK_RESTART:
+                hasPlaybackStarted = true
+                if !(getFlag("seeking") ?? false) {
+                    hasSettledAfterSeek = true
+                }
+                refreshDecoderCapability()
+                refreshTracksAndMetadata()
+                currentState.currentTime = getDouble("time-pos") ?? currentState.currentTime
+                currentState.status = (getFlag("pause") ?? false) ? .paused : .playing
+                publishState(force: true)
+
+            case MPV_EVENT_SEEK:
+                break
+
+            case MPV_EVENT_END_FILE:
+                if let endPtr = ev.pointee.data?.assumingMemoryBound(to: mpv_event_end_file.self) {
+                    let reason = endPtr.pointee.reason
+                    let errCode = endPtr.pointee.error
+                    if reason == MPV_END_FILE_REASON_ERROR {
+                        let msg = errorMessage(errCode)
+                        let err: PlaybackError = (errCode == MPV_ERROR_LOADING_FAILED.rawValue || msg.localizedCaseInsensitiveContains("unrecognized"))
+                            ? .corruptMedia(msg)
+                            : .unsupportedFormat(msg)
+                        currentState.status = .failed(err)
+                        publishState(force: true)
+                        eventContinuation.yield(.error(err))
+                    } else if reason == MPV_END_FILE_REASON_EOF {
+                        currentState.status = .ended
+                        publishState(force: true)
+                        eventContinuation.yield(.endOfFile(reason: "eof"))
+                    }
+                }
+
+            case MPV_EVENT_PROPERTY_CHANGE:
+                if let prop = ev.pointee.data?.assumingMemoryBound(to: mpv_event_property.self) {
+                    let name = prop.pointee.name.map { String(cString: $0) } ?? ""
+                    handlePropertyChange(name: name, prop: prop.pointee)
+                }
+
+            default:
+                break
+            }
+        }
+    }
+
+    private func handlePropertyChange(name: String, prop: mpv_event_property) {
+        switch name {
+        case "time-pos":
+            if prop.format == MPV_FORMAT_DOUBLE, let ptr = prop.data?.assumingMemoryBound(to: Double.self) {
+                currentState.currentTime = ptr.pointee
+                publishState(force: false)
+            }
+        case "duration":
+            if prop.format == MPV_FORMAT_DOUBLE, let ptr = prop.data?.assumingMemoryBound(to: Double.self) {
+                currentState.duration = ptr.pointee
+                currentState.media?.duration = ptr.pointee
+                publishState(force: true)
+            }
+        case "pause":
+            if prop.format == MPV_FORMAT_FLAG, let ptr = prop.data?.assumingMemoryBound(to: Int32.self) {
+                if case .failed = currentState.status { break }
+                if currentState.status == .loading { break }
+                currentState.status = ptr.pointee != 0 ? .paused : .playing
+                publishState(force: true)
+            }
+        case "hwdec-current":
+            refreshDecoderCapability()
+        case "track-list/count":
+            refreshTracksAndMetadata()
+            publishState(force: true)
+            eventContinuation.yield(.tracksChanged)
+        default:
+            break
+        }
+    }
+
+    private func refreshDecoderCapability() {
+        let hw = getString("hwdec-current") ?? ""
+        let vCodec = getString("video-codec") ?? "software"
+        if !hw.isEmpty && hw != "no" {
+            currentCapabilities.activeDecoderMode = .hardware(backend: hw)
+        } else {
+            currentCapabilities.activeDecoderMode = .software(codec: vCodec)
+        }
+        currentCapabilities.isTLSVerificationEnabled = getFlag("tls-verify") ?? true
+        capabilitiesContinuation.yield(currentCapabilities)
+    }
+
+    private func refreshTracksAndMetadata() {
+        let count = Int(getInt64("track-list/count") ?? 0)
+        var audio: [MediaTrack] = []
+        var subs: [MediaTrack] = []
+        var activeAudio: TrackID?
+        var activePriSub: TrackID?
+        var activeSecSub: TrackID?
+
+        let currentAID = getInt64("aid").map(Int.init)
+        let currentSID = getInt64("sid").map(Int.init)
+        let currentSecSID = getInt64("secondary-sid").map(Int.init)
+
+        for i in 0..<count {
+            let typeStr = getString("track-list/\(i)/type") ?? ""
+            let trackID = Int(getInt64("track-list/\(i)/id") ?? Int64(i + 1))
+            let lang = getString("track-list/\(i)/lang")
+            let title = getString("track-list/\(i)/title")
+            let codec = getString("track-list/\(i)/codec")
+            let isExt = getFlag("track-list/\(i)/external") ?? false
+            let isDef = getFlag("track-list/\(i)/default") ?? false
+            let isForced = getFlag("track-list/\(i)/forced") ?? false
+            let extFilename = getString("track-list/\(i)/external-filename")
+
+            if typeStr == "audio" {
+                let t = MediaTrack(
+                    engineTrackID: trackID,
+                    kind: .audio,
+                    languageCode: lang,
+                    title: title,
+                    codec: codec,
+                    isExternal: isExt,
+                    isDefault: isDef,
+                    isForced: isForced
+                )
+                audio.append(t)
+                if currentAID == trackID { activeAudio = t.id }
+            } else if typeStr == "sub" {
+                let t = MediaTrack(
+                    engineTrackID: trackID,
+                    kind: .subtitle,
+                    languageCode: lang,
+                    title: title,
+                    codec: codec,
+                    isExternal: isExt,
+                    isDefault: isDef,
+                    isForced: isForced,
+                    externalURL: extFilename.map { URL(fileURLWithPath: $0) }
+                )
+                subs.append(t)
+                if currentSID == trackID { activePriSub = t.id }
+                if currentSecSID == trackID { activeSecSub = t.id }
+            }
+        }
+
+        let chapCount = Int(getInt64("chapter-list/count") ?? 0)
+        var chapters: [ChapterInfo] = []
+        for i in 0..<chapCount {
+            let cTitle = getString("chapter-list/\(i)/title") ?? "Chapter \(i + 1)"
+            let cTime = getDouble("chapter-list/\(i)/time") ?? 0
+            chapters.append(ChapterInfo(id: i, title: cTitle, startTime: cTime))
+        }
+
+        currentState.audioTracks = audio
+        currentState.subtitleTracks = subs
+        currentState.chapters = chapters
+        currentState.activeAudioTrackID = activeAudio
+        currentState.activePrimarySubtitleID = activePriSub
+        currentState.activeSecondarySubtitleID = activeSecSub
+
+        if var media = currentState.media {
+            media.duration = getDouble("duration") ?? media.duration
+            media.videoCodec = getString("video-codec")
+            media.audioCodec = getString("audio-codec-name")
+            if let w = getInt64("width"), let h = getInt64("height"), w > 0, h > 0 {
+                media.resolution = MediaResolution(width: Int(w), height: Int(h))
+            }
+            media.fps = getDouble("container-fps")
+            currentState.media = media
+            currentState.duration = media.duration
+        }
+        refreshDecoderCapability()
+    }
+
+    private func publishState(force: Bool) {
+        let now = DispatchTime.now().uptimeNanoseconds
+        if !force, now - lastTimePublishUptime < 65_000_000 { // ~15 Hz throttle
+            return
+        }
+        lastTimePublishUptime = now
+        stateContinuation.yield(currentState)
+    }
+
+    private func executeCommand(_ args: [String]) -> Int32 {
+        guard let handle = mpv, !isShutDown else { return MPV_ERROR_UNINITIALIZED.rawValue }
+        var cArgs: [UnsafePointer<CChar>?] = args.map { UnsafePointer(strdup($0)) }
+        cArgs.append(nil)
+        defer {
+            for ptr in cArgs where ptr != nil { free(UnsafeMutablePointer(mutating: ptr)) }
+        }
+        return cArgs.withUnsafeMutableBufferPointer { buf in
+            mpv_command(handle, buf.baseAddress)
+        }
+    }
+
+    private func setFlag(_ name: String, _ value: Bool) throws {
+        guard let handle = mpv, !isShutDown else { throw PlaybackError.engineInitializationFailed("Shut down") }
+        var flag: Int32 = value ? 1 : 0
+        let rc = mpv_set_property(handle, name, MPV_FORMAT_FLAG, &flag)
+        guard rc >= 0 else { throw PlaybackError.commandFailed(errorMessage(rc)) }
+    }
+
+    private func setDouble(_ name: String, _ value: Double) throws {
+        guard let handle = mpv, !isShutDown else { throw PlaybackError.engineInitializationFailed("Shut down") }
+        var v = value
+        let rc = mpv_set_property(handle, name, MPV_FORMAT_DOUBLE, &v)
+        guard rc >= 0 else { throw PlaybackError.commandFailed(errorMessage(rc)) }
+    }
+
+    private func setInt64(_ name: String, _ value: Int64) throws {
+        guard let handle = mpv, !isShutDown else { throw PlaybackError.engineInitializationFailed("Shut down") }
+        var v = value
+        let rc = mpv_set_property(handle, name, MPV_FORMAT_INT64, &v)
+        guard rc >= 0 else { throw PlaybackError.commandFailed(errorMessage(rc)) }
+    }
+
+    private func setString(_ name: String, _ value: String) throws {
+        guard let handle = mpv, !isShutDown else { throw PlaybackError.engineInitializationFailed("Shut down") }
+        let rc = mpv_set_property_string(handle, name, value)
+        guard rc >= 0 else { throw PlaybackError.commandFailed(errorMessage(rc)) }
+    }
+
+    private func getString(_ name: String) -> String? {
+        guard let handle = mpv, !isShutDown, let ptr = mpv_get_property_string(handle, name) else { return nil }
+        defer { mpv_free(ptr) }
+        return String(cString: ptr)
+    }
+
+    private func getDouble(_ name: String) -> Double? {
+        guard let handle = mpv, !isShutDown else { return nil }
+        var v: Double = 0
+        return mpv_get_property(handle, name, MPV_FORMAT_DOUBLE, &v) >= 0 ? v : nil
+    }
+
+    private func getInt64(_ name: String) -> Int64? {
+        guard let handle = mpv, !isShutDown else { return nil }
+        var v: Int64 = 0
+        return mpv_get_property(handle, name, MPV_FORMAT_INT64, &v) >= 0 ? v : nil
+    }
+
+    private func getFlag(_ name: String) -> Bool? {
+        guard let handle = mpv, !isShutDown else { return nil }
+        var v: Int32 = 0
+        return mpv_get_property(handle, name, MPV_FORMAT_FLAG, &v) >= 0 ? (v != 0) : nil
+    }
+
+    private func errorMessage(_ code: Int32) -> String {
+        String(cString: mpv_error_string(code))
+    }
+
+    private func onWorker(_ block: @escaping @Sendable () throws -> Void) async throws {
+        try await withCheckedThrowingContinuation { cont in
+            workerQueue.async {
+                do {
+                    try block()
+                    cont.resume()
+                } catch {
+                    cont.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    private func onWorkerVoid(_ block: @escaping @Sendable () -> Void) async {
+        await withCheckedContinuation { cont in
+            workerQueue.async {
+                block()
+                cont.resume()
+            }
+        }
+    }
+
+    private func onWorkerValue<T: Sendable>(_ block: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { cont in
+            workerQueue.async {
+                cont.resume(returning: block())
+            }
+        }
+    }
+}

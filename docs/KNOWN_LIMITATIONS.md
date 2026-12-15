@@ -1,31 +1,32 @@
 # MacVideoPlayer — Known Limitations
 
-All limitations observed in Phase 0 are recorded honestly without concealment.
+All limitations observed in Phase 0 and Phase 1 are recorded honestly without concealment.
 
 ---
 
 ## 1. Engine & Codec Limitations (Verified on Apple M1, macOS 27.2.1)
 
-1. **No AV1 Hardware Decode on Apple M1:** Apple M1 hardware lacks a dedicated AV1 VideoToolbox decoder (unlike M3+). `libmpv` automatically falls back to software decoding via `libdav1d` (`hwdec=no` observed on `sample_av1.mkv`), increasing CPU/battery load on high-bitrate AV1 files.
-2. **No MPEG-2 Hardware Decode (`sample_mpeg2.ts`):** Decoded in software (`hwdec=no`); MPEG-TS exact-seek deviation measured `0.343s` due to TS packet/keyframe structure.
-3. **`MPVKit 1.1.1` Prebuilt Image-Encoder Stripping:** `MPVKit` compiles FFmpeg with `--disable-encoders`, causing `mpv` `screenshot-to-file` to fail with error `-12` (`Could not open libavcodec encoder for saving images`). Screenshot capture must use `screenshot-raw` + native `CGImage`/`NSBitmapImageRep` PNG/JPEG encoding (or enable PNG/MJPEG encoders in our custom LGPL dynamic build).
-4. **`MPVKit 1.1.1` Default TLS Verification Patch:** Upstream `MPVKit` applies `0004-default-tls-verify-off.patch` because GnuTLS lacks sandbox CA trust store integration. Production builds must explicitly enable TLS certificate verification (`tls-verify=yes` with verified CA bundle or SecureTransport/OpenSSL trust integration) before Phase 10 network streaming.
-5. **Dual-Subtitle Independent Styling (`libmpv`):** `libmpv` renders two simultaneous subtitle tracks cleanly (`sid` + `secondary-sid`), verified in `mpv_sub_dual_tracks.png`. However, `secondary-sid` shares global plain-text style properties or honors embedded ASS styles differently from primary subtitles (`secondary-sub-ass-override` limits); full independent styling parity for arbitrary secondary text tracks must be validated honestly in Phase 4 and unsupported controls disabled via `PlaybackCapabilities`.
-6. **HDR Presentation:** MoltenVK reports `VK_EXT_hdr_metadata` and `VK_EXT_swapchain_colorspace` capability on Apple M1, but true HDR/EDR output requires testing on an HDR/XDR display with `CAMetalLayer.wantsExtendedDynamicRangeContent` verification in Phase 2/5. Do not claim HDR active without display-verified evidence.
+1. **No AV1 Hardware Decode on Apple M1:** Apple M1 hardware lacks a dedicated AV1 VideoToolbox decoder (unlike M3+). `libmpv` automatically falls back to software decoding via bundled `libdav1d 1.5.5`, increasing CPU/battery load on high-bitrate AV1 files.
+2. **No MPEG-2 Hardware Decode (`sample_mpeg2.ts`):** Decoded in software by FFmpeg (`hwdec=no`); MPEG-TS exact-seek deviation measured `0.343s` in Phase 0 due to TS packet/keyframe structure.
+3. **`vo=libmpv` OpenGL `CAOpenGLLayer` Rendering Path:** Phase 1 moved away from `MPVKit` `CAMetalLayer`/MoltenVK (which also hits an upstream `-Dvulkan=disabled` Swift build failure in `mpv v0.42.0`) to pinned `mpv v0.41.0` + `CAOpenGLLayer` (`MPV_RENDER_API_TYPE_OPENGL`). Apple deprecated `CAOpenGLLayer`/OpenGL in macOS 10.14 (`GL_SILENCE_DEPRECATION` warnings remain on Apple Silicon macOS 27.2.1, monitored under `RSK-11`).
+4. **Screen/Frame Capture Under `vo=libmpv`:** `mpv`'s `screenshot-raw` command returns error `-10` under `vo=libmpv` because `vo_libmpv` delegates frame output to host GL FBOs rather than maintaining an internal VO surface. Frame/subtitle PNG capture (`captureRawPNG`) therefore renders the active `mpv_render_context` into an offscreen OpenGL FBO (`glReadPixels`), which accurately captures real GPU video + `libass` subtitle compositing.
+5. **Dual-Subtitle Independent Styling (`libmpv`):** `libmpv` renders two simultaneous subtitle tracks cleanly (`sid` + `secondary-sid`), verified in `phase1_dual_subtitles.png`. However, `secondary-sid` styling parity is constrained by `libmpv`'s secondary subtitle options; Phase 4 must audit per-track controls honestly and disable unsupported capabilities via `PlaybackCapabilities`.
+6. **HDR Presentation:** Not claimed active on SDR display or `CAOpenGLLayer` in Phase 1; verified SDR presentation only (`pixelFormat` metadata reported accurately in diagnostics).
 
 ---
 
-## 2. Subtitle & Arabic/Bilingual Limitations Found in Phase 0
+## 2. Subtitle & Arabic/Bilingual Limitations Found in Phase 0–1
 
-1. **Raw `.ass` Base Paragraph Direction (`sample_arabic_mixed.ass`):** `libass` rendered `mpv_sub_ass_dualpos.png` with LTR paragraph base direction by default (placing Arabic words from left to right relative to trailing English `(Stage 3b)` and placing `mmHg` at the right of line 2), whereas `libmpv` SRT playback (`mpv_sub_srt_mixed.png`) applied RTL paragraph base direction cleanly.
-2. **Mixed RTL + Symbolic Fraction/Inequality Strings (`sample_arabic_mixed.srt` line 2):** In `النسبة الطبيعية: < 30 mg/g albumin-to-creatinine ratio`, `FriBidi` reordered `mg/g` to the left of `albumin-to-creatinine ratio 30` (`mpv_sub_srt_numbers.png`). Phase 4 (`subtitle-bidi-qa`) must test Unicode Bidi isolates (`RLI`/`LRI`/`PDI`) or `libass` bidi configuration for mixed Arabic + Latin unit cues.
+1. **Raw `.ass` Base Paragraph Direction (`sample_arabic_mixed.ass` -> `phase1_arabic_ass_mixed.png`):** When an `.ass` style uses `Encoding: 1` (ANSI/Default) without `Encoding: 178` (Arabic) or Unicode RLE controls, `libass` renders connected Arabic glyphs without tofu boxes but defaults the **paragraph base direction to LTR** (reordering trailing `CKD (Stage 3b)` and `mmHg` vs Arabic clauses). Plain SRT and VTT subtitles apply RTL paragraph base direction automatically (`phase1_arabic_srt_mixed.png`, `phase1_arabic_vtt_mixed.png`). Phase 4 must evaluate automatic ASS RTL normalization/override policies cleanly without breaking intentional styled ASS scripts.
+2. **Unicode UAX #9 BiDi Mirroring on `<` (`sample_arabic_mixed.srt` cue 3 -> `phase1_arabic_srt_numbers.png`):** In `النسبة الطبيعية: < 30 mg/g albumin-to-creatinine ratio`, Unicode UAX #9 resolves `<` (`Bidi_Mirrored=Yes`) at the RTL colon-to-digit boundary, mirroring `<` visually (`> 30` when scanned LTR next to `mg/g`, while meaning `< 30` RTL). Phase 4 (`subtitle-bidi-qa`) will evaluate Bidi isolate handling (`LRI`/`PDI`) or authoring guidance.
 
 ---
 
 ## 3. Platform, Sandbox & Release Limitations
 
-1. **macOS 26+ Baseline:** Native Liquid Glass (`glassEffect`, `GlassEffectContainer`) requires `@available(macOS 26.0, *)`. Pre-macOS 26 versions are unsupported in the initial baseline unless an explicit AppKit material fallback is authorized.
-2. **Picture-in-Picture (`AVPictureInPictureController`):** Apple's native PiP controller expects `AVPlayerLayer` or `AVSampleBufferDisplayLayer`, not an external `MoltenVK` `CAMetalLayer`. Phase 10 must validate sample-buffer forwarding vs an Always-on-Top Mini Player.
-3. **Code Signing Certificate:** Currently only `Apple Development: sasa.gaber0@gmail.com (78L5834Z6K)` is installed on this machine; public distribution (`Developer ID Application` + `notarytool`) is blocked until Phase 12 signing credentials are configured.
-4. **No Homebrew / CMake / Meson / SwiftLint Installed Yet:** Building a custom dynamic LGPL `libmpv` `.xcframework` in Phase 1/12 will require installing build tools (`meson`, `ninja`, `cmake`, `pkg-config`) or running a reproducible CI build container.
-5. **Zero AI in Current Scope:** Automatic transcription, AI summaries, AI flashcards, and semantic search are intentionally absent.
+1. **macOS 26+ Apple Silicon Baseline:** Target locked at `macOS 26.0+` (`arm64` only). Intel (`x86_64`) and pre-macOS 26 systems are not supported.
+2. **Signing Certificate & Notarization:** Bundle is currently signed cleanly with `Apple Development: sasa.gaber0@gmail.com (78L5834Z6K)` under Hardened Runtime (`--options runtime`). Gatekeeper `Developer ID Application` signing + `notarytool` notarization/stapling remain Phase 12 deliverables.
+3. **App Sandbox Entitlements:** Phase 1 builds validate Hardened Runtime outside Apple's App Sandbox (`com.apple.security.app-sandbox` not enabled yet); `SecurityScopedAccessSession` is already wired in `MediaServices` ahead of Phase 12 sandbox/DMG finalization.
+4. **Hardened Runtime `@rpath` Leaf Matching:** `Scripts/package_app.sh` normalizes FFmpeg major-SONAME symlinks into real files whose filename matches `LC_ID_DYLIB` (`@rpath/libavcodec.63.dylib`, etc.) because macOS Hardened Runtime `dyld` rejects mismatched symlink leaf names (`libavcodec.63.dylib` -> `libavcodec.63.24.100.dylib`).
+5. **Picture-in-Picture (`AVPictureInPictureController`):** Apple's native PiP controller expects `AVPlayerLayer` or `AVSampleBufferDisplayLayer`, not `CAOpenGLLayer`. Deferred for Phase 10 evaluation.
+6. **Zero AI in Current Scope:** Automatic transcription, AI summaries, AI flashcards, and AI semantic search are strictly excluded from Phases 1–13.

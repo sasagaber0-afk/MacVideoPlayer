@@ -63,14 +63,21 @@ All three harnesses ran on the identical 9-file synthetic legal corpus + real 87
 
 ---
 
-## 4. Decision & Next Steps for Gate 0
+## 4. Gate 0 Approved Decision & Rendering Strategy Evaluation
 
-**Recommendation:** Approve **`libmpv`** as the primary engine (`ADR-001`) because it decisively beats `VLCKit 4.0` on:
-1. **Arabic RTL SRT rendering order** (critical release-blocker requirement in Section 15),
-2. **Full Subtitle Studio control surface** (`libass` font/outline/shadow/margins/position/dual-sub control),
-3. **Modern Metal rendering path** (`MoltenVK` + `libplacebo` + `CAMetalLayer` verified on macOS 27.2.1),
-4. **Instant corrupt-file failure diagnostics** (`18.6 ms` vs `6006 ms` timeout in VLCKit 4.0), and
-5. **Production maturity** (`mpv v0.42.0` stable vs `VLCKit 4.0.0-dev` unstable archive).
+**Gate 0 Outcome (2026-12-15):** Product Owner approved **`libmpv`** behind `PlaybackEngine` and mandated:
+- **Zero `MPVKit 1.1.1` dependency** (not even temporarily).
+- **Reproducible, pinned, `arm64`-only dynamic LGPL `libmpv` build** (`--disable-gpl --disable-nonfree`, TLS verification ON via Apple `SecureTransport`, audited linkage and license notices).
+- **`AVFoundation`** strictly for native auxiliary operations when the particular media format is supported.
 
-**Product-Owner Decision Needed on Packaging:**
-- **Recommended:** Build & pin an audited, **dynamically linked LGPL-only `libmpv` + `FFmpeg`** `.xcframework` bundle (with TLS verification ON, PNG encoder or `screenshot-raw` retained, zero GPL libraries) prior to Phase 12 (or starting in Phase 1 if build toolchain dependencies are installed), using `MPVKit` (LGPL product only) only as a temporary Phase 0–1 reference if preferred.
+### Rendering Strategy Comparison (`libmpv` on macOS 26+)
+
+| Criterion | `MPV_RENDER_API_TYPE_OPENGL` + `CAOpenGLLayer` (Phase 1 Choice) | `vo=gpu-next` + `MoltenVK` PR #7857 `CAMetalLayer` (Phase 0 PoC) |
+|---|---|---|
+| **Upstream mpv support** | **Official upstream `libmpv/render_gl.h` API** (zero unmerged mpv patches) | Requires unmerged `MPVKit` `0001-player-add-moltenvk-context.patch` (`wid` → `CAMetalLayer`) |
+| **VideoToolbox HW decode** | Supported (`-Dvideotoolbox-gl=enabled`, `CVOpenGLTextureCache` zero-copy) | Supported (`videotoolbox-pl` + Vulkan interop) |
+| **SwiftUI / AppKit embedding** | Native `CAOpenGLLayer` inside `NSViewRepresentable` with deterministic `mpv_render_context_free` | Uses raw `WinID` (`intptr_t` pointer to `CAMetalLayer`) outside `mpv_render_context` |
+| **macOS SDK status** | OpenGL is deprecated by Apple (still functional in macOS 27.2.1); monitor in `RSK-11` | Translates Vulkan → Metal via MoltenVK + shaderc (`~50 MB` extra dependencies) |
+| **HDR / `libplacebo` readiness** | Uses `mpv` OpenGL renderer (`vo=libmpv`); sufficient for Phase 1–4 SDR/study; HDR EDR requires future render API update | Modern `libplacebo` Vulkan path, but depends on non-upstream patch or waiting for upstream `vo_libmpv` `gpu-next` |
+
+**Phase 1 Engineering Choice:** Use **`MPV_RENDER_API_TYPE_OPENGL` + `CAOpenGLLayer`** behind `VideoRenderHost` so our dynamic LGPL `libmpv` build stays 100% upstream-clean, avoids `MoltenVK`/`shaderc` bloat and unmerged patches, and cleanly abstracts the render surface for future Metal/Vulkan upgrades.

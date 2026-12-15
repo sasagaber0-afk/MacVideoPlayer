@@ -1,8 +1,8 @@
 # ADR-003: Local Persistence Strategy — SQLite via GRDB.swift
 
-**Status:** Proposed — Awaiting Product-Owner Approval  
+**Status:** Accepted (Approved by Product Owner at Gate 0, 2026-12-15)  
 **Date:** 2026-12-15  
-**Phase:** Phase 0 (Implementation begins Phase 3/6)
+**Phase:** Phase 0 → Phase 1 (Database foundation initialized in Phase 1; full Study Mode schema in Phase 6)
 
 ---
 
@@ -24,4 +24,4 @@ Adopt **SQLite** via **GRDB.swift** (`v7.12.1`, MIT License, verified Swift 6 / 
 ## Consequences
 
 - **Positive:** Zero risk of cloud lock-in, sub-millisecond FTS5 transcript/note queries, clean `.mvpbak` backup/restore, explicit migration testability.
-- **Obligations:** Pin `GRDB.swift` exact version (`7.12.1` or current verified 7.x release when Phase 6 begins), test every migration step against pre-upgrade snapshots, and include MIT attribution in `THIRD_PARTY_NOTICES.md`.
+- **Obligations (Active from Phase 1):** Pin `GRDB.swift` at `exact: "7.12.1"`, commit `Package.resolved` under version control, enforce `DatabaseMigrator` forward migrations and atomic transactions from the initial schema onward, test every migration step against pre-upgrade snapshots, and include MIT attribution in `THIRD_PARTY_NOTICES.md`.
