@@ -129,6 +129,27 @@ public enum NetworkURLValidator {
         return sanitize(components: components)
     }
 
+    public static func containsSensitiveCredentials(_ url: URL) -> Bool {
+        guard !url.isFileURL,
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return false
+        }
+        if components.user != nil || components.password != nil {
+            return true
+        }
+        if let items = components.queryItems {
+            return items.contains { sensitiveQueryKeys.contains($0.name.lowercased()) }
+        }
+        return false
+    }
+
+    public static func persistentSafeURLString(for url: URL) -> String {
+        if url.isFileURL {
+            return url.standardizedFileURL.absoluteString
+        }
+        return sanitize(url)
+    }
+
     private static func sanitize(components: URLComponents) -> String {
         var copy = components
         copy.user = nil

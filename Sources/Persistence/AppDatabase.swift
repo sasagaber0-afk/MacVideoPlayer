@@ -745,6 +745,50 @@ public final class AppDatabase: @unchecked Sendable {
             }
         }
 
+        migrator.registerMigration("v11_gate12a_privacy_and_hardening") { db in
+            let recentRows = try Row.fetchAll(
+                db,
+                sql: "SELECT urlString FROM recent_media_sessions WHERE urlString LIKE 'http://%' OR urlString LIKE 'https://%' OR urlString LIKE 'rtsp://%'"
+            )
+            for row in recentRows {
+                guard let raw: String = row["urlString"],
+                      let url = URL(string: raw),
+                      NetworkURLValidator.containsSensitiveCredentials(url) else { continue }
+                let safe = NetworkURLValidator.sanitize(url)
+                let safeTitle = safe
+                if let existing = try Row.fetchOne(db, sql: "SELECT * FROM recent_media_sessions WHERE urlString = ?", arguments: [raw]) {
+                    let pos: Double = existing["lastPositionSeconds"]
+                    let dur: Double = existing["durationSeconds"]
+                    let opened: Date = existing["lastOpenedAt"]
+                    try db.execute(sql: "DELETE FROM recent_media_sessions WHERE urlString = ?", arguments: [raw])
+                    try db.execute(
+                        sql: """
+                        INSERT OR REPLACE INTO recent_media_sessions (
+                            urlString, title, lastPositionSeconds, durationSeconds, lastOpenedAt, securityBookmarkData
+                        ) VALUES (?, ?, ?, ?, ?, NULL)
+                        """,
+                        arguments: [safe, safeTitle, pos, dur, opened]
+                    )
+                }
+            }
+
+            let locRows = try Row.fetchAll(
+                db,
+                sql: "SELECT id, urlString FROM media_locations WHERE urlString LIKE 'http://%' OR urlString LIKE 'https://%' OR urlString LIKE 'rtsp://%'"
+            )
+            for row in locRows {
+                guard let id: String = row["id"],
+                      let raw: String = row["urlString"],
+                      let url = URL(string: raw),
+                      NetworkURLValidator.containsSensitiveCredentials(url) else { continue }
+                let safe = NetworkURLValidator.sanitize(url)
+                try db.execute(
+                    sql: "UPDATE media_locations SET urlString = ?, securityBookmarkData = NULL WHERE id = ?",
+                    arguments: [safe, id]
+                )
+            }
+        }
+
         return migrator
     }
 

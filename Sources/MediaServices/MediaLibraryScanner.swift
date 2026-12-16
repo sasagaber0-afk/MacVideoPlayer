@@ -15,11 +15,13 @@ public struct LibraryScanResult: Sendable {
     public let presentFilePaths: Set<String>
     public let scannedFiles: Int
     public let wasCancelled: Bool
+    public let enumerationCompleted: Bool
 
-    public init(presentFilePaths: Set<String>, scannedFiles: Int, wasCancelled: Bool) {
+    public init(presentFilePaths: Set<String>, scannedFiles: Int, wasCancelled: Bool, enumerationCompleted: Bool) {
         self.presentFilePaths = presentFilePaths
         self.scannedFiles = scannedFiles
         self.wasCancelled = wasCancelled
+        self.enumerationCompleted = enumerationCompleted
     }
 }
 
@@ -38,8 +40,11 @@ public actor MediaLibraryScanner {
         onBatch: @Sendable ([ScannedMediaCandidate], Int) async -> Void
     ) async throws -> LibraryScanResult {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: folderURL.path) else {
-            return LibraryScanResult(presentFilePaths: [], scannedFiles: 0, wasCancelled: false)
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: folderURL.path, isDirectory: &isDir),
+              isDir.boolValue,
+              fm.isReadableFile(atPath: folderURL.path) else {
+            return LibraryScanResult(presentFilePaths: [], scannedFiles: 0, wasCancelled: false, enumerationCompleted: false)
         }
 
         let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .fileSizeKey, .contentModificationDateKey]
@@ -47,12 +52,17 @@ public actor MediaLibraryScanner {
             ? [.skipsHiddenFiles, .skipsPackageDescendants]
             : [.skipsHiddenFiles, .skipsSubdirectoryDescendants, .skipsPackageDescendants]
 
+        var hadEnumerationError = false
         guard let enumerator = fm.enumerator(
             at: folderURL,
             includingPropertiesForKeys: keys,
-            options: options
+            options: options,
+            errorHandler: { _, _ in
+                hadEnumerationError = true
+                return true
+            }
         ) else {
-            return LibraryScanResult(presentFilePaths: [], scannedFiles: 0, wasCancelled: false)
+            return LibraryScanResult(presentFilePaths: [], scannedFiles: 0, wasCancelled: false, enumerationCompleted: false)
         }
 
         var presentPaths: Set<String> = []
@@ -65,7 +75,7 @@ public actor MediaLibraryScanner {
                 if !batch.isEmpty {
                     await onBatch(batch, scannedCount)
                 }
-                return LibraryScanResult(presentFilePaths: presentPaths, scannedFiles: scannedCount, wasCancelled: true)
+                return LibraryScanResult(presentFilePaths: presentPaths, scannedFiles: scannedCount, wasCancelled: true, enumerationCompleted: false)
             }
 
             let ext = itemURL.pathExtension.lowercased()
@@ -78,10 +88,12 @@ public actor MediaLibraryScanner {
 
             let fileSize = Int64(values?.fileSize ?? 0)
             let modDate = values?.contentModificationDate
-            if let known = knownEntriesByPath[itemURL.path],
+            if let modDate,
+               let known = knownEntriesByPath[itemURL.path],
+               let knownMod = known.modifiedAt,
                known.fileSize == fileSize,
-               known.modifiedAt == modDate {
-                // Incremental skip: file unchanged since last scan
+               knownMod == modDate {
+                // Incremental skip only when both size and non-nil modification timestamp match.
                 continue
             }
 
@@ -94,7 +106,7 @@ public actor MediaLibraryScanner {
                     await onBatch(flush, scannedCount)
                 }
             } catch {
-                // Skip unreadable file without aborting folder scan
+                hadEnumerationError = true
                 continue
             }
         }
@@ -103,10 +115,12 @@ public actor MediaLibraryScanner {
             await onBatch(batch, scannedCount)
         }
 
+        let cancelled = Task.isCancelled
         return LibraryScanResult(
             presentFilePaths: presentPaths,
             scannedFiles: scannedCount,
-            wasCancelled: Task.isCancelled
+            wasCancelled: cancelled,
+            enumerationCompleted: !cancelled && !hadEnumerationError
         )
     }
 }

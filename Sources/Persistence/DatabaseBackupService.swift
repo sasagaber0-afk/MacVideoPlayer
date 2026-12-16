@@ -38,6 +38,7 @@ public enum DatabaseBackupError: Error, LocalizedError, Sendable {
     case integrityCheckFailed
     case newerSchemaVersion(backupCount: Int, currentSupportedCount: Int)
     case restoreFailedRecovered(originalError: String)
+    case restoreAndRollbackFailed(originalError: String, rollbackError: String)
 
     public var errorDescription: String? {
         switch self {
@@ -55,6 +56,8 @@ public enum DatabaseBackupError: Error, LocalizedError, Sendable {
             return "Backup schema version (\(backupCount)) is newer than this app supports (\(currentSupportedCount))."
         case let .restoreFailedRecovered(originalError):
             return "Restore failed (\(originalError)); your previous database was automatically restored intact."
+        case let .restoreAndRollbackFailed(originalError, rollbackError):
+            return "Restore failed (\(originalError)) AND automatic rollback failed (\(rollbackError)). No empty database was created; inspect Backups/pre-restore-*.sqlite for manual recovery."
         }
     }
 }
@@ -110,13 +113,13 @@ public enum DatabaseBackupService {
 
     public static let bundleExtension = "mvpbak"
     public static let supportedFormatVersion = 1
-    public static let maxSupportedSchemaMigrations = 10
+    public static let maxSupportedSchemaMigrations = 11
 
     @discardableResult
     public static func createBackup(
         from database: AppDatabase,
         destinationBundleURL: URL,
-        appVersion: String = "1.0.0-rc1"
+        appVersion: String = "1.0.0-rc2"
     ) throws -> DatabaseBackupManifest {
         let fm = FileManager.default
         let stagingDir = fm.temporaryDirectory.appendingPathComponent("mvpbak-stage-\(UUID().uuidString)", isDirectory: true)
@@ -288,12 +291,19 @@ public enum DatabaseBackupService {
             try? fm.removeItem(at: journalURL)
             return (manifest, effectiveRecovery)
         } catch {
-            try? rollbackTargetFromRecovery(
-                targetDatabaseURL: targetDatabaseURL,
-                recoveryURL: effectiveRecovery,
-                stagingURL: stagingURL,
-                journalURL: journalURL
-            )
+            do {
+                try rollbackTargetFromRecovery(
+                    targetDatabaseURL: targetDatabaseURL,
+                    recoveryURL: effectiveRecovery,
+                    stagingURL: stagingURL,
+                    journalURL: journalURL
+                )
+            } catch let rollbackError {
+                throw DatabaseBackupError.restoreAndRollbackFailed(
+                    originalError: error.localizedDescription,
+                    rollbackError: rollbackError.localizedDescription
+                )
+            }
             throw DatabaseBackupError.restoreFailedRecovered(originalError: error.localizedDescription)
         }
     }

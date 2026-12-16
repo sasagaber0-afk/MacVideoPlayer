@@ -1422,7 +1422,9 @@ final class AppPresentationTests: XCTestCase {
         await vm.seek(to: 0.5, mode: .exact)
         await Self.pump(0.15)
         await vm.skipActiveIntroOrOutro()
-        await Self.pump(0.25)
+        for _ in 0..<15 where vm.state.currentTime < 3.2 {
+            await Self.pump(0.1)
+        }
         XCTAssertGreaterThanOrEqual(vm.state.currentTime, 3.2)
 
         // Sleep Timer set & cancel

@@ -125,6 +125,7 @@ public final class PlayerViewModel: ObservableObject {
     @Published public internal(set) var libraryPosterCache: [UUID: NSImage] = [:]
     public let libraryScanner = MediaLibraryScanner()
     var libraryScanTask: Task<Void, Never>?
+    var libraryScanGeneration: UInt64 = 0
     var libraryPosterTasks: [UUID: Task<Void, Never>] = [:]
     // Phase 10 Streaming, Networking & Advanced Window Modes state (logic in PlayerViewModel+NetworkAndWindow.swift)
     @Published public var isOpenURLSheetPresented: Bool = false
@@ -362,6 +363,14 @@ public final class PlayerViewModel: ObservableObject {
 
         flushStudyStateBeforeMediaSwitch()
 
+        if !url.isFileURL && url.absoluteString.contains("REDACTED") {
+            networkStatus = .failed("Credentials were removed for privacy — re-enter an authorized stream URL to play.")
+            lastErrorBanner = "Credentials were removed from this recent stream URL for privacy. Re-enter an authorized stream URL to play."
+            isOpenURLSheetPresented = true
+            notifyUserActivity(showControls: true)
+            return
+        }
+
         // If a known local path no longer exists on disk, preserve study records and present Missing Media + Relink.
         if url.isFileURL && !FileManager.default.fileExists(atPath: url.path) {
             if let (_, locs) = try? database?.fetchAllMediaItemsAndLocations(),
@@ -469,7 +478,7 @@ public final class PlayerViewModel: ObservableObject {
                    let storedResume = try? database?.fetchResumePosition(mediaItemID: resolvedMediaID) {
                     resumePos = storedResume.positionSec
                     resumeDur = storedResume.durationSec
-                } else if let previous = try? database?.fetchRecentSession(urlString: url.absoluteString) {
+                } else if let previous = try? database?.fetchRecentSession(urlString: NetworkURLValidator.persistentSafeURLString(for: url)) {
                     resumePos = previous.lastPositionSeconds
                     resumeDur = previous.durationSeconds
                 }
@@ -511,9 +520,11 @@ public final class PlayerViewModel: ObservableObject {
             guard loadGeneration == activeLoadGeneration else { return }
 
             currentMediaPlayStartAt = Date()
+            let safeURLString = NetworkURLValidator.persistentSafeURLString(for: url)
+            let safeTitle = url.isFileURL ? descriptor.title : NetworkURLValidator.sanitize(url)
             let record = RecentMediaSessionRecord(
-                urlString: url.absoluteString,
-                title: descriptor.title,
+                urlString: safeURLString,
+                title: safeTitle,
                 lastPositionSeconds: 0,
                 durationSeconds: auxiliaryInfo?.durationSeconds ?? 0,
                 lastOpenedAt: Date(),
@@ -1105,9 +1116,11 @@ public final class PlayerViewModel: ObservableObject {
         lastPositionPersistUptime = now
         let pos = state.status == .ended ? 0 : StudyTimestampValidator.sanitize(state.currentTime)
         let dur = StudyTimestampValidator.sanitize(state.duration)
+        let safeURLString = NetworkURLValidator.persistentSafeURLString(for: media.url)
+        let safeTitle = media.url.isFileURL ? media.title : NetworkURLValidator.sanitize(media.url)
         let record = RecentMediaSessionRecord(
-            urlString: media.url.absoluteString,
-            title: media.title,
+            urlString: safeURLString,
+            title: safeTitle,
             lastPositionSeconds: pos,
             durationSeconds: dur,
             lastOpenedAt: Date(),

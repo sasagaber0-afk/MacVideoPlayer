@@ -944,7 +944,7 @@ extension PlayerViewModel {
         let manifest = try DatabaseBackupService.createBackup(
             from: database,
             destinationBundleURL: destinationBundleURL,
-            appVersion: "1.0.0-rc1"
+            appVersion: "1.0.0-rc2"
         )
         showHUD(symbol: "externaldrive.badge.checkmark", text: "Backup saved (.mvpbak)")
         return manifest
@@ -961,7 +961,21 @@ extension PlayerViewModel {
         // Pre-validate before disturbing active playback or closing live database handles.
         _ = try DatabaseBackupService.validateBackup(at: bundleURL)
 
-        // Flush and release active DB references before atomic replacement so no stale SQLite handle remains.
+        // Cancel all DB-dependent background tasks & release active DB references before atomic replacement.
+        cancelLibraryScan()
+        libraryPosterTasks.values.forEach { $0.cancel() }
+        libraryPosterTasks.removeAll()
+        transcriptSearchTask?.cancel()
+        transcriptSearchTask = nil
+        transcriptImportTask?.cancel()
+        transcriptImportTask = nil
+        hoverThumbnailTask?.cancel()
+        hoverThumbnailTask = nil
+        networkRetryTask?.cancel()
+        networkRetryTask = nil
+        sleepTimerTask?.cancel()
+        sleepTimerTask = nil
+
         flushStudyStateBeforeMediaSwitch()
         persistCurrentPositionIfNeeded(force: true)
         if state.media != nil {
@@ -978,7 +992,12 @@ extension PlayerViewModel {
             showHUD(symbol: "arrow.uturn.backward.circle.fill", text: "Backup restored cleanly")
             return outcome.manifest
         } catch {
-            if let recovered = try? AppDatabase.openOnDisk(at: targetURL, createPreMigrationBackup: false, runRestoreRecovery: false) {
+            let isRollbackFailure: Bool = {
+                if case DatabaseBackupError.restoreAndRollbackFailed = error { return true }
+                return false
+            }()
+            if !isRollbackFailure, FileManager.default.fileExists(atPath: targetURL.path),
+               let recovered = try? AppDatabase.openOnDisk(at: targetURL, createPreMigrationBackup: false, runRestoreRecovery: true) {
                 try? recovered.finalizeOrphanedActiveStudySessions()
                 reloadViewModelState(from: recovered)
             }
@@ -990,6 +1009,8 @@ extension PlayerViewModel {
     private func reloadViewModelState(from db: AppDatabase) {
         self.database = db
         self.preferences = (try? db.loadPreferences()) ?? PlayerPreferences()
+        self.timelineFilter.showHoverThumbnails = self.preferences.showHoverThumbnails
+        self.shortcutConflicts = ShortcutConflictDetector.conflicts(in: self.preferences.customShortcuts)
         self.recentSessions = (try? db.fetchRecentSessions(limit: 12)) ?? []
         self.studyWorkspacePreferences = (try? db.loadStudyWorkspacePreferences()) ?? StudyWorkspacePreferences()
         if let vPresets = try? db.fetchVideoPresets(), !vPresets.isEmpty {
@@ -1001,6 +1022,9 @@ extension PlayerViewModel {
         if let sPresets = try? db.fetchSubtitlePresets(), !sPresets.isEmpty {
             self.subtitlePresets = sPresets
         }
+        if let profiles = try? db.fetchPlaybackProfiles(), !profiles.isEmpty {
+            self.playbackProfiles = profiles
+        }
         if let activeID = activeMediaItemID, let item = try? db.fetchMediaItem(id: activeID) {
             self.activeMediaItem = item
             loadStudyCollections(for: activeID)
@@ -1008,6 +1032,10 @@ extension PlayerViewModel {
             self.activeMediaItemID = nil
             self.activeMediaItem = nil
             clearStudyCollections()
+        }
+        refreshLibrary()
+        Task { [weak self] in
+            await self?.refreshThumbnailCacheStats()
         }
     }
 }

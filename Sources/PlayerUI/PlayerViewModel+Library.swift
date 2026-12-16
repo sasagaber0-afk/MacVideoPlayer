@@ -107,6 +107,7 @@ public extension PlayerViewModel {
     }
 
     func cancelLibraryScan() {
+        libraryScanGeneration &+= 1
         libraryScanTask?.cancel()
         libraryScanTask = nil
         libraryScanProgress.isScanning = false
@@ -115,6 +116,8 @@ public extension PlayerViewModel {
 
     private func startLibraryScan(folders: [WatchedFolderRecord]) {
         guard let database else { return }
+        libraryScanGeneration &+= 1
+        let scanGen = libraryScanGeneration
         libraryScanTask?.cancel()
         let scanner = libraryScanner
 
@@ -125,6 +128,7 @@ public extension PlayerViewModel {
             var totalUpdated = 0
             var totalOffline = 0
             var cancelled = false
+            var lastScanError: String?
 
             let existing = (try? database.fetchLibraryItemSummaries(filter: .all, limit: 10_000)) ?? []
             var knownByPath: [String: (fileSize: Int64, modifiedAt: Date?)] = [:]
@@ -166,18 +170,30 @@ public extension PlayerViewModel {
                         batchSize: 20
                     ) { batch, folderScannedCount in
                         let payload = batch.map { ($0.url, $0.sample, Data?.none) }
-                        let stats = try? database.ingestScannedFiles(payload)
-                        let discoveredDelta = stats?.discovered ?? 0
-                        let updatedDelta = stats?.updated ?? 0
+                        var discoveredDelta = 0
+                        var updatedDelta = 0
+                        var batchError: String?
+                        do {
+                            let stats = try database.ingestScannedFiles(payload)
+                            discoveredDelta = stats.discovered
+                            updatedDelta = stats.updated
+                        } catch {
+                            batchError = "Library ingestion error: \(error.localizedDescription)"
+                        }
                         await MainActor.run { [weak self] in
-                            guard let self else { return }
+                            guard let self, self.libraryScanGeneration == scanGen else { return }
                             self.libraryScanProgress.scannedFiles = baseScanned + folderScannedCount
                             self.libraryScanProgress.discoveredMedia += discoveredDelta
                             self.libraryScanProgress.updatedMedia += updatedDelta
+                            if let batchError {
+                                self.libraryScanProgress.lastError = batchError
+                                self.persistenceWarningBanner = batchError
+                            }
                             self.refreshLibrary()
                         }
                     }
 
+                    guard self.libraryScanGeneration == scanGen else { return }
                     totalScanned += result.scannedFiles
                     totalDiscovered = self.libraryScanProgress.discoveredMedia
                     totalUpdated = self.libraryScanProgress.updatedMedia
@@ -186,22 +202,25 @@ public extension PlayerViewModel {
                         break
                     }
 
-                    if let offlineCount = try? database.markMissingLocationsOffline(
-                        underFolderPath: folder.path,
-                        presentFilePaths: result.presentFilePaths
-                    ) {
-                        totalOffline += offlineCount
+                    if result.enumerationCompleted {
+                        if let offlineCount = try? database.markMissingLocationsOffline(
+                            underFolderPath: folder.path,
+                            isRecursive: folder.isRecursive,
+                            presentFilePaths: result.presentFilePaths
+                        ) {
+                            totalOffline += offlineCount
+                        }
+                        try? database.updateWatchedFolderLastScanned(id: folder.id, date: Date())
+                    } else if lastScanError == nil {
+                        lastScanError = "Folder '\(folder.displayName)' was unreadable or partially enumerated; offline status was not altered."
                     }
-                    try? database.updateWatchedFolderLastScanned(id: folder.id, date: Date())
                 } catch {
-                    await MainActor.run { [weak self] in
-                        self?.libraryScanProgress.lastError = error.localizedDescription
-                    }
+                    lastScanError = error.localizedDescription
                 }
             }
 
             await MainActor.run { [weak self] in
-                guard let self else { return }
+                guard let self, self.libraryScanGeneration == scanGen else { return }
                 self.libraryScanProgress = LibraryScanProgress(
                     isScanning: false,
                     folderID: nil,
@@ -210,8 +229,12 @@ public extension PlayerViewModel {
                     discoveredMedia: totalDiscovered,
                     updatedMedia: totalUpdated,
                     offlineMarked: totalOffline,
-                    wasCancelled: cancelled
+                    wasCancelled: cancelled,
+                    lastError: lastScanError ?? self.libraryScanProgress.lastError
                 )
+                if let err = self.libraryScanProgress.lastError {
+                    self.persistenceWarningBanner = err
+                }
                 self.refreshLibrary()
             }
         }

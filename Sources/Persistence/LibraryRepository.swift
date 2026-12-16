@@ -170,138 +170,80 @@ public extension AppDatabase {
 
     // MARK: - Safe Scan Ingestion & Library Mutations
 
-    /// Ingests a scanned folder candidate into `media_items` + `media_locations` without ever
-    /// merging distinct files solely on partial fingerprint (preserving Gate 6A identity safety).
+    /// Ingests scanned folder candidates using the single authoritative Gate 6A
+    /// `resolveIncomingMedia` (`MediaIdentityMatcher.resolve`) policy.
+    /// Never overwrites old content identity or merges distinct files on partial fingerprint alone.
     @discardableResult
-    func ingestScannedFiles(_ candidates: [(url: URL, sample: MediaFingerprintSample, securityBookmarkData: Data?)]) throws -> (discovered: Int, updated: Int) {
-        try dbWriter.write { db in
-            var discovered = 0
-            var updated = 0
-            let now = Date()
+    func ingestScannedFiles(
+        _ candidates: [(url: URL, sample: MediaFingerprintSample, securityBookmarkData: Data?)]
+    ) throws -> (discovered: Int, updated: Int, needsReview: Int) {
+        var discovered = 0
+        var updated = 0
+        var needsReview = 0
 
-            for item in candidates {
-                let urlStr = item.url.absoluteString
-                let sample = item.sample
+        for item in candidates {
+            let outcome = try resolveIncomingMedia(url: item.url, sample: item.sample)
+            let title = item.url.deletingPathExtension().lastPathComponent
 
-                // 1. Exact filesystem identity match on same volume + fileResourceIDHash
-                var existingItemID: String?
-                if let vol = sample.volumeUUID, let resHash = sample.fileResourceIDHash {
-                    existingItemID = try String.fetchOne(
-                        db,
-                        sql: """
-                        SELECT mediaItemID FROM media_locations
-                        WHERE volumeUUID = ? AND fileResourceIDHash = ?
-                        LIMIT 1
-                        """,
-                        arguments: [vol, resHash]
+            switch outcome {
+            case let .exactMatch(mediaID, needsLocationUpdate):
+                if needsLocationUpdate {
+                    _ = try relinkMediaItem(
+                        mediaItemID: mediaID,
+                        to: item.url,
+                        title: nil,
+                        sample: item.sample,
+                        securityBookmarkData: item.securityBookmarkData
                     )
-                }
-
-                // 2. Same path match only if resource ID didn't change (avoid silent collision on path reuse)
-                if existingItemID == nil {
-                    if let row = try Row.fetchOne(
-                        db,
-                        sql: "SELECT mediaItemID, fileResourceIDHash FROM media_locations WHERE urlString = ? LIMIT 1",
-                        arguments: [urlStr]
-                    ) {
-                        let storedHash: String? = row["fileResourceIDHash"]
-                        if storedHash == nil || sample.fileResourceIDHash == nil || storedHash == sample.fileResourceIDHash {
-                            existingItemID = row["mediaItemID"]
-                        } else {
-                            // Path reused by a different file: remove stale urlString binding so new identity is isolated cleanly
-                            try db.execute(
-                                sql: "UPDATE media_locations SET availabilityState = 'missing', isPrimary = 0 WHERE urlString = ?",
-                                arguments: [urlStr]
-                            )
-                        }
-                    }
-                }
-
-                if let itemID = existingItemID {
-                    try db.execute(
-                        sql: """
-                        UPDATE media_items
-                        SET isLibraryMember = 1,
-                            contentFingerprint = COALESCE(?, contentFingerprint),
-                            fileSizeBytes = COALESCE(?, fileSizeBytes),
-                            modifiedAt = COALESCE(?, modifiedAt),
-                            updatedAt = ?
-                        WHERE id = ?
-                        """,
-                        arguments: [sample.contentFingerprint, sample.fileSizeBytes, sample.modifiedAt, now, itemID]
-                    )
-                    try db.execute(
-                        sql: """
-                        UPDATE media_locations
-                        SET availabilityState = 'available',
-                            lastVerifiedAt = ?,
-                            isPrimary = 1,
-                            volumeUUID = COALESCE(?, volumeUUID),
-                            fileResourceIDHash = COALESCE(?, fileResourceIDHash)
-                        WHERE mediaItemID = ? AND urlString = ?
-                        """,
-                        arguments: [now, sample.volumeUUID, sample.fileResourceIDHash, itemID, urlStr]
-                    )
-                    let changed = db.changesCount
-                    if changed == 0 {
-                        try db.execute(
-                            sql: """
-                            INSERT OR REPLACE INTO media_locations (
-                                id, mediaItemID, urlString, volumeUUID, fileResourceIDHash, relativePath,
-                                securityBookmarkData, availabilityState, lastVerifiedAt, isPrimary
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'available', ?, 1)
-                            """,
-                            arguments: [
-                                UUID().uuidString,
-                                itemID,
-                                urlStr,
-                                sample.volumeUUID,
-                                sample.fileResourceIDHash,
-                                item.url.lastPathComponent,
-                                item.securityBookmarkData,
-                                now
-                            ]
-                        )
-                    }
-                    updated += 1
                 } else {
-                    let newID = UUID().uuidString
-                    let title = item.url.deletingPathExtension().lastPathComponent
-                    try db.execute(
-                        sql: """
-                        INSERT INTO media_items (
-                            id, title, contentFingerprint, fileSizeBytes, modifiedAt, isLibraryMember, isFavorite, createdAt, updatedAt
-                        ) VALUES (?, ?, ?, ?, ?, 1, 0, ?, ?)
-                        """,
-                        arguments: [newID, title, sample.contentFingerprint, sample.fileSizeBytes, sample.modifiedAt, now, now]
-                    )
-                    try db.execute(
-                        sql: """
-                        INSERT INTO media_locations (
-                            id, mediaItemID, urlString, volumeUUID, fileResourceIDHash, relativePath,
-                            securityBookmarkData, availabilityState, lastVerifiedAt, isPrimary
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'available', ?, 1)
-                        """,
-                        arguments: [
-                            UUID().uuidString,
-                            newID,
-                            urlStr,
-                            sample.volumeUUID,
-                            sample.fileResourceIDHash,
-                            item.url.lastPathComponent,
-                            item.securityBookmarkData,
-                            now
-                        ]
-                    )
-                    discovered += 1
+                    try markMediaLocationState(mediaItemID: mediaID, availability: .available)
                 }
+                try setMediaLibraryMember(mediaItemID: mediaID, isLibraryMember: true)
+                updated += 1
+
+            case .newMedia:
+                _ = try createMediaItem(
+                    url: item.url,
+                    title: title,
+                    sample: item.sample,
+                    securityBookmarkData: item.securityBookmarkData,
+                    isLibraryMember: true
+                )
+                discovered += 1
+
+            case .replacedAtPath, .possibleRelink, .ambiguousMatch:
+                // Never auto-merge or attach existing study records/preferences to unconfirmed
+                // or replaced content. `createMediaItem` isolates prior path preferences under
+                // `urn:macvideoplayer:media:<oldUUID>` and detaches the old urlString cleanly.
+                _ = try createMediaItem(
+                    url: item.url,
+                    title: title,
+                    sample: item.sample,
+                    securityBookmarkData: item.securityBookmarkData,
+                    isLibraryMember: true
+                )
+                discovered += 1
+                needsReview += 1
             }
-            return (discovered, updated)
+        }
+        return (discovered, updated, needsReview)
+    }
+
+    func setMediaLibraryMember(mediaItemID: UUID, isLibraryMember: Bool) throws {
+        try dbWriter.write { db in
+            try db.execute(
+                sql: "UPDATE media_items SET isLibraryMember = ?, updatedAt = ? WHERE id = ?",
+                arguments: [isLibraryMember, Date(), mediaItemID.uuidString]
+            )
         }
     }
 
     @discardableResult
-    func markMissingLocationsOffline(underFolderPath folderPath: String, presentFilePaths: Set<String>) throws -> Int {
+    func markMissingLocationsOffline(
+        underFolderPath folderPath: String,
+        isRecursive: Bool = true,
+        presentFilePaths: Set<String>
+    ) throws -> Int {
         func canonical(_ p: String) -> String {
             let std = URL(fileURLWithPath: p).standardizedFileURL.path
             if std.hasPrefix("/private/var/") || std.hasPrefix("/private/tmp/") {
@@ -324,7 +266,14 @@ public extension AppDatabase {
                       let url = URL(string: urlStr),
                       url.isFileURL else { continue }
                 let path = canonical(url.path)
-                if (path == resolvedFolder || path.hasPrefix(normalizedPrefix)) && !resolvedPresent.contains(path) {
+                let inScope: Bool
+                if isRecursive {
+                    inScope = (path == resolvedFolder || path.hasPrefix(normalizedPrefix))
+                } else {
+                    let parentPath = canonical(url.deletingLastPathComponent().path)
+                    inScope = (parentPath == resolvedFolder)
+                }
+                if inScope && !resolvedPresent.contains(path) {
                     try db.execute(
                         sql: "UPDATE media_locations SET availabilityState = 'offline', lastVerifiedAt = ? WHERE id = ?",
                         arguments: [Date(), locID]
