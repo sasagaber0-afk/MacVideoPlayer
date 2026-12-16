@@ -132,3 +132,10 @@ erDiagram
 
 - **`playback_profiles`:** Stores `id`, `name`, `isBuiltIn` (4 protected built-ins: `Cinema`, `Lecture`, `Medical Study`, `Minimal`), and `payloadJSON`.
 - **`media_skip_ranges`:** Per-media `introStartSec`/`introEndSec` and `outroStartSec`/`outroEndSec` (`ON DELETE CASCADE` to `media_items`). Backed by `DatabaseBackupService` (`maxSupportedSchemaMigrations = 10`).
+
+---
+
+## Gate 12A Additions — Privacy & Unified Identity (`v11_gate12a_privacy_and_hardening`)
+
+- **Sanitization Migration (`v11`):** Strips embedded credentials (`user:password@`) and sensitive query tokens from persisted remote URLs in `recent_media_sessions` and `media_locations`, leaving local `file://` history intact.
+- **Unified Library Identity:** `LibraryRepository.ingestScannedFiles` delegates exclusively to `StudyRepository.resolveIncomingMedia` (`MediaIdentityMatcher.resolve`) and `createMediaItem`/`relinkMediaItem`, eliminating divergent matching rules.

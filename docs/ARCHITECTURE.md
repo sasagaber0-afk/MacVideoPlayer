@@ -187,3 +187,11 @@ MacVideoPlayer/
 - **Domain (`CustomizationModels.swift`, `PlayerDomainModels.swift`):** `AppAppearancePreference.oled`, `AppAccentColorPreference`, `MaterialFallbackPreference`, `ScrollWheelBehavior`, `PlaybackProfileRecord`, `ShortcutConflictDetector`, `SleepTimerOption`, `MediaSkipRangeRecord`.
 - **Persistence (`CustomizationRepository.swift`, `AppDatabase.swift` `v10`):** Protected built-in profile seeding & CRUD + per-media manual skip ranges.
 - **PlayerUI & App (`PlayerViewModel+Customization.swift`, `SettingsView.swift`, `PlayerWindowView.swift`, `MacVideoPlayerApp.swift`):** Profile application preserving per-video study data, `MPRemoteCommandCenter` media keys, Sleep Timer countdown, and floating Skip Intro/Outro chip.
+
+---
+
+## Gate 12A Hardening Additions
+
+- **Unified Identity (`LibraryRepository.swift`):** `ingestScannedFiles` routes through `resolveIncomingMedia` (`MediaIdentityMatcher.resolve`) and `createMediaItem`/`relinkMediaItem`; `markMissingLocationsOffline` supports non-recursive scope.
+- **Privacy & Restore (`NetworkStreamModels.swift`, `DatabaseBackupService.swift`, `AppDatabase.swift` `v11`):** Remote URLs are sanitized before persistence; rollback failures raise `.restoreAndRollbackFailed` without creating empty DBs.
+- **DesignSystem & Input (`GlassSurfaceModifiers.swift`, `MacVideoPlayerApp.swift`):** `EnvironmentValues.mvpMaterialFallback` + local `.keyDown`/`.scrollWheel` monitors.

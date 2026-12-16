@@ -88,3 +88,10 @@ All limitations observed in Phases 0–4 are recorded honestly without concealme
 
 1. **Native System Picture-in-Picture (`RSK-09`):** `AVPictureInPictureController` requires `AVPlayerLayer` or `AVSampleBufferDisplayLayer`, whereas `libmpv` renders through `CAOpenGLLayer`. MacVideoPlayer provides a **Floating Mini Player** (`420×236`, Always-on-Top, borderless, movable by background) as the honest compatible alternative.
 2. **Protocol Coverage:** Direct HTTP and HLS (`.m3u8`) were verified end-to-end against a controlled local Python server with `tls-verify=yes` preserved. HTTPS, MPEG-DASH (`.mpd`), and RTSP are validated by `NetworkURLValidator` and supported by the `libmpv` FFmpeg demuxer, but live remote DASH/RTSP servers were not tested in the offline sandbox. Multi-monitor physical external-display moves are deferred to Phase 12 manual QA.
+
+---
+
+## 8. Gate 12A Audit Dispositions
+
+1. **System-Wide Global Shortcuts (`DEFERRED / BLOCKED`):** Local in-app custom shortcuts, conflict detection, video-surface scroll wheel, and `MPRemoteCommandCenter` media keys are implemented and verified. System-wide global hotkeys while unfocused require an Accessibility hotkey daemon outside the App Sandbox and remain deferred.
+2. **Sanitized Remote Stream Reopen:** Credentials (`user:password@`, `?token=`) are stripped before SQLite persistence; reopening a `REDACTED` recent stream prompts the user to re-enter an authorized URL.
