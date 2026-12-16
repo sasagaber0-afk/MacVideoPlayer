@@ -944,7 +944,7 @@ extension PlayerViewModel {
         let manifest = try DatabaseBackupService.createBackup(
             from: database,
             destinationBundleURL: destinationBundleURL,
-            appVersion: "0.11.0"
+            appVersion: "1.0.0-rc1"
         )
         showHUD(symbol: "externaldrive.badge.checkmark", text: "Backup saved (.mvpbak)")
         return manifest

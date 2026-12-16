@@ -32,3 +32,6 @@ Spike/**/.build/
 Spike/**/.swiftpm/
 Spike/**/build/
 *.log
+
+# Consolidated external review archives
+ReviewBundles/
