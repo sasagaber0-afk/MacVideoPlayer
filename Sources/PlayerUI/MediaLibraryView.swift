@@ -37,6 +37,7 @@ public struct MediaLibraryView: View {
             }
         }
         .frame(minWidth: 740, minHeight: 460)
+        .environment(\.mvpMaterialFallback, viewModel.preferences.materialFallback)
         .onAppear {
             viewModel.refreshLibrary()
         }

@@ -22,19 +22,20 @@ public extension PlayerViewModel {
     }
 
     func retryCurrentStream(maxAttempts: Int = 3) async {
-        guard let url = lastRequestedStreamURL ?? state.media?.url, !url.isFileURL else { return }
+        guard let targetURL = lastRequestedStreamURL ?? state.media?.url, !targetURL.isFileURL else { return }
         networkRetryTask?.cancel()
         networkRetryTask = Task { @MainActor [weak self] in
             guard let self else { return }
             for attempt in 1...max(1, maxAttempts) {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.lastRequestedStreamURL == targetURL else { return }
                 self.networkStatus = .reconnecting(attempt: attempt, maxAttempts: maxAttempts)
-                await self.openFiles(urls: [url], replaceQueue: true)
+                await self.openFiles(urls: [targetURL], replaceQueue: true)
+                guard !Task.isCancelled, self.lastRequestedStreamURL == targetURL else { return }
                 if case .streaming = self.networkStatus {
                     return
                 }
                 if attempt < maxAttempts {
-                    try? await Task.sleep(for: .seconds(Double(attempt)))
+                    try? await Task.sleep(for: .milliseconds(400 * attempt))
                 }
             }
         }

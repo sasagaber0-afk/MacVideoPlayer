@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var fallbackWindow: NSWindow?
     private var windowModeCancellables: [AnyCancellable] = []
     private var preMiniPlayerFrame: NSRect?
+    private var eventMonitors: [Any] = []
 
     override init() {
         let envDBPath = ProcessInfo.processInfo.environment["MACVIDEOPLAYER_DB_PATH"]
@@ -141,6 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         win.isReleasedWhenClosed = false
         bindWindowModes(to: win)
         configureMediaKeyHandlers()
+        installLocalInputMonitors(on: win)
         win.contentViewController = NSHostingController(
             rootView: PlayerWindowView(
                 viewModel: viewModel,
@@ -220,6 +222,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self, self.viewModel.preferences.mediaKeysEnabled else { return .commandFailed }
             Task { @MainActor in await self.viewModel.previousItem() }
             return .success
+        }
+    }
+
+    private func installLocalInputMonitors(on win: NSWindow) {
+        for mon in eventMonitors { NSEvent.removeMonitor(mon) }
+        eventMonitors.removeAll()
+
+        if let keyMon = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self, weak win] event in
+            guard let self, let win,
+                  event.window === win,
+                  !self.viewModel.preferences.customShortcuts.isEmpty,
+                  !self.viewModel.isTextEditingFocused,
+                  !(win.firstResponder is NSTextView) else {
+                return event
+            }
+            var mods: [String] = []
+            if event.modifierFlags.contains(.command) { mods.append("command") }
+            if event.modifierFlags.contains(.option) { mods.append("option") }
+            if event.modifierFlags.contains(.control) { mods.append("control") }
+            if event.modifierFlags.contains(.shift) { mods.append("shift") }
+            let key: String
+            switch event.keyCode {
+            case 49: key = "Space"
+            case 123: key = "Left"
+            case 124: key = "Right"
+            default: key = event.charactersIgnoringModifiers ?? ""
+            }
+            guard !key.isEmpty else { return event }
+            let incoming = CustomShortcutBinding(key: key, modifiers: mods).normalizedSignature
+            let hasCustomMatch = self.viewModel.preferences.customShortcuts.values.contains { $0.normalizedSignature == incoming }
+            if hasCustomMatch {
+                Task { @MainActor in _ = await self.viewModel.handleCustomShortcut(key: key, modifiers: mods) }
+                return nil
+            }
+            return event
+        }) {
+            eventMonitors.append(keyMon)
+        }
+
+        if let scrollMon = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel, handler: { [weak self, weak win] event in
+            guard let self, let win,
+                  event.window === win,
+                  self.viewModel.preferences.scrollWheelBehavior != .disabled,
+                  !self.viewModel.isTextEditingFocused,
+                  !(win.firstResponder is NSTextView) else {
+                return event
+            }
+            // Only handle scroll over the video canvas (avoid stealing scroll from open right-hand inspector panels)
+            let loc = event.locationInWindow
+            let canvasWidth = self.viewModel.canvasSize.width > 1 ? self.viewModel.canvasSize.width : win.contentLayoutRect.width
+            if loc.x <= canvasWidth {
+                let delta = event.scrollingDeltaY
+                if abs(delta) > 0.1 {
+                    Task { @MainActor in await self.viewModel.handleVideoSurfaceScroll(deltaY: delta) }
+                }
+            }
+            return event
+        }) {
+            eventMonitors.append(scrollMon)
         }
     }
 

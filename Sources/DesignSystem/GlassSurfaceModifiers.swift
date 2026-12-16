@@ -1,9 +1,22 @@
 import AppKit
+import Domain
 import SwiftUI
+
+private struct MVPMaterialFallbackKey: EnvironmentKey {
+    static let defaultValue: MaterialFallbackPreference = .liquidGlass
+}
+
+public extension EnvironmentValues {
+    var mvpMaterialFallback: MaterialFallbackPreference {
+        get { self[MVPMaterialFallbackKey.self] }
+        set { self[MVPMaterialFallbackKey.self] = newValue }
+    }
+}
 
 public struct MVPGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.mvpMaterialFallback) private var materialFallback
 
     private let shape: S
     private let interactive: Bool
@@ -16,7 +29,7 @@ public struct MVPGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
     public func body(content: Content) -> some View {
         let hairlineOpacity: Double = contrast == .increased ? 0.34 : 0.14
 
-        if reduceTransparency {
+        if reduceTransparency || materialFallback == .reducedTranslucency {
             content
                 .background(
                     Color(nsColor: .windowBackgroundColor).opacity(0.94),

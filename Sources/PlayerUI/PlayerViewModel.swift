@@ -143,6 +143,7 @@ public final class PlayerViewModel: ObservableObject {
     @Published public internal(set) var activeSkipRange: MediaSkipRangeRecord?
     @Published public internal(set) var shortcutConflicts: [ShortcutConflict] = []
     var sleepTimerTask: Task<Void, Never>?
+    public var sleepTimerTickInterval: Duration = .seconds(1)
     var lastAutoSkippedSignature: String?
     // Phase 3 track state (logic lives in PlayerViewModel+Tracks.swift)
     @Published public internal(set) var sidecarCandidates: [SidecarSubtitleCandidate] = []
@@ -360,6 +361,10 @@ public final class PlayerViewModel: ObservableObject {
         pendingAutoAdvanceForMediaID = nil
         activeLoadGeneration &+= 1
         let loadGeneration = activeLoadGeneration
+        if url.isFileURL || url != lastRequestedStreamURL {
+            networkRetryTask?.cancel()
+            networkRetryTask = nil
+        }
 
         flushStudyStateBeforeMediaSwitch()
 
@@ -1169,6 +1174,35 @@ public final class PlayerViewModel: ObservableObject {
                     self.state = newState
                     self.recordWatchedPlaybackTick(newState: newState)
                     self.updateActiveTranscriptSegment(forMediaTime: newState.currentTime)
+                    if newState.media?.url.isFileURL == false {
+                        switch newState.status {
+                        case .loading:
+                            if !self.networkStatus.isBusy {
+                                self.networkStatus = .connecting(attempt: 1)
+                            }
+                        case .buffering:
+                            self.networkStatus = .buffering
+                        case .playing, .paused:
+                            if newState.duration > 0 || newState.currentTime > 0 {
+                                self.networkStatus = .streaming
+                            }
+                        case let .failed(err):
+                            self.networkStatus = .failed(err.localizedDescription)
+                        default:
+                            break
+                        }
+                    }
+                    if self.preferences.autoSkipManualIntroOutro,
+                       newState.status == .playing,
+                       let skip = self.activeSkipRange?.activeSkipTarget(at: newState.currentTime) {
+                        let sig = "\(skip.label):\(Int(skip.targetSec.rounded()))"
+                        if self.lastAutoSkippedSignature != sig {
+                            self.lastAutoSkippedSignature = sig
+                            Task { @MainActor [weak self] in
+                                await self?.skipActiveIntroOrOutro()
+                            }
+                        }
+                    }
                     if let currentIdx = self.queue.currentIndex,
                        self.queue.items.indices.contains(currentIdx),
                        newState.duration > 0,
@@ -1228,10 +1262,19 @@ public final class PlayerViewModel: ObservableObject {
         ]
     }
 
-    private func handleEndOfFile() async {
+    public func handleEndOfFile() async {
         let currentID = state.media?.id
         guard pendingAutoAdvanceForMediaID != currentID else { return }
         pendingAutoAdvanceForMediaID = currentID
+
+        if sleepTimerOption == .endOfCurrentItem {
+            await pause()
+            sleepTimerOption = .off
+            sleepTimerRemainingSeconds = nil
+            showHUD(symbol: "moon.zzz.fill", text: "Sleep Timer: Paused at end of video")
+            isControlsVisible = true
+            return
+        }
 
         if queue.repeatMode == .one {
             await restartCurrentMedia()

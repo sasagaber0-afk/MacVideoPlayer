@@ -51,10 +51,37 @@ public extension PlayerViewModel {
             appearance: preferences.appearance,
             accentColor: preferences.accentColor
         )
-        try? database?.savePlaybackProfile(profile)
-        playbackProfiles = (try? database?.fetchPlaybackProfiles()) ?? playbackProfiles
-        updatePreferences { $0.activeProfileID = profile.id }
-        return profile
+        do {
+            try database?.savePlaybackProfile(profile)
+            playbackProfiles = (try? database?.fetchPlaybackProfiles()) ?? playbackProfiles
+            updatePreferences { $0.activeProfileID = profile.id }
+            return profile
+        } catch {
+            persistenceWarningBanner = "Failed to save profile: \(error.localizedDescription)"
+            return nil
+        }
+    }
+
+    func updateCustomProfileFromCurrentSettings(_ profile: PlaybackProfileRecord) {
+        guard !profile.isBuiltIn else { return }
+        var updated = profile
+        updated.playbackSpeed = state.playbackRate
+        updated.preservePitch = state.isPitchPreserved
+        updated.subtitlePresetID = activeSubtitlePresetID
+        updated.videoPresetID = activeVideoPresetID
+        updated.audioPresetID = activeAudioPresetID
+        updated.layoutMode = layoutMode
+        updated.openStudyPanel = isStudyModePresented
+        updated.appearance = preferences.appearance
+        updated.accentColor = preferences.accentColor
+        updated.updatedAt = Date()
+        do {
+            try database?.savePlaybackProfile(updated)
+            playbackProfiles = (try? database?.fetchPlaybackProfiles()) ?? playbackProfiles
+            showHUD(symbol: "checkmark.circle", text: "Updated profile: \(updated.name)")
+        } catch {
+            persistenceWarningBanner = "Failed to update profile: \(error.localizedDescription)"
+        }
     }
 
     @discardableResult
@@ -72,24 +99,37 @@ public extension PlayerViewModel {
             appearance: source.appearance,
             accentColor: source.accentColor
         )
-        try? database?.savePlaybackProfile(copy)
-        playbackProfiles = (try? database?.fetchPlaybackProfiles()) ?? playbackProfiles
-        return copy
+        do {
+            try database?.savePlaybackProfile(copy)
+            playbackProfiles = (try? database?.fetchPlaybackProfiles()) ?? playbackProfiles
+            return copy
+        } catch {
+            persistenceWarningBanner = "Failed to duplicate profile: \(error.localizedDescription)"
+            return nil
+        }
     }
 
     func deleteCustomProfile(_ profile: PlaybackProfileRecord) {
         guard !profile.isBuiltIn else { return }
-        _ = try? database?.deletePlaybackProfile(id: profile.id)
-        if preferences.activeProfileID == profile.id {
-            updatePreferences { $0.activeProfileID = nil }
+        do {
+            _ = try database?.deletePlaybackProfile(id: profile.id)
+            if preferences.activeProfileID == profile.id {
+                updatePreferences { $0.activeProfileID = nil }
+            }
+            playbackProfiles = (try? database?.fetchPlaybackProfiles()) ?? PlaybackProfileRecord.builtInProfiles
+        } catch {
+            persistenceWarningBanner = "Failed to delete profile: \(error.localizedDescription)"
         }
-        playbackProfiles = (try? database?.fetchPlaybackProfiles()) ?? PlaybackProfileRecord.builtInProfiles
     }
 
     func restoreBuiltInProfiles() {
-        try? database?.restoreBuiltInPlaybackProfiles()
-        playbackProfiles = (try? database?.fetchPlaybackProfiles()) ?? PlaybackProfileRecord.builtInProfiles
-        showHUD(symbol: "arrow.counterclockwise", text: "Built-in profiles restored")
+        do {
+            try database?.restoreBuiltInPlaybackProfiles()
+            playbackProfiles = (try? database?.fetchPlaybackProfiles()) ?? PlaybackProfileRecord.builtInProfiles
+            showHUD(symbol: "arrow.counterclockwise", text: "Built-in profiles restored")
+        } catch {
+            persistenceWarningBanner = "Failed to restore built-in profiles: \(error.localizedDescription)"
+        }
     }
 
     func setSleepTimer(_ option: SleepTimerOption) {
@@ -105,16 +145,25 @@ public extension PlayerViewModel {
             return
         }
 
-        sleepTimerRemainingSeconds = duration
+        startSleepTimer(durationSeconds: duration, option: option)
+    }
+
+    func startSleepTimer(durationSeconds: TimeInterval, option: SleepTimerOption = .minutes15) {
+        sleepTimerTask?.cancel()
+        sleepTimerTask = nil
+        sleepTimerOption = option
+        let total = max(0.05, durationSeconds)
+        sleepTimerRemainingSeconds = total
         showHUD(symbol: "moon.zzz.fill", text: "Sleep Timer: \(option.displayTitle)")
 
+        let tick = sleepTimerTickInterval
         sleepTimerTask = Task { @MainActor [weak self] in
-            var remaining = duration
+            var remaining = total
             while remaining > 0, !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
+                try? await Task.sleep(for: tick)
                 guard let self, !Task.isCancelled else { return }
-                remaining -= 1
-                self.sleepTimerRemainingSeconds = max(0, remaining)
+                remaining = max(0, remaining - 1)
+                self.sleepTimerRemainingSeconds = remaining
             }
             guard let self, !Task.isCancelled else { return }
             await self.pause()
@@ -146,13 +195,17 @@ public extension PlayerViewModel {
             outroStartSec: current.outroStartSec,
             outroEndSec: current.outroEndSec
         )
-        try? database?.saveMediaSkipRange(validated)
-        activeSkipRange = validated
+        do {
+            try database?.saveMediaSkipRange(validated)
+            activeSkipRange = validated
+        } catch {
+            persistenceWarningBanner = "Failed to save intro skip range: \(error.localizedDescription)"
+        }
     }
 
     func setManualOutroRange(start: TimeInterval, end: TimeInterval) {
         guard let mediaID = activeMediaItemID else { return }
-        var current = activeSkipRange ?? MediaSkipRangeRecord(mediaItemID: mediaID)
+        let current = activeSkipRange ?? MediaSkipRangeRecord(mediaItemID: mediaID)
         let validated = MediaSkipRangeRecord(
             mediaItemID: mediaID,
             introStartSec: current.introStartSec,
@@ -160,15 +213,23 @@ public extension PlayerViewModel {
             outroStartSec: start,
             outroEndSec: end
         )
-        try? database?.saveMediaSkipRange(validated)
-        activeSkipRange = validated
+        do {
+            try database?.saveMediaSkipRange(validated)
+            activeSkipRange = validated
+        } catch {
+            persistenceWarningBanner = "Failed to save outro skip range: \(error.localizedDescription)"
+        }
     }
 
     func clearManualSkipRanges() {
         guard let mediaID = activeMediaItemID else { return }
-        try? database?.deleteMediaSkipRange(mediaItemID: mediaID)
-        activeSkipRange = nil
-        lastAutoSkippedSignature = nil
+        do {
+            try database?.deleteMediaSkipRange(mediaItemID: mediaID)
+            activeSkipRange = nil
+            lastAutoSkippedSignature = nil
+        } catch {
+            persistenceWarningBanner = "Failed to clear skip ranges: \(error.localizedDescription)"
+        }
     }
 
     func skipActiveIntroOrOutro() async {
@@ -184,11 +245,70 @@ public extension PlayerViewModel {
         shortcutConflicts = ShortcutConflictDetector.conflicts(in: preferences.customShortcuts)
     }
 
+    func removeCustomShortcut(action: ShortcutAction) {
+        updatePreferences { prefs in
+            prefs.customShortcuts.removeValue(forKey: action)
+        }
+        shortcutConflicts = ShortcutConflictDetector.conflicts(in: preferences.customShortcuts)
+    }
+
     func resetShortcutsToDefaults() {
         updatePreferences { prefs in
             prefs.customShortcuts.removeAll()
         }
         shortcutConflicts = []
         showHUD(symbol: "keyboard", text: "Shortcuts reset to defaults")
+    }
+
+    @discardableResult
+    func handleCustomShortcut(key: String, modifiers: [String] = []) async -> Bool {
+        guard !isTextEditingFocused else { return false }
+        let incoming = CustomShortcutBinding(key: key, modifiers: modifiers).normalizedSignature
+        let effective = ShortcutConflictDetector.effectiveBindings(custom: preferences.customShortcuts)
+
+        guard let matchedAction = ShortcutAction.allCases.first(where: {
+            effective[$0]?.normalizedSignature == incoming
+        }) else {
+            return false
+        }
+
+        switch matchedAction {
+        case .playPause:
+            await togglePlayPause()
+        case .seekBackward:
+            await seekBy(delta: -preferences.shortSeekInterval)
+        case .seekForward:
+            await seekBy(delta: preferences.shortSeekInterval)
+        case .toggleMute:
+            await toggleMute()
+        case .toggleFullscreen:
+            // Handled via NSWindow fullscreen action when attached, fallback HUD if headless
+            showHUD(symbol: "arrow.up.left.and.arrow.down.right", text: "Toggle Fullscreen")
+        case .toggleStudyMode:
+            toggleStudyMode()
+        case .toggleLibrary:
+            toggleLibrary()
+        case .toggleMiniPlayer:
+            toggleMiniPlayer()
+        case .openNetworkStream:
+            isOpenURLSheetPresented = true
+        case .skipIntroOutro:
+            await skipActiveIntroOrOutro()
+        }
+        return true
+    }
+
+    func handleVideoSurfaceScroll(deltaY: Double) async {
+        guard abs(deltaY) > 0.01, state.media != nil else { return }
+        switch preferences.scrollWheelBehavior {
+        case .disabled:
+            return
+        case .volume:
+            let step = deltaY > 0 ? 0.04 : -0.04
+            await setVolume(max(0, min(1, state.volume + step)))
+        case .seek:
+            let step = deltaY > 0 ? preferences.shortSeekInterval : -preferences.shortSeekInterval
+            await seekBy(delta: step)
+        }
     }
 }

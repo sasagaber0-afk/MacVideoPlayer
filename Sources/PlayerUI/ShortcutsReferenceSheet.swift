@@ -1,4 +1,5 @@
 import DesignSystem
+import Domain
 import SwiftUI
 
 public struct ShortcutItem: Identifiable, Sendable {
@@ -72,11 +73,41 @@ public enum Phase2ShortcutCatalog {
 }
 
 public struct ShortcutsReferenceListView: View {
-    public init() {}
+    public let customShortcuts: [ShortcutAction: CustomShortcutBinding]
+
+    public init(customShortcuts: [ShortcutAction: CustomShortcutBinding] = [:]) {
+        self.customShortcuts = customShortcuts
+    }
 
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: MVPDesignTokens.Spacing.lg) {
+                if !customShortcuts.isEmpty {
+                    VStack(alignment: .leading, spacing: MVPDesignTokens.Spacing.sm) {
+                        Text("Custom Shortcuts")
+                            .font(MVPDesignTokens.Typography.section)
+
+                        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
+                            ForEach(ShortcutAction.allCases) { action in
+                                if let binding = customShortcuts[action] {
+                                    GridRow {
+                                        Text(binding.displayLabel)
+                                            .font(.caption.monospaced().weight(.semibold))
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3)
+                                            .background(Color.accentColor.opacity(0.18), in: RoundedRectangle(cornerRadius: 6))
+                                            .gridColumnAlignment(.leading)
+
+                                        Text(action.displayTitle)
+                                            .font(.callout)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 ForEach(Phase2ShortcutCatalog.groups) { group in
                     VStack(alignment: .leading, spacing: MVPDesignTokens.Spacing.sm) {
                         Text(group.title)
@@ -108,8 +139,11 @@ public struct ShortcutsReferenceListView: View {
 
 public struct ShortcutsReferenceSheet: View {
     @Environment(\.dismiss) private var dismiss
+    public let customShortcuts: [ShortcutAction: CustomShortcutBinding]
 
-    public init() {}
+    public init(customShortcuts: [ShortcutAction: CustomShortcutBinding] = [:]) {
+        self.customShortcuts = customShortcuts
+    }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: MVPDesignTokens.Spacing.md) {
@@ -120,7 +154,7 @@ public struct ShortcutsReferenceSheet: View {
                 Button("Close") { dismiss() }
             }
             Divider()
-            ShortcutsReferenceListView()
+            ShortcutsReferenceListView(customShortcuts: customShortcuts)
         }
         .padding(MVPDesignTokens.Spacing.xl)
         .frame(width: 500, height: 480)

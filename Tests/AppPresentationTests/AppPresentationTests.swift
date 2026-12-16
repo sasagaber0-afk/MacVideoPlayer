@@ -1443,4 +1443,205 @@ final class AppPresentationTests: XCTestCase {
         await vm.shutdown()
         try? db.close()
     }
+
+    func testGate12APhase11RealWiringAndStreamingLifecycle() async throws {
+        let srcMP4 = corpusDir.appendingPathComponent("sample_h264_aac.mp4")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: srcMP4.path))
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mvp_g12a_ui_\(UUID().uuidString)", isDirectory: true)
+        let srvDir = dir.appendingPathComponent("www", isDirectory: true)
+        try FileManager.default.createDirectory(at: srvDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.copyItem(at: srcMP4, to: srvDir.appendingPathComponent("sample.mp4"))
+
+        let dbURL = dir.appendingPathComponent("g12a_ui.sqlite")
+        let db = try AppDatabase.openOnDisk(at: dbURL, createPreMigrationBackup: false)
+        let vm = PlayerViewModel(engine: LibmpvPlaybackEngine(), database: db, databaseURL: dbURL)
+        let win = Self.makePlayerWindow(for: vm, size: NSSize(width: 1024, height: 640))
+
+        _ = await vm.ensureSessionStarted()
+        await Self.pump(0.15)
+        await vm.setMuted(true)
+        await vm.openFile(url: srcMP4)
+        await Self.waitUntilLoaded(vm)
+
+        // 1. Custom shortcut assignment, persistence across DB reopen, execution & text-focus isolation
+        vm.updateCustomShortcut(action: .toggleMute, binding: CustomShortcutBinding(key: "k", modifiers: ["command"]))
+        vm.isTextEditingFocused = true
+        let blocked = await vm.handleCustomShortcut(key: "k", modifiers: ["command"])
+        XCTAssertFalse(blocked)
+        vm.isTextEditingFocused = false
+        let wasMuted = vm.state.isMuted
+        let handled = await vm.handleCustomShortcut(key: "k", modifiers: ["command"])
+        XCTAssertTrue(handled)
+        await Self.pump(0.15)
+        XCTAssertNotEqual(vm.state.isMuted, wasMuted)
+
+        // 2. Scroll wheel behavior (.volume, .seek, .disabled)
+        vm.updatePreferences { $0.scrollWheelBehavior = .volume }
+        await vm.setVolume(0.5)
+        await Self.pump(0.1)
+        await vm.handleVideoSurfaceScroll(deltaY: 1.0)
+        await Self.pump(0.1)
+        XCTAssertGreaterThan(vm.state.volume, 0.5)
+
+        vm.updatePreferences { $0.scrollWheelBehavior = .seek }
+        await vm.seek(to: 1.0, mode: .exact)
+        await Self.pump(0.15)
+        await vm.handleVideoSurfaceScroll(deltaY: 1.0)
+        await Self.pump(0.2)
+        XCTAssertGreaterThan(vm.state.currentTime, 2.0)
+
+        vm.updatePreferences { $0.scrollWheelBehavior = .disabled }
+        let tBefore = vm.state.currentTime
+        await vm.handleVideoSurfaceScroll(deltaY: 1.0)
+        XCTAssertLessThan(abs(vm.state.currentTime - tBefore), 1.0)
+
+        // 3. Sleep Timer timed expiration + endOfCurrentItem precedence over repeat/queue
+        await vm.play()
+        await Self.pump(0.15)
+        vm.sleepTimerTickInterval = .milliseconds(40)
+        vm.startSleepTimer(durationSeconds: 2.0, option: .minutes15)
+        for _ in 0..<25 where vm.sleepTimerOption != .off {
+            await Self.pump(0.05)
+        }
+        XCTAssertEqual(vm.sleepTimerOption, .off)
+        XCTAssertEqual(vm.state.status, .paused)
+
+        // End of current video takes precedence over repeat = .one and queued next item
+        await vm.openFiles(urls: [srcMP4, srcMP4], replaceQueue: true)
+        await Self.waitUntilLoaded(vm)
+        vm.cycleRepeatMode()
+        vm.cycleRepeatMode()
+        XCTAssertEqual(vm.queue.repeatMode, .one)
+        vm.setSleepTimer(.endOfCurrentItem)
+        await vm.handleEndOfFile()
+        XCTAssertEqual(vm.sleepTimerOption, .off)
+        XCTAssertEqual(vm.queue.currentIndex, 0, "endOfCurrentItem sleep timer must not advance queue")
+
+        // 4. Custom profile update preserves study notes
+        _ = vm.saveNote(timestampSec: 1.0, title: "Preserved Study Note", bodyMarkdown: "Keep me")
+        let customProf = try XCTUnwrap(vm.createCustomProfile(name: "My Study"))
+        await vm.setPlaybackRate(1.75)
+        vm.updateCustomProfileFromCurrentSettings(customProf)
+        let reloadedProf = try XCTUnwrap(vm.playbackProfiles.first(where: { $0.id == customProf.id }))
+        XCTAssertEqual(reloadedProf.playbackSpeed, 1.75, accuracy: 0.01)
+        XCTAssertEqual(vm.studyNotes.count, 1)
+
+        // 5. Streaming interruption -> failure -> server restart -> retry recovery + stale retry cancellation
+        let portFile = dir.appendingPathComponent("port.txt")
+        let pyScript = """
+        import http.server, socketserver, sys
+        class ReuseServer(socketserver.TCPServer):
+            allow_reuse_address = True
+        class Handler(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, format, *args): pass
+        port = int(sys.argv[2]) if len(sys.argv) > 2 else 0
+        with ReuseServer(("127.0.0.1", port), Handler) as httpd:
+            with open(sys.argv[1], "w") as f:
+                f.write(str(httpd.server_address[1]))
+            httpd.serve_forever()
+        """
+        let pyURL = dir.appendingPathComponent("srv.py")
+        try pyScript.write(to: pyURL, atomically: true, encoding: .utf8)
+
+        let srv1 = Process()
+        srv1.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        srv1.currentDirectoryURL = srvDir
+        srv1.arguments = [pyURL.path, portFile.path]
+        try srv1.run()
+        var port: Int?
+        for _ in 0..<40 {
+            if let s = try? String(contentsOf: portFile, encoding: .utf8),
+               let p = Int(s.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                port = p; break
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let serverPort = try XCTUnwrap(port)
+        // Stop server to simulate interruption/unreachable stream
+        srv1.terminate()
+        srv1.waitUntilExit()
+
+        await vm.openNetworkStream("http://127.0.0.1:\(serverPort)/sample.mp4")
+        await Self.pump(0.4)
+        if case .streaming = vm.networkStatus {
+            XCTFail("Stopped server must not report streaming")
+        }
+
+        // Restart server on same port and recover via retryCurrentStream()
+        let srv2 = Process()
+        srv2.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        srv2.currentDirectoryURL = srvDir
+        srv2.arguments = [pyURL.path, portFile.path, "\(serverPort)"]
+        try srv2.run()
+        defer { if srv2.isRunning { srv2.terminate() } }
+        try await Task.sleep(for: .milliseconds(300))
+
+        await vm.retryCurrentStream(maxAttempts: 2)
+        await Self.waitUntilLoaded(vm, timeout: 6)
+        XCTAssertEqual(vm.networkStatus, .streaming)
+
+        // Switching to local file cancels stale retry cleanly
+        await vm.openFile(url: srcMP4)
+        await Self.waitUntilLoaded(vm)
+        XCTAssertEqual(vm.networkStatus, .idle)
+
+        // 6. Controlled self-signed HTTPS server must be REJECTED by tls-verify=yes
+        let certURL = dir.appendingPathComponent("cert.pem")
+        let keyURL = dir.appendingPathComponent("key.pem")
+        let openssl = Process()
+        openssl.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
+        openssl.arguments = [
+            "req", "-x509", "-newkey", "rsa:2048",
+            "-keyout", keyURL.path, "-out", certURL.path,
+            "-days", "1", "-nodes", "-subj", "/CN=127.0.0.1"
+        ]
+        try openssl.run()
+        openssl.waitUntilExit()
+        XCTAssertEqual(openssl.terminationStatus, 0)
+
+        let tlsPortFile = dir.appendingPathComponent("tls_port.txt")
+        let tlsScript = """
+        import http.server, socketserver, ssl, sys
+        class Handler(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, format, *args): pass
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(certfile=sys.argv[2], keyfile=sys.argv[3])
+        with socketserver.TCPServer(("127.0.0.1", 0), Handler) as httpd:
+            httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+            with open(sys.argv[1], "w") as f:
+                f.write(str(httpd.server_address[1]))
+            httpd.serve_forever()
+        """
+        let tlsPyURL = dir.appendingPathComponent("tls_srv.py")
+        try tlsScript.write(to: tlsPyURL, atomically: true, encoding: .utf8)
+        let tlsSrv = Process()
+        tlsSrv.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        tlsSrv.currentDirectoryURL = srvDir
+        tlsSrv.arguments = [tlsPyURL.path, tlsPortFile.path, certURL.path, keyURL.path]
+        try tlsSrv.run()
+        defer { if tlsSrv.isRunning { tlsSrv.terminate() } }
+
+        var tlsPort: Int?
+        for _ in 0..<40 {
+            if let s = try? String(contentsOf: tlsPortFile, encoding: .utf8),
+               let p = Int(s.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                tlsPort = p; break
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let verifiedTLSPort = try XCTUnwrap(tlsPort)
+
+        await vm.openNetworkStream("https://127.0.0.1:\(verifiedTLSPort)/sample.mp4")
+        await Self.pump(1.2)
+        if case .streaming = vm.networkStatus {
+            XCTFail("Self-signed HTTPS certificate must be rejected when tls-verify=yes is enforced")
+        }
+
+        win.close()
+        await vm.shutdown()
+        try? db.close()
+    }
 }

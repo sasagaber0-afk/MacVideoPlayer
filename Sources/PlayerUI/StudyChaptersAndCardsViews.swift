@@ -154,6 +154,59 @@ public struct StudyChaptersAndMarkersTabView: View {
                 Divider()
 
                 VStack(alignment: .leading, spacing: 6) {
+                    Text("Intro / Outro Skip Ranges")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        Button("Set Intro End") {
+                            let start = viewModel.activeSkipRange?.introStartSec ?? 0
+                            let end = max(start + 1, viewModel.state.currentTime)
+                            viewModel.setManualIntroRange(start: start, end: end)
+                        }
+                        .controlSize(.mini)
+                        .disabled(viewModel.activeMediaItemID == nil)
+
+                        Button("Set Outro Start") {
+                            let start = viewModel.state.currentTime
+                            let end = max(start + 1, viewModel.state.duration)
+                            viewModel.setManualOutroRange(start: start, end: end)
+                        }
+                        .controlSize(.mini)
+                        .disabled(viewModel.activeMediaItemID == nil)
+
+                        if viewModel.activeSkipRange != nil {
+                            Button("Clear") {
+                                viewModel.clearManualSkipRanges()
+                            }
+                            .controlSize(.mini)
+                        }
+                    }
+                    if let skip = viewModel.activeSkipRange {
+                        HStack(spacing: 10) {
+                            if let isec = skip.introStartSec, let ie = skip.introEndSec {
+                                Text("Intro: \(TimecodeFormatter.format(isec))–\(TimecodeFormatter.format(ie))")
+                                    .font(.caption2.monospacedDigit())
+                            }
+                            if let os = skip.outroStartSec, let oe = skip.outroEndSec {
+                                Text("Outro: \(TimecodeFormatter.format(os))–\(TimecodeFormatter.format(oe))")
+                                    .font(.caption2.monospacedDigit())
+                            }
+                        }
+                        .foregroundStyle(.secondary)
+                    }
+                    Toggle(
+                        "Auto-Skip Intro/Outro",
+                        isOn: Binding(
+                            get: { viewModel.preferences.autoSkipManualIntroOutro },
+                            set: { val in viewModel.updatePreferences { $0.autoSkipManualIntroOutro = val } }
+                        )
+                    )
+                    .font(.caption)
+                }
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Text("All Study Markers (\(filteredMarkers.count))")
                             .font(.caption.weight(.semibold))

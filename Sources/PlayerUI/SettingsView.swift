@@ -226,7 +226,7 @@ public struct SettingsView: View {
                 Label("Interface", systemImage: "macwindow")
             }
 
-            ShortcutsReferenceListView()
+            ShortcutsReferenceListView(customShortcuts: viewModel.preferences.customShortcuts)
                 .padding()
                 .tabItem {
                     Label("Shortcuts", systemImage: "keyboard")
@@ -248,6 +248,12 @@ public struct SettingsView: View {
                                 Task { await viewModel.applyPlaybackProfile(profile) }
                             }
                             .controlSize(.small)
+                            if !profile.isBuiltIn {
+                                Button("Update") {
+                                    viewModel.updateCustomProfileFromCurrentSettings(profile)
+                                }
+                                .controlSize(.small)
+                            }
                             Button("Duplicate") {
                                 _ = viewModel.duplicateProfile(profile)
                             }
@@ -298,13 +304,65 @@ public struct SettingsView: View {
                         )
                     )
 
-                    Toggle(
-                        "Opt-In Global Shortcuts (Requires Accessibility Permission)",
-                        isOn: Binding(
-                            get: { viewModel.preferences.globalShortcutsOptIn },
-                            set: { val in viewModel.updatePreferences { $0.globalShortcutsOptIn = val } }
-                        )
-                    )
+                    Text("System-wide global shortcuts are deferred (requires an Accessibility hotkey daemon outside the App Sandbox).")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+
+                Section("Custom In-App Shortcuts") {
+                    ForEach(ShortcutAction.allCases) { action in
+                        let current = viewModel.preferences.customShortcuts[action] ?? action.defaultBinding
+                        HStack(spacing: 8) {
+                            Text(action.displayTitle)
+                                .font(.caption)
+                            Spacer()
+                            TextField(
+                                "Key",
+                                text: Binding(
+                                    get: { current.key },
+                                    set: { newKey in
+                                        let trimmed = String(newKey.trimmingCharacters(in: .whitespaces).prefix(6))
+                                        if trimmed.isEmpty {
+                                            viewModel.removeCustomShortcut(action: action)
+                                        } else {
+                                            viewModel.updateCustomShortcut(
+                                                action: action,
+                                                binding: CustomShortcutBinding(key: trimmed, modifiers: current.modifiers)
+                                            )
+                                        }
+                                    }
+                                )
+                            )
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 64)
+                            Toggle("⌘", isOn: Binding(
+                                get: { current.modifiers.contains("command") },
+                                set: { on in
+                                    var mods = Set(current.modifiers)
+                                    if on { mods.insert("command") } else { mods.remove("command") }
+                                    viewModel.updateCustomShortcut(action: action, binding: CustomShortcutBinding(key: current.key, modifiers: Array(mods)))
+                                }
+                            ))
+                            .toggleStyle(.button)
+                            .controlSize(.mini)
+                            Toggle("⌥", isOn: Binding(
+                                get: { current.modifiers.contains("option") },
+                                set: { on in
+                                    var mods = Set(current.modifiers)
+                                    if on { mods.insert("option") } else { mods.remove("option") }
+                                    viewModel.updateCustomShortcut(action: action, binding: CustomShortcutBinding(key: current.key, modifiers: Array(mods)))
+                                }
+                            ))
+                            .toggleStyle(.button)
+                            .controlSize(.mini)
+                            if viewModel.preferences.customShortcuts[action] != nil {
+                                Button("Reset") {
+                                    viewModel.removeCustomShortcut(action: action)
+                                }
+                                .controlSize(.mini)
+                            }
+                        }
+                    }
 
                     if !viewModel.shortcutConflicts.isEmpty {
                         Text("Shortcut conflict detected: \(viewModel.shortcutConflicts.map(\.displayLabel).joined(separator: ", "))")
@@ -312,7 +370,7 @@ public struct SettingsView: View {
                             .foregroundStyle(.orange)
                     }
 
-                    Button("Reset Custom Shortcuts to Defaults") {
+                    Button("Reset All Custom Shortcuts to Defaults") {
                         viewModel.resetShortcutsToDefaults()
                     }
                     .font(.caption)
@@ -385,7 +443,8 @@ public struct SettingsView: View {
                 Label("Study & Data", systemImage: "externaldrive.badge.checkmark")
             }
         }
-        .frame(width: 540, height: 420)
+        .frame(width: 540, height: 460)
+        .environment(\.mvpMaterialFallback, viewModel.preferences.materialFallback)
         .alert("Replace Current Study Database?", isPresented: Binding(
             get: { pendingRestoreURL != nil },
             set: { if !$0 { pendingRestoreURL = nil } }

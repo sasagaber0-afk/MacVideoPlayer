@@ -108,6 +108,7 @@ public struct PlayerWindowView: View {
         }
         .preferredColorScheme(effectiveColorScheme)
         .tint(effectiveAccentColor)
+        .environment(\.mvpMaterialFallback, viewModel.preferences.materialFallback)
         .background(viewModel.preferences.appearance == .oled ? Color.black : Color.clear)
         .frame(minWidth: 760, minHeight: 480)
         .task {
@@ -130,7 +131,7 @@ public struct PlayerWindowView: View {
             MediaLibraryView(viewModel: viewModel)
         }
         .sheet(isPresented: $viewModel.isShortcutsPresented) {
-            ShortcutsReferenceSheet()
+            ShortcutsReferenceSheet(customShortcuts: viewModel.preferences.customShortcuts)
         }
         .sheet(isPresented: $viewModel.isBlindReviewPresented) {
             BlindReviewSheetView(viewModel: viewModel)
@@ -676,7 +677,18 @@ public struct PlayerWindowView: View {
                 .font(.callout)
                 .lineLimit(2)
             Spacer()
-            if viewModel.state.media != nil {
+            if viewModel.lastRequestedStreamURL != nil {
+                Button("Retry Stream") {
+                    Task { await viewModel.retryCurrentStream() }
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("player.retryStreamButton")
+
+                Button("Cancel") {
+                    Task { await viewModel.cancelNetworkStream() }
+                }
+                .buttonStyle(.bordered)
+            } else if viewModel.state.media != nil {
                 Button("Retry") {
                     Task { await viewModel.retryCurrentMedia() }
                 }
