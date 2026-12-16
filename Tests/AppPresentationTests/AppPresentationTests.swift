@@ -1256,6 +1256,12 @@ final class AppPresentationTests: XCTestCase {
         vm.setLibraryFilter(.all)
         vm.setLibrarySearchQuery("Renal_02")
         XCTAssertEqual(vm.libraryItems.count, 1)
+        let renal02 = try XCTUnwrap(vm.libraryItems.first)
+        vm.loadLibraryPosterIfNeeded(for: renal02)
+        for _ in 0..<40 where vm.libraryPosterCache[renal02.id] == nil {
+            await Self.pump(0.1)
+        }
+        XCTAssertNotNil(vm.libraryPosterCache[renal02.id], "Supported MP4 library item must generate a poster thumbnail")
         vm.setLibrarySearchQuery("")
 
         // Safe cancel call & safe remove-from-library (keeps disk file)
@@ -1560,17 +1566,39 @@ final class AppPresentationTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(50))
         }
         let serverPort = try XCTUnwrap(port)
-        // Stop server to simulate interruption/unreachable stream
+
+        // 5a. Authenticated remote stream: runtime plays & persists privacy-safe SQLite history with requiresReauthorization = true
+        await vm.openNetworkStream("http://user:s3cr3tPass@127.0.0.1:\(serverPort)/sample.mp4?X-Amz-Signature=sig999")
+        await Self.waitUntilLoaded(vm, timeout: 8)
+        XCTAssertEqual(vm.networkStatus, .streaming)
+        let persistedRecent = try XCTUnwrap(
+            try db.fetchRecentSessions(limit: 10).first(where: { $0.urlString == "http://127.0.0.1:\(serverPort)/sample.mp4" })
+        )
+        XCTAssertTrue(persistedRecent.requiresReauthorization)
+        XCTAssertFalse(persistedRecent.urlString.contains("s3cr3tPass"))
+        XCTAssertFalse(persistedRecent.urlString.contains("sig999"))
+
+        // Re-opening persisted non-replayable remote session must require explicit re-entry, never silent replay
+        await vm.openRecentSession(persistedRecent)
+        XCTAssertTrue(vm.isOpenURLSheetPresented)
+        vm.isOpenURLSheetPresented = false
+
+        // 5b. Mid-playback interruption -> retry recovery + stale cancellation
+        await vm.openNetworkStream("http://127.0.0.1:\(serverPort)/sample.mp4")
+        await Self.waitUntilLoaded(vm, timeout: 8)
+        XCTAssertEqual(vm.networkStatus, .streaming)
+
+        // Stop server to simulate interruption, then reload stream -> must NOT prematurely report .streaming
         srv1.terminate()
         srv1.waitUntilExit()
 
         await vm.openNetworkStream("http://127.0.0.1:\(serverPort)/sample.mp4")
         await Self.pump(0.4)
         if case .streaming = vm.networkStatus {
-            XCTFail("Stopped server must not report streaming")
+            XCTFail("Stopped server must not prematurely report streaming")
         }
 
-        // Restart server on same port and recover via retryCurrentStream()
+        // Restart server on same port and recover via genuine readiness in retryCurrentStream()
         let srv2 = Process()
         srv2.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         srv2.currentDirectoryURL = srvDir
@@ -1582,11 +1610,33 @@ final class AppPresentationTests: XCTestCase {
         await vm.retryCurrentStream(maxAttempts: 2)
         await Self.waitUntilLoaded(vm, timeout: 6)
         XCTAssertEqual(vm.networkStatus, .streaming)
+        XCTAssertGreaterThan(vm.state.duration, 0)
 
-        // Switching to local file cancels stale retry cleanly
+        // Cancel stream isolates stale events
+        await vm.cancelNetworkStream()
+        XCTAssertEqual(vm.networkStatus, .idle)
+
+        // Switching to local file keeps networkStatus idle
         await vm.openFile(url: srcMP4)
         await Self.waitUntilLoaded(vm)
         XCTAssertEqual(vm.networkStatus, .idle)
+
+        // Verify databaseStartupError surfaces clearly on PlayerViewModel
+        let errVM = PlayerViewModel(engine: LibmpvPlaybackEngine(), database: nil, databaseURL: nil, databaseStartupError: "Simulated startup failure")
+        XCTAssertEqual(errVM.persistenceWarningBanner, "Simulated startup failure")
+        await errVM.shutdown()
+
+        // Verify cancelled library scan cannot write stale records into restored database
+        let restoreWatchDir = dir.appendingPathComponent("RestoreWatch", isDirectory: true)
+        try FileManager.default.createDirectory(at: restoreWatchDir, withIntermediateDirectories: true)
+        let backupSnapURL = dir.appendingPathComponent("clean_pre_scan.mvpbak")
+        _ = try vm.createDatabaseBackup(at: backupSnapURL)
+        try FileManager.default.copyItem(at: srcMP4, to: restoreWatchDir.appendingPathComponent("LateScan.mp4"))
+        vm.addWatchedFolder(url: restoreWatchDir)
+        _ = try await vm.restoreDatabaseBackup(from: backupSnapURL)
+        await Self.pump(0.4)
+        let itemsAfterRestore = try XCTUnwrap(vm.database?.fetchLibraryItemSummaries(filter: .all))
+        XCTAssertFalse(itemsAfterRestore.contains(where: { $0.primaryLocation?.urlString.hasSuffix("/LateScan.mp4") == true }))
 
         // 6. Controlled self-signed HTTPS server must be REJECTED by tls-verify=yes
         let certURL = dir.appendingPathComponent("cert.pem")

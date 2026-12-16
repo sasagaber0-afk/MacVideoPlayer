@@ -20,7 +20,7 @@ extension PlayerViewModel {
         }
 
         if let url,
-           let saved = try? database?.fetchVideoSubtitleStyle(mediaKey: url.absoluteString) {
+           let saved = try? database?.fetchVideoSubtitleStyle(mediaKey: NetworkURLValidator.persistentSafeURLString(for: url)) {
             activeSubtitlePresetID = saved.presetID
             subtitleStyle = saved.style
             secondarySubtitlePosition = saved.secondaryVerticalPos

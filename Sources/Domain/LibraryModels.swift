@@ -193,6 +193,7 @@ public struct LibraryScanProgress: Sendable, Equatable {
     public var discoveredMedia: Int
     public var updatedMedia: Int
     public var offlineMarked: Int
+    public var needsReviewCount: Int
     public var wasCancelled: Bool
     public var lastError: String?
 
@@ -206,6 +207,7 @@ public struct LibraryScanProgress: Sendable, Equatable {
         discoveredMedia: Int = 0,
         updatedMedia: Int = 0,
         offlineMarked: Int = 0,
+        needsReviewCount: Int = 0,
         wasCancelled: Bool = false,
         lastError: String? = nil
     ) {
@@ -216,6 +218,7 @@ public struct LibraryScanProgress: Sendable, Equatable {
         self.discoveredMedia = discoveredMedia
         self.updatedMedia = updatedMedia
         self.offlineMarked = offlineMarked
+        self.needsReviewCount = needsReviewCount
         self.wasCancelled = wasCancelled
         self.lastError = lastError
     }

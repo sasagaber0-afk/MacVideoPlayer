@@ -65,9 +65,27 @@ public enum NetworkStreamValidationError: LocalizedError, Sendable, Equatable {
     }
 }
 
+public struct PersistedRemoteURL: Sendable, Equatable {
+    public let urlString: String
+    public let displayTitle: String
+    public let requiresReauthorization: Bool
+
+    public init(urlString: String, displayTitle: String, requiresReauthorization: Bool) {
+        self.urlString = urlString
+        self.displayTitle = displayTitle
+        self.requiresReauthorization = requiresReauthorization
+    }
+}
+
 public enum NetworkURLValidator {
-    private static let sensitiveQueryKeys: Set<String> = [
-        "token", "sig", "signature", "key", "auth", "password", "secret", "access_token", "apikey", "api_key"
+    private static let sensitivePathKeywords: Set<String> = [
+        "token", "auth", "key", "secret", "sig", "signature", "session",
+        "ticket", "bearer", "jwt", "apikey", "api_key", "access_token",
+        "credential", "credentials"
+    ]
+
+    private static let mediaFilenameExtensions: Set<String> = [
+        "mp4", "m4v", "mov", "mkv", "webm", "avi", "ts", "m2ts", "m3u8", "mpd", "mp3", "aac", "srt", "vtt", "ass"
     ]
 
     public static func validate(_ rawInput: String) -> Result<ValidatedStreamURL, NetworkStreamValidationError> {
@@ -123,10 +141,7 @@ public enum NetworkURLValidator {
     }
 
     public static func sanitize(_ url: URL) -> String {
-        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            return url.lastPathComponent
-        }
-        return sanitize(components: components)
+        persistentRepresentation(for: url).displayTitle
     }
 
     public static func containsSensitiveCredentials(_ url: URL) -> Bool {
@@ -137,32 +152,120 @@ public enum NetworkURLValidator {
         if components.user != nil || components.password != nil {
             return true
         }
-        if let items = components.queryItems {
-            return items.contains { sensitiveQueryKeys.contains($0.name.lowercased()) }
+        if let query = components.percentEncodedQuery, !query.isEmpty {
+            return true
         }
-        return false
+        if let items = components.queryItems, !items.isEmpty {
+            return true
+        }
+        if let fragment = components.percentEncodedFragment, !fragment.isEmpty {
+            return true
+        }
+        return hasSensitivePathSegment(in: components.path)
     }
 
     public static func persistentSafeURLString(for url: URL) -> String {
+        persistentRepresentation(for: url).urlString
+    }
+
+    public static func persistentRepresentation(for url: URL) -> PersistedRemoteURL {
         if url.isFileURL {
-            return url.standardizedFileURL.absoluteString
+            return PersistedRemoteURL(
+                urlString: url.standardizedFileURL.absoluteString,
+                displayTitle: url.lastPathComponent,
+                requiresReauthorization: false
+            )
         }
-        return sanitize(url)
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            let fallback = url.host ?? url.lastPathComponent
+            return PersistedRemoteURL(urlString: fallback, displayTitle: fallback, requiresReauthorization: true)
+        }
+        let hadSensitive = containsSensitiveCredentials(url)
+        let safe = sanitize(components: components)
+        return PersistedRemoteURL(
+            urlString: safe,
+            displayTitle: safe,
+            requiresReauthorization: hadSensitive
+        )
+    }
+
+    public static func isNonReplayablePersistedURL(_ url: URL) -> Bool {
+        guard !url.isFileURL else { return false }
+        let s = url.absoluteString
+        if s.contains("REDACTED") || s.contains("[redacted]") || s.contains("%5Bredacted%5D") {
+            return true
+        }
+        let segments = url.pathComponents.map { $0.lowercased() }
+        return segments.contains("redacted")
     }
 
     private static func sanitize(components: URLComponents) -> String {
         var copy = components
         copy.user = nil
         copy.password = nil
-        if let items = copy.queryItems, !items.isEmpty {
-            copy.queryItems = items.map { item in
-                if sensitiveQueryKeys.contains(item.name.lowercased()) {
-                    return URLQueryItem(name: item.name, value: "REDACTED")
-                }
-                return item
+        copy.queryItems = nil
+        copy.percentEncodedQuery = nil
+        copy.fragment = nil
+        copy.percentEncodedFragment = nil
+        copy.path = redactSensitivePathSegments(in: components.path)
+        return copy.string ?? (components.host ?? "stream")
+    }
+
+    private static func hasSensitivePathSegment(in path: String) -> Bool {
+        let segments = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        for (idx, seg) in segments.enumerated() {
+            if isSensitiveSegment(seg, previousSegment: idx > 0 ? segments[idx - 1] : nil) {
+                return true
             }
         }
-        return copy.string ?? (components.host ?? "stream")
+        return false
+    }
+
+    private static func redactSensitivePathSegments(in path: String) -> String {
+        guard !path.isEmpty else { return path }
+        let leadingSlash = path.hasPrefix("/") ? "/" : ""
+        let trailingSlash = path.count > 1 && path.hasSuffix("/") ? "/" : ""
+        let segments = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        var out: [String] = []
+        out.reserveCapacity(segments.count)
+        for (idx, seg) in segments.enumerated() {
+            let prev = idx > 0 ? segments[idx - 1] : nil
+            if isSensitiveSegment(seg, previousSegment: prev) {
+                out.append("redacted")
+            } else {
+                out.append(seg)
+            }
+        }
+        if out.isEmpty {
+            return leadingSlash
+        }
+        return leadingSlash + out.joined(separator: "/") + trailingSlash
+    }
+
+    private static func isSensitiveSegment(_ segment: String, previousSegment: String?) -> Bool {
+        let lower = segment.lowercased()
+        if lower == "[redacted]" || lower == "redacted" {
+            return true
+        }
+        if let prev = previousSegment?.lowercased(), sensitivePathKeywords.contains(prev) {
+            return true
+        }
+        // JWT-like 3-part dot-separated token
+        let dotParts = segment.split(separator: ".", omittingEmptySubsequences: false)
+        if dotParts.count == 3, segment.count >= 20, dotParts.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") } }) {
+            return true
+        }
+        // Opaque token-like path segments (e.g. long mixed-char secrets) without known media extensions
+        let ext = (segment as NSString).pathExtension.lowercased()
+        if !mediaFilenameExtensions.contains(ext), segment.count >= 24 {
+            let hasLetter = segment.contains(where: { $0.isLetter })
+            let hasDigit = segment.contains(where: { $0.isNumber })
+            let isTokenChars = segment.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == "~") }
+            if hasLetter && hasDigit && isTokenChars {
+                return true
+            }
+        }
+        return false
     }
 }
 

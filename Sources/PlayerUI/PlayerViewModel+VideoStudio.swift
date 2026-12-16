@@ -34,7 +34,7 @@ extension PlayerViewModel {
         switch zoomPersistencePolicy {
         case .resetOnNewVideo:
             if let url,
-               let perVideo = try? database?.fetchVideoStudioPreference(mediaKey: url.absoluteString) {
+               let perVideo = try? database?.fetchVideoStudioPreference(mediaKey: NetworkURLValidator.persistentSafeURLString(for: url)) {
                 resolvedPresetID = perVideo.presetID
                 resolvedState = perVideo.state
             } else {
@@ -46,7 +46,7 @@ extension PlayerViewModel {
             resolvedState.transform.pan = PanState()
         case .perVideo:
             if let url,
-               let perVideo = try? database?.fetchVideoStudioPreference(mediaKey: url.absoluteString) {
+               let perVideo = try? database?.fetchVideoStudioPreference(mediaKey: NetworkURLValidator.persistentSafeURLString(for: url)) {
                 resolvedPresetID = perVideo.presetID
                 resolvedState = perVideo.state
             } else {

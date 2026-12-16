@@ -944,7 +944,7 @@ extension PlayerViewModel {
         let manifest = try DatabaseBackupService.createBackup(
             from: database,
             destinationBundleURL: destinationBundleURL,
-            appVersion: "1.0.0-rc2"
+            appVersion: "1.0.0-rc3"
         )
         showHUD(symbol: "externaldrive.badge.checkmark", text: "Backup saved (.mvpbak)")
         return manifest
@@ -962,7 +962,9 @@ extension PlayerViewModel {
         _ = try DatabaseBackupService.validateBackup(at: bundleURL)
 
         // Cancel all DB-dependent background tasks & release active DB references before atomic replacement.
+        let pendingLibraryScan = libraryScanTask
         cancelLibraryScan()
+        await pendingLibraryScan?.value
         libraryPosterTasks.values.forEach { $0.cancel() }
         libraryPosterTasks.removeAll()
         transcriptSearchTask?.cancel()

@@ -27,8 +27,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return args[idx + 1]
         }()
         let dbURL = (cliDBPath ?? envDBPath).map { URL(fileURLWithPath: $0) } ?? AppDatabase.defaultDatabaseURL
-        let db = try? AppDatabase.openOnDisk(at: dbURL)
-        self.viewModel = PlayerViewModel(engine: LibmpvPlaybackEngine(), database: db, databaseURL: dbURL)
+        var db: AppDatabase?
+        var dbStartupError: String?
+        do {
+            db = try AppDatabase.openOnDisk(at: dbURL)
+        } catch {
+            dbStartupError = "Database startup failed: \(error.localizedDescription)"
+        }
+        self.viewModel = PlayerViewModel(
+            engine: LibmpvPlaybackEngine(),
+            database: db,
+            databaseURL: dbURL,
+            databaseStartupError: dbStartupError
+        )
         super.init()
     }
 
@@ -576,6 +587,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 viewModel.isLibraryPresented = true
                 viewModel.refreshLibrary()
+                let visibleItems = Array(viewModel.libraryItems.prefix(12))
+                for summary in visibleItems {
+                    viewModel.loadLibraryPosterIfNeeded(for: summary)
+                }
+                let expectedMP4Count = visibleItems.filter {
+                    $0.availabilityState == .available && ($0.primaryLocation?.urlString.lowercased().hasSuffix(".mp4") == true)
+                }.count
+                if expectedMP4Count > 0 {
+                    let thumbDeadline = Date().addingTimeInterval(3.5)
+                    while Date() < thumbDeadline {
+                        let readyCount = visibleItems.filter { viewModel.libraryPosterCache[$0.id] != nil }.count
+                        if readyCount >= expectedMP4Count {
+                            break
+                        }
+                        try? await Task.sleep(for: .milliseconds(100))
+                    }
+                }
             }
             if let subPresetID,
                let preset = viewModel.subtitlePresets.first(where: { $0.id == subPresetID }) {

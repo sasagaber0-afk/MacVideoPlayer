@@ -86,6 +86,22 @@ public enum DatabaseBackupService {
         public var stagedPayloadPath: String
         public var expectedRestoredSHA256: String
         public var startedAt: Date
+
+        public init(
+            phase: RestoreJournalPhase,
+            targetDatabasePath: String,
+            recoverySnapshotPath: String,
+            stagedPayloadPath: String,
+            expectedRestoredSHA256: String,
+            startedAt: Date
+        ) {
+            self.phase = phase
+            self.targetDatabasePath = targetDatabasePath
+            self.recoverySnapshotPath = recoverySnapshotPath
+            self.stagedPayloadPath = stagedPayloadPath
+            self.expectedRestoredSHA256 = expectedRestoredSHA256
+            self.startedAt = startedAt
+        }
     }
 
     public enum InterruptedRestoreRecoveryReport: Sendable, Equatable {
@@ -113,7 +129,7 @@ public enum DatabaseBackupService {
 
     public static let bundleExtension = "mvpbak"
     public static let supportedFormatVersion = 1
-    public static let maxSupportedSchemaMigrations = 11
+    public static let maxSupportedSchemaMigrations = 12
 
     @discardableResult
     public static func createBackup(
@@ -296,7 +312,8 @@ public enum DatabaseBackupService {
                     targetDatabaseURL: targetDatabaseURL,
                     recoveryURL: effectiveRecovery,
                     stagingURL: stagingURL,
-                    journalURL: journalURL
+                    journalURL: journalURL,
+                    interruptedPhase: journal.phase
                 )
             } catch let rollbackError {
                 throw DatabaseBackupError.restoreAndRollbackFailed(
@@ -341,7 +358,8 @@ public enum DatabaseBackupService {
             targetDatabaseURL: targetDatabaseURL,
             recoveryURL: recoveryURL,
             stagingURL: stagingURL,
-            journalURL: journalURL
+            journalURL: journalURL,
+            interruptedPhase: journal.phase
         )
         return .restoredPreviousDatabase(
             recoveryPath: journal.recoverySnapshotPath,
@@ -353,16 +371,31 @@ public enum DatabaseBackupService {
         targetDatabaseURL: URL,
         recoveryURL: URL,
         stagingURL: URL,
-        journalURL: URL
+        journalURL: URL,
+        interruptedPhase: RestoreJournalPhase
     ) throws {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: recoveryURL.path) else {
-            if !fm.fileExists(atPath: targetDatabaseURL.path) {
-                throw DatabaseBackupError.missingDatabasePayload
+        let recoveryExists = fm.fileExists(atPath: recoveryURL.path)
+        let recoveryValid = recoveryExists && verifySQLiteIntegrityReadOnly(at: recoveryURL)
+
+        guard recoveryValid else {
+            // If interrupted before target replacement began and the existing target is verified intact,
+            // it is safe to clean up staging/journal. Otherwise preserve the journal and any valid target
+            // without claiming rollback succeeded.
+            if interruptedPhase == .preparing,
+               fm.fileExists(atPath: targetDatabaseURL.path),
+               verifySQLiteIntegrityReadOnly(at: targetDatabaseURL) {
+                removeSQLiteWithSidecars(at: stagingURL)
+                try? fm.removeItem(at: journalURL)
+                return
             }
-            removeSQLiteWithSidecars(at: stagingURL)
-            try? fm.removeItem(at: journalURL)
-            return
+            let detail = recoveryExists
+                ? "Recovery snapshot failed integrity verification."
+                : "Recovery snapshot is missing."
+            throw DatabaseBackupError.restoreAndRollbackFailed(
+                originalError: "Interrupted during \(interruptedPhase.rawValue)",
+                rollbackError: detail
+            )
         }
 
         removeSQLiteWithSidecars(at: targetDatabaseURL)

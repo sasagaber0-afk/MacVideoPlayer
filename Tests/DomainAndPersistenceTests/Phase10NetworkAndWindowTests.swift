@@ -17,7 +17,8 @@ final class Phase10NetworkAndWindowTests: XCTestCase {
             XCTAssertTrue(https.usesTLS)
             XCTAssertFalse(https.sanitizedDisplayString.contains("secretpass"))
             XCTAssertFalse(https.sanitizedDisplayString.contains("xyz123"))
-            XCTAssertTrue(https.sanitizedDisplayString.contains("REDACTED"))
+            XCTAssertEqual(https.sanitizedDisplayString, "https://cdn.example.edu/video.mp4")
+            XCTAssertTrue(NetworkURLValidator.persistentRepresentation(for: https.url).requiresReauthorization)
         } else {
             XCTFail("Expected HTTPS URL to validate")
         }

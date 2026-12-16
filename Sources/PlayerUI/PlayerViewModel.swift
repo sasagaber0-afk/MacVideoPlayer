@@ -176,7 +176,12 @@ public final class PlayerViewModel: ObservableObject {
     public static let playlistExtensions: Set<String> = ["m3u", "m3u8"]
     public static let subtitleExtensions: Set<String> = ["srt", "vtt", "ass", "ssa"]
 
-    public init(engine: any PlaybackEngine, database: AppDatabase? = nil, databaseURL: URL? = nil) {
+    public init(
+        engine: any PlaybackEngine,
+        database: AppDatabase? = nil,
+        databaseURL: URL? = nil,
+        databaseStartupError: String? = nil
+    ) {
         self.engine = engine
         self.database = database
         self.databaseURL = databaseURL
@@ -201,7 +206,10 @@ public final class PlayerViewModel: ObservableObject {
             self.playbackProfiles = profiles
         }
         self.shortcutConflicts = ShortcutConflictDetector.conflicts(in: self.preferences.customShortcuts)
-        if let recovery = database?.interruptedRestoreRecovery {
+        if let databaseStartupError {
+            self.persistenceWarningBanner = databaseStartupError
+            self.lastErrorBanner = databaseStartupError
+        } else if let recovery = database?.interruptedRestoreRecovery {
             self.persistenceWarningBanner = recovery.userMessage
         }
     }
@@ -247,6 +255,25 @@ public final class PlayerViewModel: ObservableObject {
     }
 
     // MARK: - Opening, Queues & Playlists
+
+    public func openRecentSession(_ record: RecentMediaSessionRecord) async {
+        guard let url = URL(string: record.urlString) else {
+            lastErrorBanner = "Invalid recent media URL."
+            return
+        }
+        if record.requiresReauthorization || NetworkURLValidator.isNonReplayablePersistedURL(url) {
+            networkStatus = .failed("Credentials were removed for privacy — re-enter an authorized stream URL to play.")
+            lastErrorBanner = "Credentials were removed from this recent stream URL for privacy. Re-enter an authorized stream URL to play."
+            isOpenURLSheetPresented = true
+            notifyUserActivity(showControls: true)
+            return
+        }
+        if url.isFileURL {
+            await openFile(url: url)
+        } else {
+            await openNetworkStream(url.absoluteString)
+        }
+    }
 
     public func openFile(url: URL) async {
         await openFiles(urls: [url], replaceQueue: true)
@@ -368,7 +395,7 @@ public final class PlayerViewModel: ObservableObject {
 
         flushStudyStateBeforeMediaSwitch()
 
-        if !url.isFileURL && url.absoluteString.contains("REDACTED") {
+        if !url.isFileURL && NetworkURLValidator.isNonReplayablePersistedURL(url) {
             networkStatus = .failed("Credentials were removed for privacy — re-enter an authorized stream URL to play.")
             lastErrorBanner = "Credentials were removed from this recent stream URL for privacy. Re-enter an authorized stream URL to play."
             isOpenURLSheetPresented = true
@@ -467,9 +494,6 @@ public final class PlayerViewModel: ObservableObject {
         do {
             try await session.load(media: descriptor)
             guard loadGeneration == activeLoadGeneration else { return }
-            if !url.isFileURL {
-                networkStatus = .streaming
-            }
             try? await session.setPlaybackRate(preferences.preferredPlaybackSpeed)
             try? await session.setPitchPreservation(preferences.preservePitch)
             if preferences.rememberVolume {
@@ -511,7 +535,8 @@ public final class PlayerViewModel: ObservableObject {
                 // While awaiting explicit user resolution (.possibleRelink / .replacedAtPath / .ambiguousMatch),
                 // do not attach any prior path-keyed track, video studio, or audio studio preferences.
                 await syncStateFromSession()
-                trackDraft = MediaTrackPreference(mediaKey: "pending:\(url.absoluteString)", fileSize: Self.fileSize(of: url))
+                let safePendingKey = NetworkURLValidator.persistentSafeURLString(for: url)
+                trackDraft = MediaTrackPreference(mediaKey: "pending:\(safePendingKey)", fileSize: Self.fileSize(of: url))
                 await loadVideoStudioState(for: nil)
                 await loadAudioStudioState(for: nil)
                 guard loadGeneration == activeLoadGeneration else { return }
@@ -525,15 +550,15 @@ public final class PlayerViewModel: ObservableObject {
             guard loadGeneration == activeLoadGeneration else { return }
 
             currentMediaPlayStartAt = Date()
-            let safeURLString = NetworkURLValidator.persistentSafeURLString(for: url)
-            let safeTitle = url.isFileURL ? descriptor.title : NetworkURLValidator.sanitize(url)
+            let persisted = NetworkURLValidator.persistentRepresentation(for: url)
             let record = RecentMediaSessionRecord(
-                urlString: safeURLString,
-                title: safeTitle,
+                urlString: persisted.urlString,
+                title: url.isFileURL ? descriptor.title : persisted.displayTitle,
                 lastPositionSeconds: 0,
                 durationSeconds: auxiliaryInfo?.durationSeconds ?? 0,
                 lastOpenedAt: Date(),
-                securityBookmarkData: bookmark
+                securityBookmarkData: bookmark,
+                requiresReauthorization: persisted.requiresReauthorization
             )
             do {
                 try database?.upsertRecentSession(record)
@@ -1121,15 +1146,15 @@ public final class PlayerViewModel: ObservableObject {
         lastPositionPersistUptime = now
         let pos = state.status == .ended ? 0 : StudyTimestampValidator.sanitize(state.currentTime)
         let dur = StudyTimestampValidator.sanitize(state.duration)
-        let safeURLString = NetworkURLValidator.persistentSafeURLString(for: media.url)
-        let safeTitle = media.url.isFileURL ? media.title : NetworkURLValidator.sanitize(media.url)
+        let persisted = NetworkURLValidator.persistentRepresentation(for: media.url)
         let record = RecentMediaSessionRecord(
-            urlString: safeURLString,
-            title: safeTitle,
+            urlString: persisted.urlString,
+            title: media.url.isFileURL ? media.title : persisted.displayTitle,
             lastPositionSeconds: pos,
             durationSeconds: dur,
             lastOpenedAt: Date(),
-            securityBookmarkData: activeSecurityAccess?.makeBookmarkData()
+            securityBookmarkData: activeSecurityAccess?.makeBookmarkData(),
+            requiresReauthorization: persisted.requiresReauthorization
         )
         do {
             try database?.upsertRecentSession(record)
@@ -1174,7 +1199,9 @@ public final class PlayerViewModel: ObservableObject {
                     self.state = newState
                     self.recordWatchedPlaybackTick(newState: newState)
                     self.updateActiveTranscriptSegment(forMediaTime: newState.currentTime)
-                    if newState.media?.url.isFileURL == false {
+                    if let streamURL = newState.media?.url,
+                       !streamURL.isFileURL,
+                       streamURL == self.lastRequestedStreamURL {
                         switch newState.status {
                         case .loading:
                             if !self.networkStatus.isBusy {

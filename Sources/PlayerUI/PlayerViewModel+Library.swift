@@ -114,6 +114,10 @@ public extension PlayerViewModel {
         libraryScanProgress.wasCancelled = true
     }
 
+    func dismissNeedsReviewBanner() {
+        libraryScanProgress.needsReviewCount = 0
+    }
+
     private func startLibraryScan(folders: [WatchedFolderRecord]) {
         guard let database else { return }
         libraryScanGeneration &+= 1
@@ -127,17 +131,23 @@ public extension PlayerViewModel {
             var totalDiscovered = 0
             var totalUpdated = 0
             var totalOffline = 0
+            var totalNeedsReview = 0
             var cancelled = false
             var lastScanError: String?
 
             let existing = (try? database.fetchLibraryItemSummaries(filter: .all, limit: 10_000)) ?? []
-            var knownByPath: [String: (fileSize: Int64, modifiedAt: Date?)] = [:]
+            var knownByPath: [String: KnownLibraryScanEntry] = [:]
             for item in existing {
                 if let urlStr = item.primaryLocation?.urlString,
                    let url = URL(string: urlStr),
                    url.isFileURL,
                    let size = item.mediaItem.fileSizeBytes {
-                    knownByPath[url.path] = (size, item.mediaItem.modifiedAt)
+                    knownByPath[url.path] = KnownLibraryScanEntry(
+                        fileSize: size,
+                        modifiedAt: item.mediaItem.modifiedAt,
+                        fileResourceIDHash: item.primaryLocation?.fileResourceIDHash,
+                        isAvailable: item.availabilityState == .available
+                    )
                 }
             }
 
@@ -169,22 +179,30 @@ public extension PlayerViewModel {
                         knownEntriesByPath: knownByPath,
                         batchSize: 20
                     ) { batch, folderScannedCount in
+                        let shouldMutate = await MainActor.run { [weak self] in
+                            guard let self else { return false }
+                            return !Task.isCancelled && self.libraryScanGeneration == scanGen && self.database === database
+                        }
+                        guard shouldMutate else { return }
                         let payload = batch.map { ($0.url, $0.sample, Data?.none) }
                         var discoveredDelta = 0
                         var updatedDelta = 0
+                        var needsReviewDelta = 0
                         var batchError: String?
                         do {
                             let stats = try database.ingestScannedFiles(payload)
                             discoveredDelta = stats.discovered
                             updatedDelta = stats.updated
+                            needsReviewDelta = stats.needsReview
                         } catch {
                             batchError = "Library ingestion error: \(error.localizedDescription)"
                         }
                         await MainActor.run { [weak self] in
-                            guard let self, self.libraryScanGeneration == scanGen else { return }
+                            guard let self, !Task.isCancelled, self.libraryScanGeneration == scanGen, self.database === database else { return }
                             self.libraryScanProgress.scannedFiles = baseScanned + folderScannedCount
                             self.libraryScanProgress.discoveredMedia += discoveredDelta
                             self.libraryScanProgress.updatedMedia += updatedDelta
+                            self.libraryScanProgress.needsReviewCount += needsReviewDelta
                             if let batchError {
                                 self.libraryScanProgress.lastError = batchError
                                 self.persistenceWarningBanner = batchError
@@ -193,10 +211,15 @@ public extension PlayerViewModel {
                         }
                     }
 
-                    guard self.libraryScanGeneration == scanGen else { return }
+                    let stillValid = await MainActor.run { [weak self] in
+                        guard let self else { return false }
+                        return !Task.isCancelled && self.libraryScanGeneration == scanGen && self.database === database
+                    }
+                    guard stillValid else { return }
                     totalScanned += result.scannedFiles
                     totalDiscovered = self.libraryScanProgress.discoveredMedia
                     totalUpdated = self.libraryScanProgress.updatedMedia
+                    totalNeedsReview = self.libraryScanProgress.needsReviewCount
                     if result.wasCancelled {
                         cancelled = true
                         break
@@ -229,6 +252,7 @@ public extension PlayerViewModel {
                     discoveredMedia: totalDiscovered,
                     updatedMedia: totalUpdated,
                     offlineMarked: totalOffline,
+                    needsReviewCount: totalNeedsReview,
                     wasCancelled: cancelled,
                     lastError: lastScanError ?? self.libraryScanProgress.lastError
                 )

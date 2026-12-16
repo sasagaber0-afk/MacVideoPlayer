@@ -23,7 +23,7 @@ extension PlayerViewModel {
         var resolvedState: AudioProcessingState
 
         if let url,
-           let perVideo = try? database?.fetchAudioStudioPreference(mediaKey: url.absoluteString) {
+           let perVideo = try? database?.fetchAudioStudioPreference(mediaKey: NetworkURLValidator.persistentSafeURLString(for: url)) {
             resolvedPresetID = perVideo.presetID
             resolvedState = perVideo.state
         } else if let profile = try? database?.loadProfileAudioStudioState() {

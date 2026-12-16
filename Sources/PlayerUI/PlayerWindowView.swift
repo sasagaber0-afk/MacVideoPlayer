@@ -633,30 +633,32 @@ public struct PlayerWindowView: View {
 
                     VStack(spacing: 2) {
                         ForEach(viewModel.recentSessions.prefix(4), id: \.id) { rec in
-                            if let url = URL(string: rec.urlString), url.isFileURL {
-                                Button {
-                                    Task { await viewModel.openFile(url: url) }
-                                } label: {
-                                    HStack {
-                                        Image(systemName: "clock")
-                                            .font(.caption)
+                            Button {
+                                Task { await viewModel.openRecentSession(rec) }
+                            } label: {
+                                HStack {
+                                    Image(systemName: rec.requiresReauthorization ? "lock.fill" : "clock")
+                                        .font(.caption)
+                                        .foregroundStyle(rec.requiresReauthorization ? .orange : .secondary)
+                                    Text(rec.title)
+                                        .font(MVPDesignTokens.Typography.caption)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    if rec.requiresReauthorization {
+                                        Text("Re-auth")
+                                            .font(.caption2)
+                                            .foregroundStyle(.orange)
+                                    } else if rec.lastPositionSeconds >= 5 {
+                                        Text(TimecodeFormatter.format(rec.lastPositionSeconds))
+                                            .font(.caption2.monospacedDigit())
                                             .foregroundStyle(.secondary)
-                                        Text(rec.title)
-                                            .font(MVPDesignTokens.Typography.caption)
-                                            .lineLimit(1)
-                                        Spacer()
-                                        if rec.lastPositionSeconds >= 5 {
-                                            Text(TimecodeFormatter.format(rec.lastPositionSeconds))
-                                                .font(.caption2.monospacedDigit())
-                                                .foregroundStyle(.secondary)
-                                        }
                                     }
-                                    .padding(.horizontal, MVPDesignTokens.Spacing.sm)
-                                    .padding(.vertical, 5)
-                                    .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
+                                .padding(.horizontal, MVPDesignTokens.Spacing.sm)
+                                .padding(.vertical, 5)
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
                         }
                     }
                     .padding(MVPDesignTokens.Spacing.xs)

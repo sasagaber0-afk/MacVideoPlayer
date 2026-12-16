@@ -24,6 +24,13 @@ public enum MediaFingerprintService {
         }.value
     }
 
+    public static func resourceIdentifierHash(for resourceIdentifier: Any) -> String {
+        if let archiveData = try? NSKeyedArchiver.archivedData(withRootObject: resourceIdentifier, requiringSecureCoding: false) {
+            return sha256Hex(archiveData)
+        }
+        return sha256Hex(Data(String(describing: resourceIdentifier).utf8))
+    }
+
     public static func computeSyncSample(url: URL) throws -> MediaFingerprintSample {
         let resolvedURL = url.resolvingSymlinksInPath().standardizedFileURL
         guard FileManager.default.isReadableFile(atPath: resolvedURL.path) else {
@@ -44,11 +51,7 @@ public enum MediaFingerprintService {
 
         var resourceIDHash: String?
         if let resID = values.fileResourceIdentifier {
-            if let archiveData = try? NSKeyedArchiver.archivedData(withRootObject: resID, requiringSecureCoding: false) {
-                resourceIDHash = sha256Hex(archiveData)
-            } else {
-                resourceIDHash = sha256Hex(Data(String(describing: resID).utf8))
-            }
+            resourceIDHash = resourceIdentifierHash(for: resID)
         }
 
         let handle = try FileHandle(forReadingFrom: resolvedURL)

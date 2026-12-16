@@ -253,6 +253,9 @@ public struct MediaLibraryView: View {
             if viewModel.libraryScanProgress.isScanning {
                 scanProgressBanner
                 Divider()
+            } else if viewModel.libraryScanProgress.needsReviewCount > 0 {
+                needsReviewBanner
+                Divider()
             }
 
             if viewModel.libraryFilter == .duplicates && viewModel.librarySelectedCollectionID == nil {
@@ -347,6 +350,25 @@ public struct MediaLibraryView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
         .background(Color.accentColor.opacity(0.1))
+    }
+
+    private var needsReviewBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Text("\(viewModel.libraryScanProgress.needsReviewCount) changed or candidate-matched file(s) were kept isolated to protect existing study data. Open a file to review or relink.")
+                .font(.caption)
+                .lineLimit(2)
+            Spacer()
+            Button("Dismiss") {
+                viewModel.dismissNeedsReviewBanner()
+            }
+            .controlSize(.small)
+            .accessibilityIdentifier("library.dismissNeedsReviewButton")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(Color.orange.opacity(0.12))
     }
 
     private var gridContent: some View {

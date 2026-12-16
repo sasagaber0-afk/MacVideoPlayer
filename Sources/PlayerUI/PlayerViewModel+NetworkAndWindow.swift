@@ -26,17 +26,28 @@ public extension PlayerViewModel {
         networkRetryTask?.cancel()
         networkRetryTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            for attempt in 1...max(1, maxAttempts) {
+            let totalAttempts = max(1, maxAttempts)
+            for attempt in 1...totalAttempts {
                 guard !Task.isCancelled, self.lastRequestedStreamURL == targetURL else { return }
-                self.networkStatus = .reconnecting(attempt: attempt, maxAttempts: maxAttempts)
+                self.networkStatus = .reconnecting(attempt: attempt, maxAttempts: totalAttempts)
                 await self.openFiles(urls: [targetURL], replaceQueue: true)
+                _ = await self.session?.waitUntilMediaReady(timeout: 6)
                 guard !Task.isCancelled, self.lastRequestedStreamURL == targetURL else { return }
                 if case .streaming = self.networkStatus {
                     return
                 }
-                if attempt < maxAttempts {
+                if self.state.media?.url == targetURL,
+                   self.state.duration > 0,
+                   (self.state.status == .playing || self.state.status == .paused) {
+                    self.networkStatus = .streaming
+                    return
+                }
+                if attempt < totalAttempts {
                     try? await Task.sleep(for: .milliseconds(400 * attempt))
                 }
+            }
+            if !Task.isCancelled, self.lastRequestedStreamURL == targetURL {
+                self.networkStatus = .failed("Unable to reconnect to stream after \(totalAttempts) attempt(s).")
             }
         }
         await networkRetryTask?.value
@@ -45,6 +56,7 @@ public extension PlayerViewModel {
     func cancelNetworkStream() async {
         networkRetryTask?.cancel()
         networkRetryTask = nil
+        lastRequestedStreamURL = nil
         activeLoadGeneration &+= 1
         await stopPlayback()
         networkStatus = .idle

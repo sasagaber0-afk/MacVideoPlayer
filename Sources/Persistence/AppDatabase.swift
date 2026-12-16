@@ -12,6 +12,7 @@ public struct RecentMediaSessionRecord: Codable, FetchableRecord, PersistableRec
     public var durationSeconds: Double
     public var lastOpenedAt: Date
     public var securityBookmarkData: Data?
+    public var requiresReauthorization: Bool
 
     public init(
         id: String = UUID().uuidString,
@@ -20,7 +21,8 @@ public struct RecentMediaSessionRecord: Codable, FetchableRecord, PersistableRec
         lastPositionSeconds: Double = 0,
         durationSeconds: Double = 0,
         lastOpenedAt: Date = Date(),
-        securityBookmarkData: Data? = nil
+        securityBookmarkData: Data? = nil,
+        requiresReauthorization: Bool = false
     ) {
         self.id = id
         self.urlString = urlString
@@ -29,6 +31,7 @@ public struct RecentMediaSessionRecord: Codable, FetchableRecord, PersistableRec
         self.durationSeconds = durationSeconds
         self.lastOpenedAt = lastOpenedAt
         self.securityBookmarkData = securityBookmarkData
+        self.requiresReauthorization = requiresReauthorization
     }
 }
 
@@ -789,6 +792,157 @@ public final class AppDatabase: @unchecked Sendable {
             }
         }
 
+        migrator.registerMigration("v12_rc3_privacy_hardening") { db in
+            try db.alter(table: "recent_media_sessions") { t in
+                t.add(column: "requiresReauthorization", .boolean).notNull().defaults(to: false)
+            }
+
+            // Rows left with id IS NULL by legacy v11 INSERT OR REPLACE were redacted by v11; mark requiresReauthorization = 1 and backfill id.
+            try db.execute(
+                sql: "UPDATE recent_media_sessions SET requiresReauthorization = 1, id = lower(hex(randomblob(16))) WHERE id IS NULL OR id = ''"
+            )
+
+            // 1. Sanitize recent_media_sessions with collision handling (keep most recent lastOpenedAt).
+            let recentRows = try Row.fetchAll(
+                db,
+                sql: """
+                SELECT rowid, id, urlString, title, lastPositionSeconds, durationSeconds, lastOpenedAt
+                FROM recent_media_sessions
+                WHERE urlString LIKE 'http://%' OR urlString LIKE 'https://%' OR urlString LIKE 'rtsp://%'
+                ORDER BY lastOpenedAt DESC
+                """
+            )
+            var seenSafeURLs: Set<String> = []
+            for row in recentRows {
+                guard let rowID: Int64 = row["rowid"],
+                      let raw: String = row["urlString"],
+                      let url = URL(string: raw) else { continue }
+                let rep = NetworkURLValidator.persistentRepresentation(for: url)
+                let needsReauth = rep.requiresReauthorization || NetworkURLValidator.isNonReplayablePersistedURL(url)
+                if seenSafeURLs.contains(rep.urlString) {
+                    try db.execute(sql: "DELETE FROM recent_media_sessions WHERE rowid = ?", arguments: [rowID])
+                    continue
+                }
+                seenSafeURLs.insert(rep.urlString)
+                if rep.urlString != raw {
+                    // Delete any pre-existing row that already holds the safe URL with an older timestamp.
+                    try db.execute(
+                        sql: "DELETE FROM recent_media_sessions WHERE urlString = ? AND rowid != ?",
+                        arguments: [rep.urlString, rowID]
+                    )
+                    try db.execute(
+                        sql: """
+                        UPDATE recent_media_sessions
+                        SET urlString = ?, title = ?, securityBookmarkData = NULL, requiresReauthorization = ?
+                        WHERE rowid = ?
+                        """,
+                        arguments: [rep.urlString, rep.displayTitle, needsReauth, rowID]
+                    )
+                } else if needsReauth {
+                    try db.execute(
+                        sql: """
+                        UPDATE recent_media_sessions
+                        SET title = ?, securityBookmarkData = NULL, requiresReauthorization = 1
+                        WHERE rowid = ?
+                        """,
+                        arguments: [rep.displayTitle, rowID]
+                    )
+                }
+            }
+
+            // 2. Sanitize media_locations remote URLs with unique urlString collision handling.
+            let locRows = try Row.fetchAll(
+                db,
+                sql: """
+                SELECT id, urlString
+                FROM media_locations
+                WHERE urlString LIKE 'http://%' OR urlString LIKE 'https://%' OR urlString LIKE 'rtsp://%'
+                ORDER BY lastVerifiedAt DESC
+                """
+            )
+            for row in locRows {
+                guard let id: String = row["id"],
+                      let raw: String = row["urlString"],
+                      let url = URL(string: raw) else { continue }
+                let safe = NetworkURLValidator.persistentSafeURLString(for: url)
+                if safe != raw {
+                    let collision = try Int.fetchOne(
+                        db,
+                        sql: "SELECT COUNT(*) FROM media_locations WHERE urlString = ? AND id != ?",
+                        arguments: [safe, id]
+                    ) ?? 0
+                    if collision > 0 {
+                        try db.execute(sql: "DELETE FROM media_locations WHERE id = ?", arguments: [id])
+                    } else {
+                        try db.execute(
+                            sql: "UPDATE media_locations SET urlString = ?, securityBookmarkData = NULL WHERE id = ?",
+                            arguments: [safe, id]
+                        )
+                    }
+                }
+            }
+
+            // 3. Sanitize remote URL mediaKey entries across Phase 3-5 preference tables.
+            for table in [
+                "media_track_preferences",
+                "video_subtitle_styles",
+                "video_studio_preferences",
+                "audio_studio_preferences"
+            ] {
+                let rows = try Row.fetchAll(
+                    db,
+                    sql: """
+                    SELECT mediaKey
+                    FROM \(table)
+                    WHERE mediaKey LIKE 'http://%' OR mediaKey LIKE 'https://%' OR mediaKey LIKE 'rtsp://%'
+                    ORDER BY updatedAt DESC
+                    """
+                )
+                for row in rows {
+                    guard let rawKey: String = row["mediaKey"],
+                          let url = URL(string: rawKey) else { continue }
+                    let safeKey = NetworkURLValidator.persistentSafeURLString(for: url)
+                    if safeKey != rawKey {
+                        let exists = try Int.fetchOne(
+                            db,
+                            sql: "SELECT COUNT(*) FROM \(table) WHERE mediaKey = ?",
+                            arguments: [safeKey]
+                        ) ?? 0
+                        if exists > 0 {
+                            try db.execute(sql: "DELETE FROM \(table) WHERE mediaKey = ?", arguments: [rawKey])
+                        } else {
+                            try db.execute(
+                                sql: "UPDATE \(table) SET mediaKey = ? WHERE mediaKey = ?",
+                                arguments: [safeKey, rawKey]
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 4. Sanitize remote URL keys in thumbnail_cache_entries if any exist.
+            let thumbRows = try Row.fetchAll(
+                db,
+                sql: """
+                SELECT cacheKey, mediaIdentityKey
+                FROM thumbnail_cache_entries
+                WHERE mediaIdentityKey LIKE 'http://%' OR mediaIdentityKey LIKE 'https://%' OR mediaIdentityKey LIKE 'rtsp://%'
+                """
+            )
+            for row in thumbRows {
+                guard let cacheKey: String = row["cacheKey"],
+                      let rawKey: String = row["mediaIdentityKey"],
+                      let url = URL(string: rawKey) else { continue }
+                let safeKey = NetworkURLValidator.persistentSafeURLString(for: url)
+                if safeKey != rawKey {
+                    try db.execute(
+                        sql: "UPDATE thumbnail_cache_entries SET mediaIdentityKey = ? WHERE cacheKey = ?",
+                        arguments: [safeKey, cacheKey]
+                    )
+                }
+            }
+        }
+
         return migrator
     }
 
@@ -903,19 +1057,47 @@ public final class AppDatabase: @unchecked Sendable {
 
     public func upsertRecentSession(_ record: RecentMediaSessionRecord) throws {
         try dbWriter.write { db in
-            if var existing = try RecentMediaSessionRecord
-                .filter(Column("urlString") == record.urlString)
-                .fetchOne(db) {
-                existing.title = record.title
-                existing.lastPositionSeconds = record.lastPositionSeconds
-                existing.durationSeconds = record.durationSeconds
-                existing.lastOpenedAt = record.lastOpenedAt
-                if let bookmark = record.securityBookmarkData {
-                    existing.securityBookmarkData = bookmark
+            let hasReauthCol = (try? db.columns(in: "recent_media_sessions").contains(where: { $0.name == "requiresReauthorization" })) ?? false
+            if hasReauthCol {
+                if var existing = try RecentMediaSessionRecord
+                    .filter(Column("urlString") == record.urlString)
+                    .fetchOne(db) {
+                    existing.title = record.title
+                    existing.lastPositionSeconds = record.lastPositionSeconds
+                    existing.durationSeconds = record.durationSeconds
+                    existing.lastOpenedAt = record.lastOpenedAt
+                    if let bookmark = record.securityBookmarkData {
+                        existing.securityBookmarkData = bookmark
+                    }
+                    existing.requiresReauthorization = record.requiresReauthorization
+                    try existing.update(db)
+                } else {
+                    try record.insert(db)
                 }
-                try existing.update(db)
             } else {
-                try record.insert(db)
+                // Backward-compatible write for pre-v12 migration test databases.
+                try db.execute(
+                    sql: """
+                    INSERT INTO recent_media_sessions (
+                        id, urlString, title, lastPositionSeconds, durationSeconds, lastOpenedAt, securityBookmarkData
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(urlString) DO UPDATE SET
+                        title = excluded.title,
+                        lastPositionSeconds = excluded.lastPositionSeconds,
+                        durationSeconds = excluded.durationSeconds,
+                        lastOpenedAt = excluded.lastOpenedAt,
+                        securityBookmarkData = COALESCE(excluded.securityBookmarkData, recent_media_sessions.securityBookmarkData)
+                    """,
+                    arguments: [
+                        record.id,
+                        record.urlString,
+                        record.title,
+                        record.lastPositionSeconds,
+                        record.durationSeconds,
+                        record.lastOpenedAt,
+                        record.securityBookmarkData
+                    ]
+                )
             }
         }
     }

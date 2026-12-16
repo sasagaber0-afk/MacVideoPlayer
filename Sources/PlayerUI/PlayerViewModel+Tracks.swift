@@ -21,7 +21,9 @@ extension PlayerViewModel {
         return "Embedded: \(track.menuTitle)"
     }
 
-    var currentMediaKey: String? { state.media?.url.absoluteString }
+    var currentMediaKey: String? {
+        state.media.map { NetworkURLValidator.persistentSafeURLString(for: $0.url) }
+    }
 
     // MARK: - Per-media state lifecycle (called once per media load)
 
@@ -31,7 +33,7 @@ extension PlayerViewModel {
         externalSubtitleSources = [:]
         activeExternalSubtitleID = nil
         trackNotice = nil
-        let key = url.absoluteString
+        let key = NetworkURLValidator.persistentSafeURLString(for: url)
         let size = Self.fileSize(of: url)
         trackDraft = MediaTrackPreference(mediaKey: key, fileSize: size)
 
