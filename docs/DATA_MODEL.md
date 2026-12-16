@@ -139,3 +139,10 @@ erDiagram
 
 - **Sanitization Migration (`v11`):** Strips embedded credentials (`user:password@`) and sensitive query tokens from persisted remote URLs in `recent_media_sessions` and `media_locations`, leaving local `file://` history intact.
 - **Unified Library Identity:** `LibraryRepository.ingestScannedFiles` delegates exclusively to `StudyRepository.resolveIncomingMedia` (`MediaIdentityMatcher.resolve`) and `createMediaItem`/`relinkMediaItem`, eliminating divergent matching rules.
+
+---
+
+## Phase 12B (RC3) Additions — Privacy-Safe Persistence (`v12_rc3_privacy_hardening`)
+
+- **`recent_media_sessions.requiresReauthorization` (`INTEGER NOT NULL DEFAULT 0`):** Explicit persisted flag marking remote URLs whose credentials, query strings, fragments, or sensitive path segments were stripped prior to storage, preventing silent replay.
+- **Migration (`v12`):** Backfills any `id IS NULL` rows left by legacy `v11` replacements, strips all query strings/fragments/userinfo/sensitive path segments across `recent_media_sessions`, `media_locations`, Phase 3–5 per-media preference tables, and `thumbnail_cache_entries` with collision-safe deduplication keeping the most recent row (`maxSupportedSchemaMigrations = 12`).

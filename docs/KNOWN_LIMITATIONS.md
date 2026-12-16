@@ -91,7 +91,8 @@ All limitations observed in Phases 0–4 are recorded honestly without concealme
 
 ---
 
-## 8. Gate 12A Audit Dispositions
+## 8. Gate 12A / Phase 12B (RC3) Audit Dispositions
 
 1. **System-Wide Global Shortcuts (`DEFERRED / BLOCKED`):** Local in-app custom shortcuts, conflict detection, video-surface scroll wheel, and `MPRemoteCommandCenter` media keys are implemented and verified. System-wide global hotkeys while unfocused require an Accessibility hotkey daemon outside the App Sandbox and remain deferred.
-2. **Sanitized Remote Stream Reopen:** Credentials (`user:password@`, `?token=`) are stripped before SQLite persistence; reopening a `REDACTED` recent stream prompts the user to re-enter an authorized URL.
+2. **Privacy-Safe Remote Stream Persistence (`v12`):** Userinfo, query strings (including arbitrary signed tokens), fragments, and sensitive path segments are stripped before SQLite persistence, and `requiresReauthorization` is recorded explicitly; reopening a non-replayable recent stream prompts the user to re-enter an authorized URL. No physical erasure of historical SQLite freelist pages, WAL frames, or old backups is claimed.
+3. **Unattended Long Playback Display Sleep:** During unattended 182s CLI playback, macOS display/App Nap throttled `CAOpenGLLayer` after ~120s (`3377` dropped frames), whereas active 32s Study Workspace and 62s 1080p/4K60 runs showed `0` steady-state frame drops after warmup.

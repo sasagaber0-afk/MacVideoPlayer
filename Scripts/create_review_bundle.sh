@@ -9,7 +9,7 @@ FULL_COMMIT="$(git rev-parse HEAD)"
 BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 OUT_DIR="$ROOT_DIR/ReviewBundles"
 mkdir -p "$OUT_DIR"
-ZIP_PATH="$OUT_DIR/MacVideoPlayer-FINAL-REVIEW-RC2-${SHORT_COMMIT}.zip"
+ZIP_PATH="$OUT_DIR/MacVideoPlayer-FINAL-REVIEW-RC3-${SHORT_COMMIT}.zip"
 rm -f "$ZIP_PATH"
 
 STAGE_DIR="$(mktemp -d /tmp/mvp_review_stage_XXXXXX)"
@@ -40,8 +40,8 @@ for rel in tracked:
     if any(rel.lower().endswith(ext) for ext in excluded_exts):
         continue
     if rel.startswith("docs/PHASE_REPORTS/artifacts/"):
-        # Include Phase 7–12A screenshots for compact size (<15 MB)
-        if not any(rel.startswith(f"docs/PHASE_REPORTS/artifacts/phase-{p}/") for p in ("07", "08", "09", "10", "11", "12a")):
+        # Include Phase 7–12B screenshots for compact size (<15 MB)
+        if not any(rel.startswith(f"docs/PHASE_REPORTS/artifacts/phase-{p}/") for p in ("07", "08", "09", "10", "11", "12a", "12b")):
             continue
     if rel in allowed_exact or rel.startswith(allowed_prefixes):
         if copy_rel(rel):
@@ -62,9 +62,9 @@ write_git("git-commit.txt", ["rev-parse", "HEAD"])
 write_git("git-branch.txt", ["rev-parse", "--abbrev-ref", "HEAD"])
 write_git("git-status.txt", ["status", "--short"])
 write_git("git-log.txt", ["log", "--oneline", "-40"])
-write_git("git-diff-stat-f5aebd4-to-HEAD.txt", ["diff", "--stat", "f5aebd4..HEAD"])
-write_git("git-diff-f5aebd4-to-HEAD.patch", ["diff", "--no-color", "f5aebd4..HEAD", "--", ":!docs/PHASE_REPORTS/artifacts"])
-write_git("git-tests-diff-d2c399f-to-HEAD.patch", ["diff", "--no-color", "d2c399f..HEAD", "--", "Tests/"])
+write_git("git-diff-stat-df992ec-to-HEAD.txt", ["diff", "--stat", "df992ec..HEAD"])
+write_git("git-diff-df992ec-to-HEAD.patch", ["diff", "--no-color", "df992ec..HEAD", "--", ":!docs/PHASE_REPORTS/artifacts"])
+write_git("git-tests-diff-df992ec-to-HEAD.patch", ["diff", "--no-color", "df992ec..HEAD", "--", "Tests/"])
 
 remote_raw = subprocess.run(["git", "-C", root, "remote", "-v"], capture_output=True, text=True).stdout
 remote_sanitized = re.sub(r"https://[^/@]+@", "https://REDACTED@", remote_raw)
@@ -75,7 +75,7 @@ included_files.append("git_evidence/git-remote.txt")
 # 3. Verification evidence from /tmp/macvideoplayer-evidence/phase-07..12
 ev_root = "/tmp/macvideoplayer-evidence"
 missing_evidence = []
-for phase in ("phase-07", "phase-08", "phase-09", "phase-10", "phase-11", "phase-12", "gate-12a"):
+for phase in ("phase-07", "phase-08", "phase-09", "phase-10", "phase-11", "phase-12", "gate-12a", "gate-12b"):
     pdir = os.path.join(ev_root, phase)
     if not os.path.isdir(pdir):
         missing_evidence.append(pdir)
@@ -111,13 +111,13 @@ if secret_hits:
 # 5. Mechanical REVIEW_MANIFEST.txt
 manifest_lines = [
     "PROJECT: MacVideoPlayer",
-    "FINAL_VERSION: v1.0.0-rc2 (Build 14)",
-    f"BASELINE_GATE_12: f5aebd4",
+    "FINAL_VERSION: v1.0.0-rc3 (Build 15)",
+    f"BASELINE_RC2: df992ec",
     f"FINAL_COMMIT: {full_commit} ({short_commit})",
     f"BRANCH: {branch}",
     f"GENERATED_AT: {datetime.datetime.now(datetime.timezone.utc).isoformat()}",
-    "COMPLETED_PHASES: Phase 0..12 + Gate 12A (Technical Gates 0..11 PASS; Gate 12/12A COMPLETE WITH CONDITIONS)",
-    "DELIVERABLES: Dist/MacVideoPlayer.app, Dist/MacVideoPlayer-1.0.0-rc2-arm64.zip, Dist/MacVideoPlayer-1.0.0-rc2-arm64.dmg",
+    "COMPLETED_PHASES: Phase 0..12 + Gate 12A + Phase 12B (Technical Gates 0..11 PASS; Gate 12/12A/12B COMPLETE WITH CONDITIONS)",
+    "DELIVERABLES: Dist/MacVideoPlayer.app, Dist/MacVideoPlayer-1.0.0-rc3-arm64.zip, Dist/MacVideoPlayer-1.0.0-rc3-arm64.dmg",
     "EXCLUDED: .git, .build, Dist/, .app, .dmg, dylibs, corpus/private media, real DBs/backups, credentials, .env, phase-01..06 PNGs",
     f"MISSING_EVIDENCE_DIRS: {missing_evidence if missing_evidence else 'None'}",
     f"SECRET_SCAN: CLEAN (0 hits)",
