@@ -420,6 +420,12 @@ public extension PlayerViewModel {
                     self.activeLibraryPosterCount = max(0, self.activeLibraryPosterCount - 1)
                     if case let .image(data, _, _, _) = res, let image = NSImage(data: data) {
                         self.libraryPosterCache[job.id] = image
+                        self.libraryPosterOrder.removeAll { $0 == job.id }
+                        self.libraryPosterOrder.append(job.id)
+                        while self.libraryPosterOrder.count > 120 {
+                            let evicted = self.libraryPosterOrder.removeFirst()
+                            self.libraryPosterCache.removeValue(forKey: evicted)
+                        }
                     }
                     self.pumpLibraryPosterQueue()
                 }

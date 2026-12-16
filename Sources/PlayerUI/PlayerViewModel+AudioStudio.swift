@@ -38,8 +38,11 @@ extension PlayerViewModel {
         activeAudioPresetID = resolvedPresetID
         audioProcessingState = resolvedState
 
-        await applyAudioProcessingToEngine(resolvedState)
+        let gen = activeLoadGeneration
+        await applyAudioProcessingToEngine(resolvedState, generation: gen)
+        guard gen == activeLoadGeneration, !isShutDown else { return }
         await refreshAudioOutputDevices()
+        guard gen == activeLoadGeneration, !isShutDown else { return }
         if let targetDevice = resolvedState.preferredOutputDeviceID, targetDevice != "auto" {
             await applyPreferredAudioDeviceIfAvailable(targetDevice)
         }
@@ -142,9 +145,7 @@ extension PlayerViewModel {
         target.isPitchPreserved = preferences.preservePitch
         target.preferredOutputDeviceID = audioProcessingState.preferredOutputDeviceID
         audioProcessingState = target
-        Task {
-            await applyAudioProcessingToEngine(target)
-        }
+        enqueueAudioProcessing(target)
         persistCurrentAudioStudioState()
         showHUD(symbol: "waveform", text: "Audio Preset: \(preset.name)")
     }
@@ -197,11 +198,15 @@ extension PlayerViewModel {
         var clean = AudioProcessingState()
         clean.isPitchPreserved = preferences.preservePitch
         audioProcessingState = clean
-        Task {
-            await applyAudioProcessingToEngine(clean)
-            if let session {
+        isAudioStudioDirty = false
+        enqueueAudioProcessing(clean)
+        let gen = activeLoadGeneration
+        Task { @MainActor [weak self] in
+            guard let self, gen == self.activeLoadGeneration, !self.isShutDown else { return }
+            if let session = self.session {
                 try? await session.setAudioOutputDevice("auto")
-                activeAudioOutputDeviceID = await session.activeAudioOutputDeviceID()
+                guard gen == self.activeLoadGeneration else { return }
+                self.activeAudioOutputDeviceID = await session.activeAudioOutputDeviceID()
             }
         }
         showHUD(symbol: "arrow.counterclockwise", text: "Audio Reset to Standard")
@@ -230,45 +235,57 @@ extension PlayerViewModel {
         enqueueAudioProcessing(next)
     }
 
-    private func enqueueAudioProcessing(_ nextState: AudioProcessingState) {
-        pendingAudioProcessing = nextState
+    func enqueueAudioProcessing(_ nextState: AudioProcessingState) {
+        let gen = activeLoadGeneration
+        pendingAudioProcessing = (nextState, gen)
         guard !isAudioProcessingPumpRunning else { return }
         isAudioProcessingPumpRunning = true
-        Task { @MainActor [weak self] in
+        audioProcessingPumpTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.isAudioProcessingPumpRunning = false }
+            defer {
+                self.isAudioProcessingPumpRunning = false
+                self.audioProcessingPumpTask = nil
+            }
             while let next = self.pendingAudioProcessing {
                 self.pendingAudioProcessing = nil
-                await self.applyAudioProcessingToEngine(next)
+                guard next.generation == self.activeLoadGeneration, !self.isShutDown else { continue }
+                await self.applyAudioProcessingToEngine(next.state, generation: next.generation)
             }
         }
     }
 
-    private func applyAudioProcessingToEngine(_ state: AudioProcessingState) async {
+    private func applyAudioProcessingToEngine(_ state: AudioProcessingState, generation: UInt64? = nil) async {
+        let gen = generation ?? activeLoadGeneration
+        guard gen == activeLoadGeneration, !isShutDown else { return }
         do {
             try await session?.applyAudioProcessing(state)
         } catch {
-            lastErrorBanner = error.localizedDescription
+            if gen == activeLoadGeneration {
+                lastErrorBanner = error.localizedDescription
+            }
         }
     }
 
     private func schedulePersistAudioStudioState() {
+        isAudioStudioDirty = true
         audioStudioPersistTask?.cancel()
         audioStudioPersistTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled, let self else { return }
+            self.audioStudioPersistTask = nil
             self.persistCurrentAudioStudioState()
         }
     }
 
     func flushAudioStudioPersistenceIfNeeded() {
-        guard audioStudioPersistTask != nil else { return }
+        guard isAudioStudioDirty || audioStudioPersistTask != nil else { return }
         audioStudioPersistTask?.cancel()
         audioStudioPersistTask = nil
         persistCurrentAudioStudioState()
     }
 
     func persistCurrentAudioStudioState() {
+        isAudioStudioDirty = false
         guard let key = currentMediaKey else { return }
         try? database?.saveAudioStudioPreference(mediaKey: key, presetID: activeAudioPresetID, state: audioProcessingState)
     }

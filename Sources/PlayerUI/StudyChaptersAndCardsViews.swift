@@ -25,9 +25,7 @@ public struct StudyChaptersAndMarkersTabView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Add User Chapter at \(TimecodeFormatter.format(viewModel.state.currentTime))")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                    LiveClockLabel(clock: viewModel.playbackClock, prefix: "Add User Chapter at ")
                     HStack(spacing: 6) {
                         TextField("Chapter title", text: $chapterTitle)
                             .textFieldStyle(.roundedBorder)
@@ -365,9 +363,7 @@ public struct StudyQuestionsAndCardsTabView: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("Manual Question / Review Marker at \(TimecodeFormatter.format(viewModel.state.currentTime))")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                    LiveClockLabel(clock: viewModel.playbackClock, prefix: "Manual Question / Review Marker at ")
                     Spacer()
                     Picker("Kind", selection: $qKind) {
                         ForEach(QuestionMarkerKind.allCases) { kind in
@@ -472,9 +468,7 @@ public struct StudyQuestionsAndCardsTabView: View {
     private var flashcardSection: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Manual Flashcard at \(TimecodeFormatter.format(viewModel.state.currentTime))")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                LiveClockLabel(clock: viewModel.playbackClock, prefix: "Manual Flashcard at ")
 
                 TextField("Front (question / prompt)", text: $cardFront)
                     .textFieldStyle(.roundedBorder)

@@ -363,9 +363,7 @@ public struct StudyBookmarksTabView: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("Bookmark at \(TimecodeFormatter.format(capturedTimestamp ?? viewModel.state.currentTime))")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                    LiveClockLabel(clock: viewModel.playbackClock, prefix: "Bookmark at ", fixedOverride: capturedTimestamp)
                     Spacer()
                     Button("Capture Current Time") {
                         capturedTimestamp = StudyTimestampValidator.sanitize(viewModel.state.currentTime)

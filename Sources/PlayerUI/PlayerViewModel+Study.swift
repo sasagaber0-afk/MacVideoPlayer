@@ -158,6 +158,7 @@ extension PlayerViewModel {
         }
         studyTimer.start()
         isStudyTimerRunning = true
+        studyTimerPausedByVideoPause = false
         activeStudyElapsedSeconds = studyTimer.currentElapsed()
         installSleepObserversIfNeeded()
         startStudyTimerTicker()
@@ -167,16 +168,20 @@ extension PlayerViewModel {
         guard activeStudySession != nil else { return }
         studyTimer.pause()
         isStudyTimerRunning = false
+        studyTimerPausedByVideoPause = false
         studyTimerTickTask?.cancel()
         studyTimerTickTask = nil
         persistActiveStudySessionSnapshot(ended: false)
     }
 
     func pauseStudyTimerForVideoPauseIfNeeded() {
+        guard activeStudySession != nil, isStudyTimerRunning else { return }
         pauseStudySession()
+        studyTimerPausedByVideoPause = true
     }
 
     func resumeStudyTimerFromVideoResumeIfNeeded() {
+        guard activeStudySession != nil, !isStudyTimerRunning, studyTimerPausedByVideoPause else { return }
         startOrResumeStudySession()
     }
 
@@ -184,6 +189,7 @@ extension PlayerViewModel {
         guard activeStudySession != nil else { return }
         studyTimer.pause()
         isStudyTimerRunning = false
+        studyTimerPausedByVideoPause = false
         studyTimerTickTask?.cancel()
         studyTimerTickTask = nil
         removeSleepObservers()
@@ -343,7 +349,9 @@ extension PlayerViewModel {
             hasUnsavedNoteDraft = true
         }
         if studyWorkspacePreferences.autoPauseOnQuickNote && state.status == .playing {
-            Task { await pause() }
+            Task { @MainActor [weak self] in
+                await self?.pause()
+            }
         }
     }
 
@@ -980,7 +988,9 @@ extension PlayerViewModel {
         sleepTimerTask = nil
 
         flushStudyStateBeforeMediaSwitch()
-        persistCurrentPositionIfNeeded(force: true)
+        await persistCurrentPositionAndFlush(force: true)
+        progressPersistenceCoordinator.gate.advanceDatabaseGeneration()
+        await progressPersistenceCoordinator.drain()
         if state.media != nil {
             try? await session?.stop()
         }
@@ -1010,6 +1020,7 @@ extension PlayerViewModel {
     }
 
     private func reloadViewModelState(from db: AppDatabase) {
+        progressPersistenceCoordinator.gate.advanceDatabaseGeneration()
         self.database = db
         self.preferences = (try? db.loadPreferences()) ?? PlayerPreferences()
         self.timelineFilter.showHoverThumbnails = self.preferences.showHoverThumbnails

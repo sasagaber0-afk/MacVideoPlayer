@@ -168,7 +168,7 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
                     RunLoop.main.run(until: Date().addingTimeInterval(0.005))
                 }
                 if layer.isRenderContextReady { break }
-                try await Task.sleep(for: .milliseconds(15))
+                try await Task.sleep(for: .milliseconds(4))
             }
         }
 

@@ -25,11 +25,11 @@ public extension PlayerViewModel {
         }
         if let vidID = profile.videoPresetID,
            let vidPreset = videoPresets.first(where: { $0.id == vidID }) {
-            await applyVideoPreset(vidPreset)
+            applyVideoPreset(vidPreset)
         }
         if let audID = profile.audioPresetID,
            let audPreset = audioPresets.first(where: { $0.id == audID }) {
-            await applyAudioPreset(audPreset)
+            applyAudioPreset(audPreset)
         }
         showHUD(symbol: "person.crop.rectangle", text: "Profile: \(profile.name)")
     }

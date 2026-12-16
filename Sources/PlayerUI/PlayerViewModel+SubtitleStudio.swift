@@ -32,7 +32,10 @@ extension PlayerViewModel {
             subtitleStyle = SubtitleStyle()
         }
 
+        let gen = activeLoadGeneration
+        guard gen == activeLoadGeneration, !isShutDown else { return }
         try? await session?.applySubtitleStyle(subtitleStyle)
+        guard gen == activeLoadGeneration, !isShutDown else { return }
         try? await session?.setSecondarySubtitlePosition(secondarySubtitlePosition)
     }
 
@@ -44,25 +47,51 @@ extension PlayerViewModel {
         schedulePersistSubtitleStyle()
     }
 
-    private func enqueueSubtitleStyle(_ style: SubtitleStyle) {
-        pendingSubtitleStyle = style
+    func enqueueSubtitleStyle(_ style: SubtitleStyle) {
+        let gen = activeLoadGeneration
+        pendingSubtitleStyle = (style, gen)
         guard !isSubtitleStylePumpRunning else { return }
         isSubtitleStylePumpRunning = true
-        Task { @MainActor [weak self] in
+        subtitleStylePumpTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.isSubtitleStylePumpRunning = false }
+            defer {
+                self.isSubtitleStylePumpRunning = false
+                self.subtitleStylePumpTask = nil
+            }
             while let next = self.pendingSubtitleStyle {
                 self.pendingSubtitleStyle = nil
-                try? await self.session?.applySubtitleStyle(next)
+                guard next.generation == self.activeLoadGeneration, !self.isShutDown else { continue }
+                try? await self.session?.applySubtitleStyle(next.style)
+            }
+        }
+    }
+
+    func enqueueSecondarySubtitlePosition(_ percent: Int) {
+        let gen = activeLoadGeneration
+        pendingSecondarySubtitlePosition = (percent, gen)
+        guard !isSecondarySubtitlePositionPumpRunning else { return }
+        isSecondarySubtitlePositionPumpRunning = true
+        secondarySubtitlePositionPumpTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                self.isSecondarySubtitlePositionPumpRunning = false
+                self.secondarySubtitlePositionPumpTask = nil
+            }
+            while let next = self.pendingSecondarySubtitlePosition {
+                self.pendingSecondarySubtitlePosition = nil
+                guard next.generation == self.activeLoadGeneration, !self.isShutDown else { continue }
+                try? await self.session?.setSecondarySubtitlePosition(next.percent)
             }
         }
     }
 
     private func schedulePersistSubtitleStyle() {
+        isSubtitleStyleDirty = true
         subtitleStylePersistTask?.cancel()
         subtitleStylePersistTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled, let self else { return }
+            self.subtitleStylePersistTask = nil
             self.persistCurrentSubtitleStyle()
         }
     }
@@ -70,24 +99,29 @@ extension PlayerViewModel {
     func flushPendingStudioAndTrackPersistence() {
         flushVideoStudioPersistenceIfNeeded()
         flushAudioStudioPersistenceIfNeeded()
-        if subtitleStylePersistTask != nil {
+        if isSubtitleStyleDirty || subtitleStylePersistTask != nil {
             subtitleStylePersistTask?.cancel()
             subtitleStylePersistTask = nil
             persistCurrentSubtitleStyle()
         }
-        if volumePrefsPersistTask != nil {
+        if isVolumePrefsDirty || volumePrefsPersistTask != nil {
             volumePrefsPersistTask?.cancel()
             volumePrefsPersistTask = nil
+            isVolumePrefsDirty = false
             try? database?.savePreferences(preferences)
+        }
+        if isStudyWorkspacePrefsDirty || studyPrefsSaveTask != nil {
+            studyPrefsSaveTask?.cancel()
+            studyPrefsSaveTask = nil
+            isStudyWorkspacePrefsDirty = false
+            try? database?.saveStudyWorkspacePreferences(studyWorkspacePreferences)
         }
     }
 
     public func applySubtitlePreset(_ preset: SubtitlePreset) {
         activeSubtitlePresetID = preset.id
         subtitleStyle = preset.style
-        Task {
-            try? await session?.applySubtitleStyle(preset.style)
-        }
+        enqueueSubtitleStyle(preset.style)
         persistCurrentSubtitleStyle()
         showHUD(symbol: "textformat.size", text: "Preset: \(preset.name)")
     }
@@ -140,10 +174,9 @@ extension PlayerViewModel {
         activeSubtitlePresetID = nil
         subtitleStyle = profile
         secondarySubtitlePosition = 8
-        Task {
-            try? await session?.applySubtitleStyle(profile)
-            try? await session?.setSecondarySubtitlePosition(8)
-        }
+        isSubtitleStyleDirty = false
+        enqueueSubtitleStyle(profile)
+        enqueueSecondarySubtitlePosition(8)
         showHUD(symbol: "arrow.counterclockwise", text: "Subtitle Style Reset")
     }
 
@@ -155,13 +188,12 @@ extension PlayerViewModel {
     public func setSecondarySubtitlePosition(_ percent: Int) {
         let clamped = max(0, min(100, percent))
         secondarySubtitlePosition = clamped
-        Task {
-            try? await session?.setSecondarySubtitlePosition(clamped)
-        }
+        enqueueSecondarySubtitlePosition(clamped)
         persistCurrentSubtitleStyle()
     }
 
     private func persistCurrentSubtitleStyle() {
+        isSubtitleStyleDirty = false
         if let key = currentMediaKey {
             try? database?.saveVideoSubtitleStyle(
                 mediaKey: key,

@@ -175,6 +175,7 @@ public final class PlayerViewModel: ObservableObject {
     @Published public var libraryViewMode: LibraryViewMode = .grid
     @Published public internal(set) var libraryScanProgress: LibraryScanProgress = .idle
     @Published public internal(set) var libraryPosterCache: [UUID: NSImage] = [:]
+    var libraryPosterOrder: [UUID] = []
     public let libraryScanner = MediaLibraryScanner()
     var libraryScanTask: Task<Void, Never>?
     var librarySearchTask: Task<Void, Never>?
@@ -221,9 +222,9 @@ public final class PlayerViewModel: ObservableObject {
     private var hudTask: Task<Void, Never>?
     private var positionPersistTask: Task<Void, Never>?
     private var inspectorPrefsSaveTask: Task<Void, Never>?
-    private var studyPrefsSaveTask: Task<Void, Never>?
+    var studyPrefsSaveTask: Task<Void, Never>?
     private var lastHoverActivityResetUptime: UInt64 = 0
-    private var lastPositionPersistUptime: UInt64 = 0
+    var lastPositionPersistUptime: UInt64 = 0
     private var pendingAutoAdvanceForMediaID: UUID?
     var activeLoadGeneration: UInt64 = 0
     var currentMediaPlayStartAt: Date?
@@ -231,31 +232,77 @@ public final class PlayerViewModel: ObservableObject {
     var studyTimer = StudySessionTimer()
     var studyTimerTickTask: Task<Void, Never>?
     var sleepObserverTokens: [NSObjectProtocol] = []
-    private var isShutDown = false
+    var isShutDown = false
+    var studyTimerPausedByVideoPause = false
+    private var lastAuthoritativeEngineStatus: PlaybackStatus = .idle
 
-    // Coalescing pumps for high-frequency continuous controls
-    var pendingVideoTransform: (transform: VideoTransformState, aspect: Double?)?
+    // BUG-10: Serialized sequence-gated progress persistence
+    public let progressPersistenceCoordinator = ProgressPersistenceCoordinator()
+
+    // BUG-09: Dirty-state flags for reliable shutdown persistence
+    var isVideoStudioDirty = false
+    var isAudioStudioDirty = false
+    var isSubtitleStyleDirty = false
+    var isVolumePrefsDirty = false
+    var isStudyWorkspacePrefsDirty = false
+
+    // BUG-11 & BUG-16: Generation-tagged coalescing pumps for continuous controls & studio presets/resets
+    var pendingVideoTransform: (transform: VideoTransformState, aspect: Double?, generation: UInt64)?
     var isVideoTransformPumpRunning = false
-    var pendingVideoAdjustments: VideoAdjustmentState?
+    var videoTransformPumpTask: Task<Void, Never>?
+    var pendingVideoAdjustments: (adjustments: VideoAdjustmentState, generation: UInt64)?
     var isVideoAdjustmentsPumpRunning = false
+    var videoAdjustmentsPumpTask: Task<Void, Never>?
     var videoStudioPersistTask: Task<Void, Never>?
 
-    var pendingAudioProcessing: AudioProcessingState?
+    var pendingAudioProcessing: (state: AudioProcessingState, generation: UInt64)?
     var isAudioProcessingPumpRunning = false
+    var audioProcessingPumpTask: Task<Void, Never>?
     var audioStudioPersistTask: Task<Void, Never>?
 
-    var pendingSubtitleStyle: SubtitleStyle?
+    var pendingSubtitleStyle: (style: SubtitleStyle, generation: UInt64)?
     var isSubtitleStylePumpRunning = false
+    var subtitleStylePumpTask: Task<Void, Never>?
+    var pendingSecondarySubtitlePosition: (percent: Int, generation: UInt64)?
+    var isSecondarySubtitlePositionPumpRunning = false
+    var secondarySubtitlePositionPumpTask: Task<Void, Never>?
     var subtitleStylePersistTask: Task<Void, Never>?
 
-    var pendingVolumeTarget: Double?
+    var pendingVolumeTarget: (volume: Double, generation: UInt64)?
     var isVolumePumpRunning = false
+    var volumePumpTask: Task<Void, Never>?
     var volumePrefsPersistTask: Task<Void, Never>?
 
+    // BUG-12: Serialized seek chain & generation-tagged preview scrubbing
+    var seekGeneration: UInt64 = 0
     var pendingPreviewSeekTime: TimeInterval?
     var isPreviewSeekPumpRunning = false
     var previewSeekTask: Task<Void, Never>?
+    var activePreviewSeekTaskID: UUID?
     var lastPreviewSeekUptime: UInt64 = 0
+    var activeSeekChainTask: Task<Void, Never>?
+    var pendingExactSeekTarget: (seconds: TimeInterval, mode: SeekMode, seekGen: UInt64, loadGen: UInt64)?
+
+    // BUG-13: Per-field optimistic intent tracking & serialized transport intent pump
+    enum TransportIntentKind: Sendable {
+        case play
+        case pause
+        case stop
+        case restart
+    }
+    struct PendingPlaybackIntents {
+        var status: (value: PlaybackStatus, generation: UInt64)?
+        var currentTime: (value: TimeInterval, generation: UInt64)?
+        var playbackRate: (value: Double, generation: UInt64)?
+        var isPitchPreserved: (value: Bool, generation: UInt64)?
+        var volume: (value: Double, generation: UInt64)?
+        var isMuted: (value: Bool, generation: UInt64)?
+    }
+    var pendingIntents = PendingPlaybackIntents()
+    var playbackIntentGeneration: UInt64 = 0
+    var pendingTransportIntent: (kind: TransportIntentKind, generation: UInt64, loadGen: UInt64)?
+    var isTransportPumpRunning = false
+    var transportPumpTask: Task<Void, Never>?
 
     public static let playlistExtensions: Set<String> = ["m3u", "m3u8"]
     public static let subtitleExtensions: Set<String> = ["srt", "vtt", "ass", "ssa"]
@@ -472,6 +519,23 @@ public final class PlayerViewModel: ObservableObject {
         pendingAutoAdvanceForMediaID = nil
         activeLoadGeneration &+= 1
         let loadGeneration = activeLoadGeneration
+        seekGeneration &+= 1
+        pendingPreviewSeekTime = nil
+        activePreviewSeekTaskID = nil
+        previewSeekTask?.cancel()
+        previewSeekTask = nil
+        isPreviewSeekPumpRunning = false
+        pendingExactSeekTarget = nil
+        pendingVideoTransform = nil
+        pendingVideoAdjustments = nil
+        pendingAudioProcessing = nil
+        pendingSubtitleStyle = nil
+        pendingSecondarySubtitlePosition = nil
+        pendingVolumeTarget = nil
+        pendingTransportIntent = nil
+        pendingIntents = PendingPlaybackIntents()
+        lastAuthoritativeEngineStatus = .idle
+        studyTimerPausedByVideoPause = false
         if url.isFileURL || url != lastRequestedStreamURL {
             networkRetryTask?.cancel()
             networkRetryTask = nil
@@ -627,12 +691,13 @@ public final class PlayerViewModel: ObservableObject {
                 guard loadGeneration == activeLoadGeneration else { return }
             }
 
-            if let aux = await AVFoundationAuxiliaryInspector.inspectIfSupported(url: url) {
-                auxiliaryInfo = aux
-            } else {
-                auxiliaryInfo = nil
+            auxiliaryInfo = nil
+            let auxTaskURL = url
+            Task { @MainActor [weak self] in
+                let aux = await AVFoundationAuxiliaryInspector.inspectIfSupported(url: auxTaskURL)
+                guard let self, loadGeneration == self.activeLoadGeneration, !self.isShutDown else { return }
+                self.auxiliaryInfo = aux
             }
-            guard loadGeneration == activeLoadGeneration else { return }
 
             currentMediaPlayStartAt = Date()
             let persisted = NetworkURLValidator.persistentRepresentation(for: url)
@@ -640,7 +705,7 @@ public final class PlayerViewModel: ObservableObject {
                 urlString: persisted.urlString,
                 title: url.isFileURL ? descriptor.title : persisted.displayTitle,
                 lastPositionSeconds: 0,
-                durationSeconds: auxiliaryInfo?.durationSeconds ?? 0,
+                durationSeconds: state.duration > 0 ? state.duration : 0,
                 lastOpenedAt: Date(),
                 securityBookmarkData: bookmark,
                 requiresReauthorization: persisted.requiresReauthorization
@@ -666,92 +731,183 @@ public final class PlayerViewModel: ObservableObject {
 
     func syncStateFromSession() async {
         guard let session else { return }
-        self.setState(await session.currentState())
+        let authoritative = await session.currentState()
+        applyAuthoritativeEngineState(authoritative)
+    }
+
+    func applyAuthoritativeEngineState(_ incoming: PlaybackState) {
+        lastAuthoritativeEngineStatus = incoming.status
+        var merged = incoming
+        if let statusIntent = pendingIntents.status {
+            merged.status = statusIntent.value
+        }
+        if let timeIntent = pendingIntents.currentTime {
+            merged.currentTime = timeIntent.value
+        }
+        if let rateIntent = pendingIntents.playbackRate {
+            merged.playbackRate = rateIntent.value
+        }
+        if let pitchIntent = pendingIntents.isPitchPreserved {
+            merged.isPitchPreserved = pitchIntent.value
+        }
+        if let volIntent = pendingIntents.volume {
+            merged.volume = volIntent.value
+        }
+        if let mutedIntent = pendingIntents.isMuted {
+            merged.isMuted = mutedIntent.value
+        }
+        setState(merged)
     }
 
     public func togglePlayPause() async {
-        let previousState = state
-        do {
-            if state.status == .ended {
-                await restartCurrentMedia()
-                return
-            }
-            var optimistic = state
-            optimistic.status = (state.status == .playing) ? .paused : .playing
-            setState(optimistic)
-            notifyUserActivity(showControls: true)
-            try await session?.togglePlayPause()
-            await syncStateFromSession()
-        } catch {
-            setState(previousState)
-            lastErrorBanner = error.localizedDescription
+        guard session != nil, state.media != nil else { return }
+        if state.status == .ended {
+            await restartCurrentMedia()
+            return
         }
+        let targetStatus: PlaybackStatus = (state.status == .playing) ? .paused : .playing
+        await enqueueTransportIntent(targetStatus == .playing ? .play : .pause, optimisticStatus: targetStatus)
     }
 
     public func play() async {
-        let previousState = state
-        var optimistic = state
-        optimistic.status = .playing
-        setState(optimistic)
-        notifyUserActivity(showControls: true)
-        do {
-            try await session?.play()
-            await syncStateFromSession()
-        } catch {
-            setState(previousState)
-            lastErrorBanner = error.localizedDescription
-        }
+        guard session != nil, state.media != nil else { return }
+        await enqueueTransportIntent(.play, optimisticStatus: .playing)
     }
 
     public func pause() async {
-        let previousState = state
-        var optimistic = state
-        optimistic.status = .paused
-        setState(optimistic)
-        notifyUserActivity(showControls: true)
-        do {
-            try await session?.pause()
-            await syncStateFromSession()
-        } catch {
-            setState(previousState)
-            lastErrorBanner = error.localizedDescription
-        }
+        guard session != nil, state.media != nil else { return }
+        await enqueueTransportIntent(.pause, optimisticStatus: .paused)
     }
 
     public func restartCurrentMedia() async {
-        do {
-            var optimistic = state
-            optimistic.currentTime = 0
-            optimistic.status = .playing
-            setState(optimistic)
-            notifyUserActivity(showControls: true)
-            try await session?.seek(to: 0, mode: .exact)
-            try await session?.play()
-            await syncStateFromSession()
-        } catch {
-            await syncStateFromSession()
-            lastErrorBanner = error.localizedDescription
-        }
+        guard session != nil, state.media != nil else { return }
+        playbackIntentGeneration &+= 1
+        let gen = playbackIntentGeneration
+        let loadGen = activeLoadGeneration
+        pendingIntents.currentTime = (0, gen)
+        pendingIntents.status = (.playing, gen)
+        var optimistic = state
+        optimistic.currentTime = 0
+        optimistic.status = .playing
+        setState(optimistic)
+        notifyUserActivity(showControls: true)
+
+        pendingTransportIntent = (.restart, gen, loadGen)
+        await runTransportPumpIfNeeded()
     }
 
     public func stopPlayback() async {
-        do {
-            persistCurrentPositionIfNeeded(force: true)
+        persistCurrentPositionIfNeeded(force: true)
+        seekGeneration &+= 1
+        pendingPreviewSeekTime = nil
+        activePreviewSeekTaskID = nil
+        previewSeekTask?.cancel()
+        previewSeekTask = nil
+        isPreviewSeekPumpRunning = false
+        pendingExactSeekTarget = nil
+
+        guard session != nil else {
             var optimistic = state
             optimistic.status = .idle
             optimistic.currentTime = 0
             setState(optimistic)
             isControlsVisible = true
-            try await session?.stop()
-            await syncStateFromSession()
-        } catch {
-            await syncStateFromSession()
-            lastErrorBanner = error.localizedDescription
+            return
         }
+        playbackIntentGeneration &+= 1
+        let gen = playbackIntentGeneration
+        let loadGen = activeLoadGeneration
+        pendingIntents.status = (.idle, gen)
+        pendingIntents.currentTime = (0, gen)
+        var optimistic = state
+        optimistic.status = .idle
+        optimistic.currentTime = 0
+        setState(optimistic)
+        isControlsVisible = true
+
+        pendingTransportIntent = (.stop, gen, loadGen)
+        await runTransportPumpIfNeeded()
+    }
+
+    private func enqueueTransportIntent(_ kind: TransportIntentKind, optimisticStatus: PlaybackStatus) async {
+        playbackIntentGeneration &+= 1
+        let gen = playbackIntentGeneration
+        let loadGen = activeLoadGeneration
+        pendingIntents.status = (optimisticStatus, gen)
+        var optimistic = state
+        optimistic.status = optimisticStatus
+        setState(optimistic)
+        notifyUserActivity(showControls: true)
+
+        pendingTransportIntent = (kind, gen, loadGen)
+        await runTransportPumpIfNeeded()
+    }
+
+    private func runTransportPumpIfNeeded() async {
+        if isTransportPumpRunning {
+            await transportPumpTask?.value
+            return
+        }
+        isTransportPumpRunning = true
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                self.isTransportPumpRunning = false
+                self.transportPumpTask = nil
+            }
+            while let intent = self.pendingTransportIntent {
+                self.pendingTransportIntent = nil
+                guard intent.loadGen == self.activeLoadGeneration, !self.isShutDown, let session = self.session else {
+                    if self.pendingIntents.status?.generation == intent.generation {
+                        self.pendingIntents.status = nil
+                    }
+                    if intent.kind == .restart || intent.kind == .stop,
+                       self.pendingIntents.currentTime?.generation == intent.generation {
+                        self.pendingIntents.currentTime = nil
+                    }
+                    continue
+                }
+                do {
+                    switch intent.kind {
+                    case .play:
+                        try await session.play()
+                    case .pause:
+                        try await session.pause()
+                    case .stop:
+                        try await session.stop()
+                    case .restart:
+                        try await session.seek(to: 0, mode: .exact)
+                        guard intent.loadGen == self.activeLoadGeneration, !self.isShutDown else { break }
+                        try await session.play()
+                    }
+                } catch {
+                    if intent.loadGen == self.activeLoadGeneration {
+                        self.lastErrorBanner = error.localizedDescription
+                    }
+                }
+                if self.pendingIntents.status?.generation == intent.generation {
+                    self.pendingIntents.status = nil
+                }
+                if (intent.kind == .restart || intent.kind == .stop),
+                   self.pendingIntents.currentTime?.generation == intent.generation {
+                    self.pendingIntents.currentTime = nil
+                }
+                if intent.loadGen == self.activeLoadGeneration, !self.isShutDown {
+                    await self.syncStateFromSession()
+                }
+            }
+        }
+        transportPumpTask = task
+        await task.value
     }
 
     public func seek(to seconds: TimeInterval, mode: SeekMode = .exact) async {
+        seekGeneration &+= 1
+        let mySeekGen = seekGeneration
+        let myLoadGen = activeLoadGeneration
+
         pendingPreviewSeekTime = nil
+        activePreviewSeekTaskID = nil
         previewSeekTask?.cancel()
         previewSeekTask = nil
         isPreviewSeekPumpRunning = false
@@ -762,21 +918,58 @@ public final class PlayerViewModel: ObservableObject {
         } else {
             clamped = max(0, seconds)
         }
+        playbackIntentGeneration &+= 1
+        let intentGen = playbackIntentGeneration
+        pendingIntents.currentTime = (clamped, intentGen)
         var optimistic = state
         optimistic.currentTime = clamped
         setState(optimistic)
         notifyUserActivity(showControls: true)
-        do {
-            try await session?.seek(to: clamped, mode: mode)
-            await syncStateFromSession()
-        } catch {
-            await syncStateFromSession()
-            lastErrorBanner = error.localizedDescription
+
+        guard session != nil else {
+            pendingIntents.currentTime = nil
+            return
         }
+
+        pendingExactSeekTarget = (clamped, mode, mySeekGen, myLoadGen)
+        let previousChain = activeSeekChainTask
+        let chainTask = Task { @MainActor [weak self] in
+            if let previousChain {
+                await previousChain.value
+            }
+            guard let self else { return }
+            while let target = self.pendingExactSeekTarget {
+                self.pendingExactSeekTarget = nil
+                guard target.loadGen == self.activeLoadGeneration,
+                      target.seekGen == self.seekGeneration,
+                      !self.isShutDown,
+                      let session = self.session else {
+                    continue
+                }
+                do {
+                    try await session.seek(to: target.seconds, mode: target.mode)
+                } catch {
+                    if target.loadGen == self.activeLoadGeneration {
+                        self.lastErrorBanner = error.localizedDescription
+                    }
+                }
+                if self.pendingIntents.currentTime?.generation == intentGen {
+                    self.pendingIntents.currentTime = nil
+                }
+                if target.loadGen == self.activeLoadGeneration,
+                   target.seekGen == self.seekGeneration,
+                   !self.isShutDown {
+                    await self.syncStateFromSession()
+                }
+            }
+        }
+        activeSeekChainTask = chainTask
+        await chainTask.value
     }
 
     /// Coalesced keyframe preview seek used during active scrubber dragging.
     public func scrubPreviewSeek(to seconds: TimeInterval) {
+        guard !isShutDown, session != nil else { return }
         let clamped = state.duration > 0 ? max(0, min(state.duration, seconds)) : max(0, seconds)
         let now = DispatchTime.now().uptimeNanoseconds
         if now - lastPreviewSeekUptime < 80_000_000 && isPreviewSeekPumpRunning {
@@ -786,15 +979,44 @@ public final class PlayerViewModel: ObservableObject {
         pendingPreviewSeekTime = clamped
         guard !isPreviewSeekPumpRunning else { return }
         isPreviewSeekPumpRunning = true
+        let myTaskID = UUID()
+        let myLoadGen = activeLoadGeneration
+        let mySeekGen = seekGeneration
+        activePreviewSeekTaskID = myTaskID
         previewSeekTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.isPreviewSeekPumpRunning = false }
+            defer {
+                if self.activePreviewSeekTaskID == myTaskID {
+                    self.isPreviewSeekPumpRunning = false
+                    self.activePreviewSeekTaskID = nil
+                    self.previewSeekTask = nil
+                }
+            }
             while let target = self.pendingPreviewSeekTime {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled,
+                      myLoadGen == self.activeLoadGeneration,
+                      mySeekGen == self.seekGeneration,
+                      !self.isShutDown else { return }
                 self.pendingPreviewSeekTime = nil
                 self.lastPreviewSeekUptime = DispatchTime.now().uptimeNanoseconds
-                try? await self.session?.seek(to: target, mode: .approximate)
-                guard !Task.isCancelled else { return }
+                let previousChain = self.activeSeekChainTask
+                let seekOp = Task { @MainActor [weak self] in
+                    if let previousChain {
+                        await previousChain.value
+                    }
+                    guard let self,
+                          !Task.isCancelled,
+                          myLoadGen == self.activeLoadGeneration,
+                          mySeekGen == self.seekGeneration,
+                          !self.isShutDown else { return }
+                    try? await self.session?.seek(to: target, mode: .approximate)
+                }
+                self.activeSeekChainTask = seekOp
+                await seekOp.value
+                guard !Task.isCancelled,
+                      myLoadGen == self.activeLoadGeneration,
+                      mySeekGen == self.seekGeneration,
+                      !self.isShutDown else { return }
                 try? await Task.sleep(for: .milliseconds(75))
             }
         }
@@ -843,7 +1065,10 @@ public final class PlayerViewModel: ObservableObject {
 
     public func setPlaybackRate(_ rate: Double, persistAsDefault: Bool = true) async {
         let clamped = PlaybackSpeedPreset.clamp(rate)
-        let previousState = state
+        playbackIntentGeneration &+= 1
+        let gen = playbackIntentGeneration
+        let loadGen = activeLoadGeneration
+        pendingIntents.playbackRate = (clamped, gen)
         var optimistic = state
         optimistic.playbackRate = clamped
         setState(optimistic)
@@ -855,10 +1080,16 @@ public final class PlayerViewModel: ObservableObject {
         }
         do {
             try await session?.setPlaybackRate(clamped)
-            await syncStateFromSession()
         } catch {
-            setState(previousState)
-            lastErrorBanner = error.localizedDescription
+            if loadGen == activeLoadGeneration {
+                lastErrorBanner = error.localizedDescription
+            }
+        }
+        if pendingIntents.playbackRate?.generation == gen {
+            pendingIntents.playbackRate = nil
+        }
+        if loadGen == activeLoadGeneration, !isShutDown {
+            await syncStateFromSession()
         }
     }
 
@@ -868,7 +1099,10 @@ public final class PlayerViewModel: ObservableObject {
     }
 
     public func setPreservePitch(_ enabled: Bool) async {
-        let previousState = state
+        playbackIntentGeneration &+= 1
+        let gen = playbackIntentGeneration
+        let loadGen = activeLoadGeneration
+        pendingIntents.isPitchPreserved = (enabled, gen)
         var optimistic = state
         optimistic.isPitchPreserved = enabled
         setState(optimistic)
@@ -879,15 +1113,25 @@ public final class PlayerViewModel: ObservableObject {
         showHUD(symbol: "tuningfork", text: enabled ? "Pitch Correction On" : "Pitch Correction Off")
         do {
             try await session?.setPitchPreservation(enabled)
-            await syncStateFromSession()
         } catch {
-            setState(previousState)
-            lastErrorBanner = error.localizedDescription
+            if loadGen == activeLoadGeneration {
+                lastErrorBanner = error.localizedDescription
+            }
+        }
+        if pendingIntents.isPitchPreserved?.generation == gen {
+            pendingIntents.isPitchPreserved = nil
+        }
+        if loadGen == activeLoadGeneration, !isShutDown {
+            await syncStateFromSession()
         }
     }
 
     public func setVolume(_ value: Double) async {
         let clamped = max(0, min(1, value))
+        playbackIntentGeneration &+= 1
+        let intentGen = playbackIntentGeneration
+        let loadGen = activeLoadGeneration
+        pendingIntents.volume = (clamped, intentGen)
         var optimistic = state
         optimistic.volume = clamped
         setState(optimistic)
@@ -896,26 +1140,46 @@ public final class PlayerViewModel: ObservableObject {
 
         if preferences.rememberVolume {
             preferences.defaultVolume = clamped
+            isVolumePrefsDirty = true
             volumePrefsPersistTask?.cancel()
             volumePrefsPersistTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled, let self else { return }
+                self.volumePrefsPersistTask = nil
+                self.isVolumePrefsDirty = false
                 self.persistPreferences()
             }
         }
 
-        pendingVolumeTarget = clamped
-        guard !isVolumePumpRunning else { return }
+        pendingVolumeTarget = (clamped, loadGen)
+        guard !isVolumePumpRunning else {
+            await volumePumpTask?.value
+            return
+        }
         isVolumePumpRunning = true
-        defer { isVolumePumpRunning = false }
-        while let target = pendingVolumeTarget {
-            pendingVolumeTarget = nil
-            do {
-                try await session?.setVolume(target)
-            } catch {
-                lastErrorBanner = error.localizedDescription
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                self.isVolumePumpRunning = false
+                self.volumePumpTask = nil
+            }
+            while let next = self.pendingVolumeTarget {
+                self.pendingVolumeTarget = nil
+                guard next.generation == self.activeLoadGeneration, !self.isShutDown else { continue }
+                do {
+                    try await self.session?.setVolume(next.volume)
+                } catch {
+                    if next.generation == self.activeLoadGeneration {
+                        self.lastErrorBanner = error.localizedDescription
+                    }
+                }
+            }
+            if self.pendingIntents.volume?.generation == intentGen {
+                self.pendingIntents.volume = nil
             }
         }
+        volumePumpTask = task
+        await task.value
     }
 
     public func adjustVolume(delta: Double) async {
@@ -923,7 +1187,10 @@ public final class PlayerViewModel: ObservableObject {
     }
 
     public func setMuted(_ muted: Bool) async {
-        let previousState = state
+        playbackIntentGeneration &+= 1
+        let gen = playbackIntentGeneration
+        let loadGen = activeLoadGeneration
+        pendingIntents.isMuted = (muted, gen)
         var optimistic = state
         optimistic.isMuted = muted
         setState(optimistic)
@@ -931,10 +1198,16 @@ public final class PlayerViewModel: ObservableObject {
         notifyUserActivity(showControls: true)
         do {
             try await session?.setMuted(muted)
-            await syncStateFromSession()
         } catch {
-            setState(previousState)
-            lastErrorBanner = error.localizedDescription
+            if loadGen == activeLoadGeneration {
+                lastErrorBanner = error.localizedDescription
+            }
+        }
+        if pendingIntents.isMuted?.generation == gen {
+            pendingIntents.isMuted = nil
+        }
+        if loadGen == activeLoadGeneration, !isShutDown {
+            await syncStateFromSession()
         }
     }
 
@@ -1186,13 +1459,19 @@ public final class PlayerViewModel: ObservableObject {
     }
 
     func scheduleSaveStudyWorkspacePreferences() {
+        isStudyWorkspacePrefsDirty = true
         studyPrefsSaveTask?.cancel()
         let prefsSnapshot = studyWorkspacePreferences
         let db = database
-        studyPrefsSaveTask = Task.detached(priority: .utility) {
+        studyPrefsSaveTask = Task.detached(priority: .utility) { [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
             try? db?.saveStudyWorkspacePreferences(prefsSnapshot)
+            await MainActor.run { [weak self] in
+                guard let self, self.database === db else { return }
+                self.studyPrefsSaveTask = nil
+                self.isStudyWorkspacePrefsDirty = false
+            }
         }
     }
 
@@ -1269,6 +1548,16 @@ public final class PlayerViewModel: ObservableObject {
 
     public func shutdown() async {
         guard !isShutDown else { return }
+        // BUG-09: Flush all dirty studio/track/volume/workspace preferences BEFORE marking shut down or cancelling tasks.
+        flushPendingStudioAndTrackPersistence()
+        try? database?.saveStudyWorkspacePreferences(studyWorkspacePreferences)
+        isStudyWorkspacePrefsDirty = false
+        if preferences.rememberVolume {
+            preferences.defaultVolume = state.volume
+            isVolumePrefsDirty = false
+            persistPreferences()
+        }
+
         isShutDown = true
         sessionStartupTask?.cancel()
         sessionStartupTask = nil
@@ -1312,9 +1601,32 @@ public final class PlayerViewModel: ObservableObject {
         volumePrefsPersistTask = nil
         previewSeekTask?.cancel()
         previewSeekTask = nil
+        activePreviewSeekTaskID = nil
         pendingPreviewSeekTime = nil
-        try? database?.saveStudyWorkspacePreferences(studyWorkspacePreferences)
-        flushPendingStudioAndTrackPersistence()
+        pendingExactSeekTarget = nil
+        pendingVideoTransform = nil
+        pendingVideoAdjustments = nil
+        pendingAudioProcessing = nil
+        pendingSubtitleStyle = nil
+        pendingSecondarySubtitlePosition = nil
+        pendingVolumeTarget = nil
+        pendingTransportIntent = nil
+        videoTransformPumpTask?.cancel()
+        videoTransformPumpTask = nil
+        videoAdjustmentsPumpTask?.cancel()
+        videoAdjustmentsPumpTask = nil
+        audioProcessingPumpTask?.cancel()
+        audioProcessingPumpTask = nil
+        subtitleStylePumpTask?.cancel()
+        subtitleStylePumpTask = nil
+        secondarySubtitlePositionPumpTask?.cancel()
+        secondarySubtitlePositionPumpTask = nil
+        volumePumpTask?.cancel()
+        volumePumpTask = nil
+        transportPumpTask?.cancel()
+        transportPumpTask = nil
+        activeSeekChainTask?.cancel()
+        activeSeekChainTask = nil
         await timelineThumbnailService.cancelPendingExtractions()
         removeSleepObservers()
 
@@ -1322,12 +1634,8 @@ public final class PlayerViewModel: ObservableObject {
             temporarySegmentRepeat = nil
             try? await session?.setABLoop(a: nil, b: nil)
         }
-        persistCurrentPositionIfNeeded(force: true)
+        await persistCurrentPositionAndFlush(force: true)
         flushStudyStateBeforeMediaSwitch()
-        if preferences.rememberVolume {
-            preferences.defaultVolume = state.volume
-            persistPreferences()
-        }
 
         observationTasks.forEach { $0.cancel() }
         observationTasks.removeAll()
@@ -1354,6 +1662,13 @@ public final class PlayerViewModel: ObservableObject {
             if self.hudMessage?.id == msg.id {
                 self.hudMessage = nil
             }
+        }
+    }
+
+    func persistCurrentPositionAndFlush(force: Bool) async {
+        persistCurrentPositionIfNeeded(force: force)
+        if force {
+            await progressPersistenceCoordinator.drain()
         }
     }
 
@@ -1384,72 +1699,86 @@ public final class PlayerViewModel: ObservableObject {
         if activeID != nil {
             watchedIntervals = intervalsSnapshot
         }
+        let completed = state.status == .ended || ResumePositionRecord.evaluateCompletion(position: pos, duration: dur)
+        let resumeRecord: ResumePositionRecord? = activeID.map {
+            ResumePositionRecord(
+                mediaItemID: $0,
+                positionSec: pos,
+                durationSec: dur,
+                isCompleted: completed,
+                updatedAt: Date()
+            )
+        }
         let historyEntry: PlaybackHistoryEntry? = (force && activeID != nil && currentMediaPlayStartAt != nil)
             ? PlaybackHistoryEntry(
                 mediaItemID: activeID!,
                 startedAt: currentMediaPlayStartAt!,
                 endedAt: Date(),
                 watchedSeconds: watchedTracker.uniqueWatchedSeconds,
-                completed: state.status == .ended || ResumePositionRecord.evaluateCompletion(position: pos, duration: dur)
+                completed: completed
             )
             : nil
-        let completed = state.status == .ended || ResumePositionRecord.evaluateCompletion(position: pos, duration: dur)
+
         let db = self.database
+        let (seq, dbGen) = progressPersistenceCoordinator.gate.allocateSequence(forced: force)
+        let payload = ProgressWritePayload(
+            sequence: seq,
+            dbGeneration: dbGen,
+            forced: force,
+            recentRecord: record,
+            activeMediaItemID: activeID,
+            resumeRecord: resumeRecord,
+            watchedIntervals: intervalsSnapshot,
+            historyEntry: historyEntry
+        )
 
         if force {
             positionPersistTask?.cancel()
+            positionPersistTask = nil
             do {
-                try db?.upsertRecentSession(record)
-                if let activeID {
-                    let resumeRec = ResumePositionRecord(
-                        mediaItemID: activeID,
-                        positionSec: pos,
-                        durationSec: dur,
-                        isCompleted: completed,
-                        updatedAt: Date()
-                    )
-                    try db?.saveResumePosition(resumeRec)
-                    try db?.replaceWatchedIntervals(intervalsSnapshot, for: activeID)
-                    if let historyEntry {
-                        try db?.recordPlaybackHistory(historyEntry)
-                    }
+                let result = try progressPersistenceCoordinator.commitForcedSynchronously(payload, database: db)
+                if case let .committed(updatedRecent) = result {
+                    recentSessions = updatedRecent
                 }
-                recentSessions = (try? db?.fetchRecentSessions(limit: 12)) ?? recentSessions
                 persistenceWarningBanner = nil
             } catch {
                 persistenceWarningBanner = "Progress save failed: \(error.localizedDescription)"
             }
         } else {
             positionPersistTask?.cancel()
+            let coordinator = progressPersistenceCoordinator
             positionPersistTask = Task.detached(priority: .utility) { [weak self] in
                 do {
-                    try db?.upsertRecentSession(record)
-                    if let activeID {
-                        let resumeRec = ResumePositionRecord(
-                            mediaItemID: activeID,
-                            positionSec: pos,
-                            durationSec: dur,
-                            isCompleted: completed,
-                            updatedAt: Date()
-                        )
-                        try db?.saveResumePosition(resumeRec)
-                        try db?.replaceWatchedIntervals(intervalsSnapshot, for: activeID)
-                    }
-                    let updatedRecent = try? db?.fetchRecentSessions(limit: 12)
-                    await MainActor.run { [weak self] in
-                        guard let self else { return }
-                        if let updatedRecent {
+                    let result = try await coordinator.commit(payload, database: db)
+                    if case let .committed(updatedRecent) = result {
+                        await MainActor.run { [weak self] in
+                            guard let self,
+                                  coordinator.gate.currentDatabaseGeneration() == dbGen else { return }
                             self.recentSessions = updatedRecent
+                            self.persistenceWarningBanner = nil
                         }
-                        self.persistenceWarningBanner = nil
                     }
                 } catch {
                     await MainActor.run { [weak self] in
-                        self?.persistenceWarningBanner = "Progress save failed: \(error.localizedDescription)"
+                        guard let self,
+                              coordinator.gate.currentDatabaseGeneration() == dbGen else { return }
+                        self.persistenceWarningBanner = "Progress save failed: \(error.localizedDescription)"
                     }
                 }
             }
         }
+    }
+
+    /// Test & lifecycle helper to await any in-flight coalesced studio pumps.
+    func drainStudioPumpsForTesting() async {
+        await videoTransformPumpTask?.value
+        await videoAdjustmentsPumpTask?.value
+        await audioProcessingPumpTask?.value
+        await subtitleStylePumpTask?.value
+        await secondarySubtitlePositionPumpTask?.value
+        await volumePumpTask?.value
+        await transportPumpTask?.value
+        await activeSeekChainTask?.value
     }
 
     private func startObserving(session: any PlaybackSession) {
@@ -1458,8 +1787,8 @@ public final class PlayerViewModel: ObservableObject {
             Task { [weak self] in
                 for await newState in session.stateStream {
                     guard !Task.isCancelled, let self else { break }
-                    let prevStatus = self.state.status
-                    self.setState(newState)
+                    let prevAuthStatus = self.lastAuthoritativeEngineStatus
+                    self.applyAuthoritativeEngineState(newState)
                     self.recordWatchedPlaybackTick(newState: newState)
                     self.updateActiveTranscriptSegment(forMediaTime: newState.currentTime)
                     if let streamURL = newState.media?.url,
@@ -1512,15 +1841,24 @@ public final class PlayerViewModel: ObservableObject {
                     } else if newState.status == .paused || newState.status == .ended {
                         self.hideControlsTask?.cancel()
                         self.isControlsVisible = true
-                        if prevStatus != newState.status {
+                        if prevAuthStatus != newState.status {
                             self.persistCurrentPositionIfNeeded(force: true)
                             if self.isStudyTimerRunning && !self.studyWorkspacePreferences.timerContinuesDuringVideoPause {
                                 self.pauseStudyTimerForVideoPauseIfNeeded()
                             }
                         }
-                    } else if prevStatus != .playing && newState.status == .playing {
+                    } else if newState.status == .buffering {
+                        if prevAuthStatus == .playing,
+                           self.isStudyTimerRunning,
+                           !self.studyWorkspacePreferences.timerContinuesDuringVideoPause {
+                            self.pauseStudyTimerForVideoPauseIfNeeded()
+                        }
+                    } else if prevAuthStatus != .playing && newState.status == .playing {
                         self.scheduleControlsAutoHide()
-                        if self.activeStudySession != nil && !self.isStudyTimerRunning && !self.studyWorkspacePreferences.timerContinuesDuringVideoPause {
+                        if self.activeStudySession != nil &&
+                           !self.isStudyTimerRunning &&
+                           self.studyTimerPausedByVideoPause &&
+                           !self.studyWorkspacePreferences.timerContinuesDuringVideoPause {
                             self.resumeStudyTimerFromVideoResumeIfNeeded()
                         }
                     }

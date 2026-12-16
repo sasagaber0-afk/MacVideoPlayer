@@ -873,11 +873,9 @@ private struct TranscriptStudyItemSheet: View {
                         TextField("Timestamp (MM:SS)", text: $explicitTimeText)
                             .textFieldStyle(.roundedBorder)
                             .focused($focused)
-                        Button("Use Current (\(TimecodeFormatter.format(viewModel.state.currentTime)))") {
-                            explicitTimeText = PlayerViewModel.formatEditableTimestamp(viewModel.state.currentTime)
+                        LiveClockActionButton(clock: viewModel.playbackClock, prefix: "Use Current (", suffix: ")") { current in
+                            explicitTimeText = PlayerViewModel.formatEditableTimestamp(current)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
                     }
                 }
             }

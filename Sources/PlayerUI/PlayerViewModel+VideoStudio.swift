@@ -244,21 +244,20 @@ extension PlayerViewModel {
         activeVideoPresetID = "builtin.video.standard"
         let clean = VideoStudioState()
         videoStudioState = clean
-        Task {
-            await applyVideoStudioToEngine(clean)
-        }
+        enqueueVideoTransform(clean.transform, aspect: currentCanvasAspectRatio)
+        enqueueVideoAdjustments(clean.adjustments)
         if zoomPersistencePolicy == .profile {
             try? database?.saveProfileVideoStudioState(presetID: activeVideoPresetID, state: clean)
         }
+        isVideoStudioDirty = false
         showHUD(symbol: "arrow.counterclockwise", text: "Video Restored to Original")
     }
 
     public func applyVideoPreset(_ preset: VideoPreset) {
         activeVideoPresetID = preset.id
         videoStudioState = preset.state
-        Task {
-            await applyVideoStudioToEngine(preset.state)
-        }
+        enqueueVideoTransform(preset.state.transform, aspect: currentCanvasAspectRatio)
+        enqueueVideoAdjustments(preset.state.adjustments)
         persistCurrentVideoStudioState()
         showHUD(symbol: "tv", text: "Video Preset: \(preset.name)")
     }
@@ -315,10 +314,7 @@ extension PlayerViewModel {
         }
         canvasSize = size
         if videoStudioState.transform.zoom.mode == .fitToWidth || videoStudioState.transform.zoom.mode == .fitToHeight {
-            let current = videoStudioState
-            Task {
-                await applyVideoStudioToEngine(current)
-            }
+            enqueueVideoTransform(videoStudioState.transform, aspect: currentCanvasAspectRatio)
         }
     }
 
@@ -337,61 +333,83 @@ extension PlayerViewModel {
         }
     }
 
-    private func enqueueVideoTransform(_ transform: VideoTransformState, aspect: Double?) {
-        pendingVideoTransform = (transform, aspect)
+    func enqueueVideoTransform(_ transform: VideoTransformState, aspect: Double?) {
+        let gen = activeLoadGeneration
+        pendingVideoTransform = (transform, aspect, gen)
         guard !isVideoTransformPumpRunning else { return }
         isVideoTransformPumpRunning = true
-        Task { @MainActor [weak self] in
+        videoTransformPumpTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.isVideoTransformPumpRunning = false }
+            defer {
+                self.isVideoTransformPumpRunning = false
+                self.videoTransformPumpTask = nil
+            }
             while let next = self.pendingVideoTransform {
                 self.pendingVideoTransform = nil
+                guard next.generation == self.activeLoadGeneration, !self.isShutDown else { continue }
                 do {
                     try await self.session?.applyVideoTransform(next.transform, canvasAspectRatio: next.aspect)
                 } catch {
-                    self.lastErrorBanner = error.localizedDescription
+                    if next.generation == self.activeLoadGeneration {
+                        self.lastErrorBanner = error.localizedDescription
+                    }
                 }
             }
         }
     }
 
-    private func enqueueVideoAdjustments(_ adjustments: VideoAdjustmentState) {
-        pendingVideoAdjustments = adjustments
+    func enqueueVideoAdjustments(_ adjustments: VideoAdjustmentState) {
+        let gen = activeLoadGeneration
+        pendingVideoAdjustments = (adjustments, gen)
         guard !isVideoAdjustmentsPumpRunning else { return }
         isVideoAdjustmentsPumpRunning = true
-        Task { @MainActor [weak self] in
+        videoAdjustmentsPumpTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.isVideoAdjustmentsPumpRunning = false }
+            defer {
+                self.isVideoAdjustmentsPumpRunning = false
+                self.videoAdjustmentsPumpTask = nil
+            }
             while let next = self.pendingVideoAdjustments {
                 self.pendingVideoAdjustments = nil
+                guard next.generation == self.activeLoadGeneration, !self.isShutDown else { continue }
                 do {
-                    try await self.session?.applyVideoAdjustments(next)
+                    try await self.session?.applyVideoAdjustments(next.adjustments)
                 } catch {
-                    self.lastErrorBanner = error.localizedDescription
+                    if next.generation == self.activeLoadGeneration {
+                        self.lastErrorBanner = error.localizedDescription
+                    }
                 }
             }
         }
     }
 
     private func applyVideoStudioToEngine(_ state: VideoStudioState) async {
+        let gen = activeLoadGeneration
+        guard gen == activeLoadGeneration, !isShutDown else { return }
         do {
             try await session?.applyVideoTransform(state.transform, canvasAspectRatio: currentCanvasAspectRatio)
+            guard gen == activeLoadGeneration, !isShutDown else { return }
             try await session?.applyVideoAdjustments(state.adjustments)
         } catch {
-            lastErrorBanner = error.localizedDescription
+            if gen == activeLoadGeneration {
+                lastErrorBanner = error.localizedDescription
+            }
         }
     }
 
     private func schedulePersistVideoStudioState() {
+        isVideoStudioDirty = true
         videoStudioPersistTask?.cancel()
         videoStudioPersistTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled, let self else { return }
+            self.videoStudioPersistTask = nil
             self.persistCurrentVideoStudioState()
         }
     }
 
     private func persistCurrentVideoStudioState() {
+        isVideoStudioDirty = false
         if zoomPersistencePolicy == .profile {
             try? database?.saveProfileVideoStudioState(presetID: activeVideoPresetID, state: videoStudioState)
         }
@@ -406,7 +424,7 @@ extension PlayerViewModel {
     }
 
     func flushVideoStudioPersistenceIfNeeded() {
-        guard videoStudioPersistTask != nil else { return }
+        guard isVideoStudioDirty || videoStudioPersistTask != nil else { return }
         videoStudioPersistTask?.cancel()
         videoStudioPersistTask = nil
         persistCurrentVideoStudioState()
