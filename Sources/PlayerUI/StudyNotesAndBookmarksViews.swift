@@ -6,6 +6,17 @@ import UniformTypeIdentifiers
 
 // MARK: - Study Notes Tab
 
+private struct NoteDraftTimestampLabel: View {
+    @ObservedObject var clock: PlaybackClockModel
+    @ObservedObject var viewModel: PlayerViewModel
+
+    var body: some View {
+        Text("Add Note at \(TimecodeFormatter.format(viewModel.hasUnsavedNoteDraft ? viewModel.pendingNoteDraftTimestamp : clock.currentTime))")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+    }
+}
+
 public struct StudyNotesTabView: View {
     @ObservedObject public var viewModel: PlayerViewModel
     @State private var searchQuery: String = ""
@@ -59,9 +70,7 @@ public struct StudyNotesTabView: View {
     private var composerSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Add Note at \(TimecodeFormatter.format(viewModel.hasUnsavedNoteDraft ? viewModel.pendingNoteDraftTimestamp : viewModel.state.currentTime))")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                NoteDraftTimestampLabel(clock: viewModel.playbackClock, viewModel: viewModel)
                 Spacer()
                 Button("Capture Time") {
                     viewModel.pendingNoteDraftTimestamp = StudyTimestampValidator.sanitize(viewModel.state.currentTime)

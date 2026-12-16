@@ -226,19 +226,46 @@ extension PlayerViewModel {
 
     private func commitAudioProcessingState(_ next: AudioProcessingState) {
         audioProcessingState = next
-        persistCurrentAudioStudioState()
-        Task {
-            await applyAudioProcessingToEngine(next)
+        schedulePersistAudioStudioState()
+        enqueueAudioProcessing(next)
+    }
+
+    private func enqueueAudioProcessing(_ nextState: AudioProcessingState) {
+        pendingAudioProcessing = nextState
+        guard !isAudioProcessingPumpRunning else { return }
+        isAudioProcessingPumpRunning = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isAudioProcessingPumpRunning = false }
+            while let next = self.pendingAudioProcessing {
+                self.pendingAudioProcessing = nil
+                await self.applyAudioProcessingToEngine(next)
+            }
         }
     }
 
     private func applyAudioProcessingToEngine(_ state: AudioProcessingState) async {
         do {
             try await session?.applyAudioProcessing(state)
-            await syncStateFromSession()
         } catch {
             lastErrorBanner = error.localizedDescription
         }
+    }
+
+    private func schedulePersistAudioStudioState() {
+        audioStudioPersistTask?.cancel()
+        audioStudioPersistTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let self else { return }
+            self.persistCurrentAudioStudioState()
+        }
+    }
+
+    func flushAudioStudioPersistenceIfNeeded() {
+        guard audioStudioPersistTask != nil else { return }
+        audioStudioPersistTask?.cancel()
+        audioStudioPersistTask = nil
+        persistCurrentAudioStudioState()
     }
 
     func persistCurrentAudioStudioState() {

@@ -54,7 +54,39 @@ public extension PlayerViewModel {
 
     func setLibrarySearchQuery(_ query: String) {
         librarySearchQuery = query
+        librarySearchTask?.cancel()
         refreshLibrary()
+    }
+
+    func scheduleLibrarySearchQuery(_ query: String) {
+        librarySearchQuery = query
+        librarySearchTask?.cancel()
+        let capturedQuery = query
+        let capturedFilter = libraryFilter
+        let capturedCollectionID = librarySelectedCollectionID
+        let capturedSort = librarySort
+        guard let database else {
+            libraryItems = []
+            return
+        }
+        librarySearchTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, let self else { return }
+            let results = await Task.detached(priority: .userInitiated) {
+                (try? database.fetchLibraryItemSummaries(
+                    filter: capturedFilter,
+                    searchQuery: capturedQuery,
+                    collectionID: capturedCollectionID,
+                    sort: capturedSort
+                )) ?? []
+            }.value
+            guard !Task.isCancelled,
+                  self.librarySearchQuery == capturedQuery,
+                  self.libraryFilter == capturedFilter,
+                  self.librarySelectedCollectionID == capturedCollectionID,
+                  self.librarySort == capturedSort else { return }
+            self.libraryItems = results
+        }
     }
 
     func setLibrarySort(_ sort: LibrarySortOption) {
@@ -135,7 +167,9 @@ public extension PlayerViewModel {
             var cancelled = false
             var lastScanError: String?
 
-            let existing = (try? database.fetchLibraryItemSummaries(filter: .all, limit: 10_000)) ?? []
+            let existing = await Task.detached(priority: .utility) {
+                (try? database.fetchLibraryItemSummaries(filter: .all, limit: 10_000)) ?? []
+            }.value
             var knownByPath: [String: KnownLibraryScanEntry] = [:]
             for item in existing {
                 if let urlStr = item.primaryLocation?.urlString,
@@ -185,25 +219,21 @@ public extension PlayerViewModel {
                         }
                         guard shouldMutate else { return }
                         let payload = batch.map { ($0.url, $0.sample, Data?.none) }
-                        var discoveredDelta = 0
-                        var updatedDelta = 0
-                        var needsReviewDelta = 0
-                        var batchError: String?
-                        do {
-                            let stats = try database.ingestScannedFiles(payload)
-                            discoveredDelta = stats.discovered
-                            updatedDelta = stats.updated
-                            needsReviewDelta = stats.needsReview
-                        } catch {
-                            batchError = "Library ingestion error: \(error.localizedDescription)"
-                        }
+                        let ingestOutcome: (discovered: Int, updated: Int, needsReview: Int, error: String?) = await Task.detached(priority: .utility) {
+                            do {
+                                let stats = try database.ingestScannedFiles(payload)
+                                return (stats.discovered, stats.updated, stats.needsReview, nil)
+                            } catch {
+                                return (0, 0, 0, "Library ingestion error: \(error.localizedDescription)")
+                            }
+                        }.value
                         await MainActor.run { [weak self] in
                             guard let self, !Task.isCancelled, self.libraryScanGeneration == scanGen, self.database === database else { return }
                             self.libraryScanProgress.scannedFiles = baseScanned + folderScannedCount
-                            self.libraryScanProgress.discoveredMedia += discoveredDelta
-                            self.libraryScanProgress.updatedMedia += updatedDelta
-                            self.libraryScanProgress.needsReviewCount += needsReviewDelta
-                            if let batchError {
+                            self.libraryScanProgress.discoveredMedia += ingestOutcome.discovered
+                            self.libraryScanProgress.updatedMedia += ingestOutcome.updated
+                            self.libraryScanProgress.needsReviewCount += ingestOutcome.needsReview
+                            if let batchError = ingestOutcome.error {
                                 self.libraryScanProgress.lastError = batchError
                                 self.persistenceWarningBanner = batchError
                             }
@@ -226,14 +256,16 @@ public extension PlayerViewModel {
                     }
 
                     if result.enumerationCompleted {
-                        if let offlineCount = try? database.markMissingLocationsOffline(
-                            underFolderPath: folder.path,
-                            isRecursive: folder.isRecursive,
-                            presentFilePaths: result.presentFilePaths
-                        ) {
-                            totalOffline += offlineCount
-                        }
-                        try? database.updateWatchedFolderLastScanned(id: folder.id, date: Date())
+                        let offlineCount = await Task.detached(priority: .utility) {
+                            let count = (try? database.markMissingLocationsOffline(
+                                underFolderPath: folder.path,
+                                isRecursive: folder.isRecursive,
+                                presentFilePaths: result.presentFilePaths
+                            )) ?? 0
+                            try? database.updateWatchedFolderLastScanned(id: folder.id, date: Date())
+                            return count
+                        }.value
+                        totalOffline += offlineCount
                     } else if lastScanError == nil {
                         lastScanError = "Folder '\(folder.displayName)' was unreadable or partially enumerated; offline status was not altered."
                     }
@@ -354,29 +386,42 @@ public extension PlayerViewModel {
         let id = summary.id
         guard libraryPosterCache[id] == nil,
               libraryPosterTasks[id] == nil,
+              !libraryPosterQueue.contains(where: { $0.id == id }),
               summary.availabilityState == .available,
               let urlStr = summary.primaryLocation?.urlString,
               let url = URL(string: urlStr),
               url.isFileURL else { return }
 
-        let service = timelineThumbnailService
         let duration = summary.resumePosition?.durationSec ?? 10.0
         let fp = summary.mediaItem.contentFingerprint ?? url.lastPathComponent
         let size = summary.mediaItem.fileSizeBytes ?? 0
+        libraryPosterQueue.append((id: id, url: url, duration: duration, fingerprint: fp, fileSize: size))
+        pumpLibraryPosterQueue()
+    }
 
-        libraryPosterTasks[id] = Task { [weak self] in
-            let res = await service.extractPosterThumbnail(
-                for: url,
-                duration: duration,
-                mediaIdentityKey: id.uuidString,
-                contentFingerprint: fp,
-                fileSizeBytes: size
-            )
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.libraryPosterTasks[id] = nil
-                if case let .image(data, _, _, _) = res, let image = NSImage(data: data) {
-                    self.libraryPosterCache[id] = image
+    private func pumpLibraryPosterQueue() {
+        let maxConcurrentPosters = 2
+        while activeLibraryPosterCount < maxConcurrentPosters, !libraryPosterQueue.isEmpty {
+            let job = libraryPosterQueue.removeFirst()
+            guard libraryPosterCache[job.id] == nil, libraryPosterTasks[job.id] == nil else { continue }
+            activeLibraryPosterCount += 1
+            let service = timelineThumbnailService
+            libraryPosterTasks[job.id] = Task.detached(priority: .utility) { [weak self] in
+                let res = await service.extractPosterThumbnail(
+                    for: job.url,
+                    duration: job.duration,
+                    mediaIdentityKey: job.id.uuidString,
+                    contentFingerprint: job.fingerprint,
+                    fileSizeBytes: job.fileSize
+                )
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.libraryPosterTasks[job.id] = nil
+                    self.activeLibraryPosterCount = max(0, self.activeLibraryPosterCount - 1)
+                    if case let .image(data, _, _, _) = res, let image = NSImage(data: data) {
+                        self.libraryPosterCache[job.id] = image
+                    }
+                    self.pumpLibraryPosterQueue()
                 }
             }
         }

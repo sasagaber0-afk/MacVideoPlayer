@@ -90,11 +90,12 @@ public struct StudyWorkspaceView: View {
                         }
                         if let base = dragStartWidth {
                             let next = base - Double(value.translation.width)
-                            viewModel.setStudyWorkspacePreferences { $0.panelWidth = next }
+                            viewModel.studyWorkspacePreferences.panelWidth = StudyWorkspacePreferences.clampPanelWidth(next)
                         }
                     }
                     .onEnded { _ in
                         dragStartWidth = nil
+                        viewModel.scheduleSaveStudyWorkspacePreferences()
                     }
             )
             .accessibilityLabel("Resize Study Panel")

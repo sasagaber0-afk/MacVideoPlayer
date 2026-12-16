@@ -8,6 +8,74 @@ public enum TransportBarDensity: String, Sendable, Equatable {
     case ultraCompact
 }
 
+private struct MVPTransportIconButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.65 : 1.0)
+            .scaleEffect(configuration.isPressed ? 0.92 : 1.0)
+    }
+}
+
+private struct TransportTimelineRow: View {
+    @ObservedObject var clock: PlaybackClockModel
+    @ObservedObject var viewModel: PlayerViewModel
+    let density: TransportBarDensity
+
+    var body: some View {
+        let state = viewModel.state
+        HStack(spacing: density == .ultraCompact ? MVPDesignTokens.Spacing.xs : MVPDesignTokens.Spacing.sm + 2) {
+            Text(TimecodeFormatter.format(clock.currentTime))
+                .font(density == .ultraCompact ? .caption2.monospacedDigit() : MVPDesignTokens.Typography.timecode)
+                .foregroundStyle(.primary)
+                .frame(minWidth: density == .ultraCompact ? 40 : 50, alignment: .trailing)
+                .accessibilityIdentifier("player.elapsedTime")
+
+            TimelineScrubberView(
+                currentTime: clock.currentTime,
+                duration: clock.duration,
+                bufferedTime: clock.bufferedTime,
+                abLoopA: viewModel.timelineFilter.showABLoopRange ? state.abLoopA : nil,
+                abLoopB: viewModel.timelineFilter.showABLoopRange ? state.abLoopB : nil,
+                markers: viewModel.timelineMarkers,
+                zoomWindow: viewModel.timelineZoomWindow,
+                hoverThumbnail: viewModel.hoverPreviewThumbnail,
+                showHoverThumbnails: viewModel.timelineFilter.showHoverThumbnails,
+                onScrubbingChanged: { viewModel.setScrubbing($0) },
+                onSeek: { target in
+                    Task { await viewModel.seek(to: target, mode: .exact) }
+                },
+                onPreviewSeek: { target in
+                    viewModel.scrubPreviewSeek(to: target)
+                },
+                onHoverTimeChanged: { previewTime in
+                    viewModel.requestHoverThumbnail(at: previewTime)
+                },
+                onMarkerSelected: { marker in
+                    Task { await viewModel.seekToTimelineMarker(marker) }
+                }
+            )
+
+            Button {
+                viewModel.updatePreferences { $0.showRemainingTime.toggle() }
+            } label: {
+                let text = viewModel.preferences.showRemainingTime
+                    ? TimecodeFormatter.remaining(current: clock.currentTime, duration: clock.duration)
+                    : TimecodeFormatter.format(clock.duration)
+                Text(text)
+                    .font(density == .ultraCompact ? .caption2.monospacedDigit() : MVPDesignTokens.Typography.timecode)
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: density == .ultraCompact ? 44 : 58, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(viewModel.preferences.showRemainingTime ? "Show Total Duration" : "Show Remaining Time")
+            .accessibilityIdentifier("player.remainingTimeToggle")
+            .accessibilityLabel(viewModel.preferences.showRemainingTime ? "Remaining Time" : "Total Duration")
+        }
+    }
+}
+
 public struct FloatingTransportBarView: View {
     @ObservedObject public var viewModel: PlayerViewModel
     public let availableWidth: CGFloat?
@@ -64,51 +132,7 @@ public struct FloatingTransportBarView: View {
         let rowSpacing: CGFloat = density == .ultraCompact ? MVPDesignTokens.Spacing.xs : MVPDesignTokens.Spacing.sm
 
         let content = VStack(spacing: density == .ultraCompact ? MVPDesignTokens.Spacing.xs : MVPDesignTokens.Spacing.sm) {
-            HStack(spacing: density == .ultraCompact ? MVPDesignTokens.Spacing.xs : MVPDesignTokens.Spacing.sm + 2) {
-                Text(TimecodeFormatter.format(state.currentTime))
-                    .font(density == .ultraCompact ? .caption2.monospacedDigit() : MVPDesignTokens.Typography.timecode)
-                    .foregroundStyle(.primary)
-                    .frame(minWidth: density == .ultraCompact ? 40 : 50, alignment: .trailing)
-                    .accessibilityIdentifier("player.elapsedTime")
-
-                TimelineScrubberView(
-                    currentTime: state.currentTime,
-                    duration: state.duration,
-                    bufferedTime: state.bufferedTime,
-                    abLoopA: viewModel.timelineFilter.showABLoopRange ? state.abLoopA : nil,
-                    abLoopB: viewModel.timelineFilter.showABLoopRange ? state.abLoopB : nil,
-                    markers: viewModel.timelineMarkers,
-                    zoomWindow: viewModel.timelineZoomWindow,
-                    hoverThumbnail: viewModel.hoverPreviewThumbnail,
-                    showHoverThumbnails: viewModel.timelineFilter.showHoverThumbnails,
-                    onScrubbingChanged: { viewModel.setScrubbing($0) },
-                    onSeek: { target in
-                        Task { await viewModel.seek(to: target, mode: .exact) }
-                    },
-                    onHoverTimeChanged: { previewTime in
-                        viewModel.requestHoverThumbnail(at: previewTime)
-                    },
-                    onMarkerSelected: { marker in
-                        Task { await viewModel.seekToTimelineMarker(marker) }
-                    }
-                )
-
-                Button {
-                    viewModel.updatePreferences { $0.showRemainingTime.toggle() }
-                } label: {
-                    let text = viewModel.preferences.showRemainingTime
-                        ? TimecodeFormatter.remaining(current: state.currentTime, duration: state.duration)
-                        : TimecodeFormatter.format(state.duration)
-                    Text(text)
-                        .font(density == .ultraCompact ? .caption2.monospacedDigit() : MVPDesignTokens.Typography.timecode)
-                        .foregroundStyle(.secondary)
-                        .frame(minWidth: density == .ultraCompact ? 44 : 58, alignment: .leading)
-                }
-                .buttonStyle(.plain)
-                .help(viewModel.preferences.showRemainingTime ? "Show Total Duration" : "Show Remaining Time")
-                .accessibilityIdentifier("player.remainingTimeToggle")
-                .accessibilityLabel(viewModel.preferences.showRemainingTime ? "Remaining Time" : "Total Duration")
-            }
+            TransportTimelineRow(clock: viewModel.playbackClock, viewModel: viewModel, density: density)
 
             HStack(spacing: rowSpacing) {
                 // Primary Transport Group
@@ -120,7 +144,7 @@ public struct FloatingTransportBarView: View {
                             Image(systemName: "backward.end.fill")
                                 .frame(width: buttonSize, height: buttonSize)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(MVPTransportIconButtonStyle())
                         .disabled(!viewModel.queue.hasPrevious)
                         .help("Previous Item")
                         .accessibilityIdentifier("player.previousButton")
@@ -133,7 +157,7 @@ public struct FloatingTransportBarView: View {
                         Image(systemName: seekSymbolName(interval: shortInterval, forward: false))
                             .frame(width: buttonSize, height: buttonSize)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(MVPTransportIconButtonStyle())
                     .help("Seek Backward \(Int(shortInterval)) Seconds (←)")
                     .accessibilityIdentifier("player.seekBackwardButton")
                     .accessibilityLabel("Seek Backward \(Int(shortInterval)) Seconds")
@@ -145,7 +169,7 @@ public struct FloatingTransportBarView: View {
                             .font(density == .ultraCompact ? .body.weight(.semibold) : .title3.weight(.semibold))
                             .frame(width: playSize, height: playSize)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(MVPTransportIconButtonStyle())
                     .help(isPlaying ? "Pause (Space)" : "Play (Space)")
                     .accessibilityIdentifier("player.playPauseButton")
                     .accessibilityLabel(isPlaying ? "Pause" : "Play")
@@ -156,7 +180,7 @@ public struct FloatingTransportBarView: View {
                         Image(systemName: seekSymbolName(interval: shortInterval, forward: true))
                             .frame(width: buttonSize, height: buttonSize)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(MVPTransportIconButtonStyle())
                     .help("Seek Forward \(Int(shortInterval)) Seconds (→)")
                     .accessibilityIdentifier("player.seekForwardButton")
                     .accessibilityLabel("Seek Forward \(Int(shortInterval)) Seconds")
@@ -168,7 +192,7 @@ public struct FloatingTransportBarView: View {
                             Image(systemName: "forward.end.fill")
                                 .frame(width: buttonSize, height: buttonSize)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(MVPTransportIconButtonStyle())
                         .disabled(!viewModel.queue.hasNext)
                         .help("Next Item")
                         .accessibilityIdentifier("player.nextButton")
@@ -188,7 +212,7 @@ public struct FloatingTransportBarView: View {
                         Image(systemName: state.isMuted || state.volume <= 0.001 ? "speaker.slash.fill" : "speaker.wave.2.fill")
                             .frame(width: buttonSize, height: buttonSize)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(MVPTransportIconButtonStyle())
                     .help(state.isMuted ? "Unmute (M)" : "Mute (M)")
                     .accessibilityIdentifier("player.muteButton")
                     .accessibilityLabel(state.isMuted ? "Unmute" : "Mute")
@@ -233,7 +257,7 @@ public struct FloatingTransportBarView: View {
                         Image(systemName: isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                             .frame(width: buttonSize, height: buttonSize)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(MVPTransportIconButtonStyle())
                     .help("Toggle Fullscreen (F)")
                     .accessibilityIdentifier("player.fullscreenButton")
                     .accessibilityLabel(isFullscreen ? "Exit Fullscreen" : "Enter Fullscreen")
@@ -333,7 +357,7 @@ public struct FloatingTransportBarView: View {
             Image(systemName: viewModel.state.isSubtitlesVisible ? "captions.bubble.fill" : "captions.bubble")
                 .frame(width: MVPDesignTokens.HitTarget.secondaryButtonSize, height: MVPDesignTokens.HitTarget.secondaryButtonSize)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MVPTransportIconButtonStyle())
         .help("Toggle Subtitles (S)")
         .accessibilityIdentifier("player.subtitleVisibilityToggle")
         .accessibilityLabel(viewModel.state.isSubtitlesVisible ? "Hide Subtitles" : "Show Subtitles")
@@ -351,7 +375,7 @@ public struct FloatingTransportBarView: View {
             Image(systemName: hasDelay ? "timer.circle.fill" : "timer")
                 .frame(width: buttonSize, height: buttonSize)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MVPTransportIconButtonStyle())
         .help("Audio & Subtitle Sync Delay")
         .accessibilityIdentifier("player.delayButton")
         .accessibilityLabel("Audio and Subtitle Delay")

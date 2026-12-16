@@ -7,7 +7,16 @@ import Persistence
 @MainActor
 public extension PlayerViewModel {
     var timelineMarkers: [StudyTimelineMarker] {
-        unifiedStudyMarkers.filter { timelineFilter.isVisible($0) }
+        if let cached = cachedTimelineMarkers {
+            return cached
+        }
+        let built = unifiedStudyMarkers.filter { timelineFilter.isVisible($0) }
+        cachedTimelineMarkers = built
+        return built
+    }
+
+    func invalidateTimelineMarkersCache() {
+        cachedTimelineMarkers = nil
     }
 
     var timelineZoomWindow: TimelineZoomWindow {
@@ -116,14 +125,21 @@ public extension PlayerViewModel {
               let media = state.media,
               state.duration > 0 else {
             hoverPreviewThumbnail = nil
+            lastHoverThumbnailBucketKey = nil
+            return
+        }
+
+        let duration = state.duration
+        let quantized = ThumbnailCachePolicy.quantize(timestamp: timestampSec, duration: duration)
+        let mediaIDKey = activeMediaItem?.id.uuidString ?? media.url.absoluteString
+        let bucketKey = "\(mediaIDKey)|\(String(format: "%.3f", quantized))"
+        if bucketKey == lastHoverThumbnailBucketKey && hoverPreviewThumbnail != nil {
             return
         }
 
         hoverThumbnailTask?.cancel()
         hoverThumbnailGeneration &+= 1
         let gen = hoverThumbnailGeneration
-        let duration = state.duration
-        let mediaIDKey = activeMediaItem?.id.uuidString ?? media.url.absoluteString
         let fingerprint = activeMediaItem?.contentFingerprint ?? media.url.lastPathComponent
         let fileSize = activeMediaItem?.fileSizeBytes ?? 0
         let url = media.url
@@ -149,7 +165,6 @@ public extension PlayerViewModel {
             switch result {
             case let .image(data, actualSec, width, height):
                 let image = NSImage(data: data)
-                let quantized = ThumbnailCachePolicy.quantize(timestamp: timestampSec, duration: duration)
                 let key = TimelineThumbnailService.makeCacheKey(
                     mediaIdentityKey: mediaIDKey,
                     contentFingerprint: fingerprint,
@@ -169,16 +184,16 @@ public extension PlayerViewModel {
                 Task.detached(priority: .utility) {
                     try? db?.upsertThumbnailCacheEntry(entry)
                 }
-                let stats = await service.cacheStats()
                 await MainActor.run { [weak self] in
                     guard let self, self.hoverThumbnailGeneration == gen else { return }
+                    self.lastHoverThumbnailBucketKey = bucketKey
                     self.hoverPreviewThumbnail = image
                     self.hoverPreviewUnsupportedReason = nil
-                    self.thumbnailCacheStats = stats
                 }
             case let .unsupportedFormat(reason):
                 await MainActor.run { [weak self] in
                     guard let self, self.hoverThumbnailGeneration == gen else { return }
+                    self.lastHoverThumbnailBucketKey = bucketKey
                     self.hoverPreviewThumbnail = nil
                     self.hoverPreviewUnsupportedReason = reason
                 }
@@ -195,6 +210,7 @@ public extension PlayerViewModel {
         hoverThumbnailTask?.cancel()
         hoverThumbnailTask = nil
         hoverThumbnailGeneration &+= 1
+        lastHoverThumbnailBucketKey = nil
         hoverPreviewTime = nil
         hoverPreviewThumbnail = nil
     }

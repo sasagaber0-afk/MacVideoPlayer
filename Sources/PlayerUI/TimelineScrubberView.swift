@@ -15,6 +15,7 @@ public struct TimelineScrubberView: View {
     public let showHoverThumbnails: Bool
     public let onScrubbingChanged: (Bool) -> Void
     public let onSeek: (TimeInterval) -> Void
+    public let onPreviewSeek: ((TimeInterval) -> Void)?
     public let onHoverTimeChanged: ((TimeInterval?) -> Void)?
     public let onMarkerSelected: ((StudyTimelineMarker) -> Void)?
 
@@ -36,6 +37,7 @@ public struct TimelineScrubberView: View {
         showHoverThumbnails: Bool = true,
         onScrubbingChanged: @escaping (Bool) -> Void,
         onSeek: @escaping (TimeInterval) -> Void,
+        onPreviewSeek: ((TimeInterval) -> Void)? = nil,
         onHoverTimeChanged: ((TimeInterval?) -> Void)? = nil,
         onMarkerSelected: ((StudyTimelineMarker) -> Void)? = nil
     ) {
@@ -50,6 +52,7 @@ public struct TimelineScrubberView: View {
         self.showHoverThumbnails = showHoverThumbnails
         self.onScrubbingChanged = onScrubbingChanged
         self.onSeek = onSeek
+        self.onPreviewSeek = onPreviewSeek
         self.onHoverTimeChanged = onHoverTimeChanged
         self.onMarkerSelected = onMarkerSelected
     }
@@ -183,6 +186,7 @@ public struct TimelineScrubberView: View {
                         if let t = dragTargetTime {
                             hoverRatio = activeWindow.normalizedX(forTime: t)
                             onHoverTimeChanged?(t)
+                            onPreviewSeek?(t)
                         }
                     }
                     .onEnded { value in
@@ -221,8 +225,11 @@ public struct TimelineScrubberView: View {
         let color = markerColor(for: cluster.primaryKind)
         Button {
             if let first = cluster.markers.first {
-                onMarkerSelected?(first)
-                onSeek(first.timestampSec)
+                if let onMarkerSelected {
+                    onMarkerSelected(first)
+                } else {
+                    onSeek(first.timestampSec)
+                }
             }
         } label: {
             HStack(spacing: 2) {

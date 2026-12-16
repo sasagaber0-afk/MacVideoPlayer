@@ -8,8 +8,44 @@ import Persistence
 import Playback
 
 @MainActor
+public final class PlaybackClockModel: ObservableObject {
+    @Published public var currentTime: TimeInterval = 0
+    @Published public var bufferedTime: TimeInterval = 0
+    @Published public var duration: TimeInterval = 0
+
+    public init() {}
+}
+
+@MainActor
 public final class PlayerViewModel: ObservableObject {
-    @Published public private(set) var state = PlaybackState()
+    public let playbackClock = PlaybackClockModel()
+    private var _state = PlaybackState()
+    public var state: PlaybackState { _state }
+
+    func setState(_ next: PlaybackState) {
+        let old = _state
+        if playbackClock.currentTime != next.currentTime {
+            playbackClock.currentTime = next.currentTime
+        }
+        if playbackClock.bufferedTime != next.bufferedTime {
+            playbackClock.bufferedTime = next.bufferedTime
+        }
+        if playbackClock.duration != next.duration {
+            playbackClock.duration = next.duration
+        }
+
+        var oldStructural = old
+        oldStructural.currentTime = 0
+        oldStructural.bufferedTime = 0
+        var nextStructural = next
+        nextStructural.currentTime = 0
+        nextStructural.bufferedTime = 0
+
+        if oldStructural != nextStructural {
+            objectWillChange.send()
+        }
+        _state = next
+    }
     @Published public private(set) var capabilities = PlaybackCapabilities()
     @Published public private(set) var diagnostics = PlaybackDiagnostic()
     @Published public private(set) var auxiliaryInfo: AuxiliaryMediaInspection?
@@ -59,10 +95,18 @@ public final class PlayerViewModel: ObservableObject {
     @Published public internal(set) var missingMediaItem: MediaItemRecord?
     @Published public internal(set) var relinkMismatches: [String] = []
     @Published public var studyWorkspacePreferences: StudyWorkspacePreferences = StudyWorkspacePreferences()
-    @Published public internal(set) var studyBookmarks: [MediaBookmark] = []
-    @Published public internal(set) var studyNotes: [StudyNote] = []
-    @Published public internal(set) var userChapters: [MediaChapter] = []
-    @Published public internal(set) var questionMarkers: [QuestionMarker] = []
+    @Published public internal(set) var studyBookmarks: [MediaBookmark] = [] {
+        didSet { invalidateTimelineMarkersCache() }
+    }
+    @Published public internal(set) var studyNotes: [StudyNote] = [] {
+        didSet { invalidateTimelineMarkersCache() }
+    }
+    @Published public internal(set) var userChapters: [MediaChapter] = [] {
+        didSet { invalidateTimelineMarkersCache() }
+    }
+    @Published public internal(set) var questionMarkers: [QuestionMarker] = [] {
+        didSet { invalidateTimelineMarkersCache() }
+    }
     @Published public internal(set) var flashcards: [Flashcard] = []
     @Published public internal(set) var reviewQueueItems: [ReviewQueueItem] = []
     @Published public internal(set) var watchedIntervals: [WatchedInterval] = []
@@ -100,16 +144,24 @@ public final class PlayerViewModel: ObservableObject {
     var transcriptImportTask: Task<Void, Never>?
     var transcriptGeneration: UInt64 = 0
     // Phase 8 Smart Timeline state (logic in PlayerViewModel+Timeline.swift)
-    @Published public var timelineFilter: TimelineMarkerFilterState = TimelineMarkerFilterState()
+    @Published public var timelineFilter: TimelineMarkerFilterState = TimelineMarkerFilterState() {
+        didSet {
+            if oldValue != timelineFilter {
+                invalidateTimelineMarkersCache()
+            }
+        }
+    }
     @Published public var timelineZoomLevel: Double = 1.0
     @Published public var timelineZoomCenterSec: TimeInterval = 0
     @Published public internal(set) var hoverPreviewThumbnail: NSImage?
-    @Published public internal(set) var hoverPreviewTime: TimeInterval?
+    public internal(set) var hoverPreviewTime: TimeInterval?
     @Published public internal(set) var hoverPreviewUnsupportedReason: String?
     @Published public internal(set) var thumbnailCacheStats: ThumbnailCacheStats = .empty
     public let timelineThumbnailService: TimelineThumbnailService
     var hoverThumbnailTask: Task<Void, Never>?
     var hoverThumbnailGeneration: UInt64 = 0
+    var lastHoverThumbnailBucketKey: String?
+    var cachedTimelineMarkers: [StudyTimelineMarker]?
     // Phase 9 Media Library state (logic in PlayerViewModel+Library.swift)
     @Published public var isLibraryPresented: Bool = false
     @Published public internal(set) var libraryItems: [LibraryItemSummary] = []
@@ -125,8 +177,11 @@ public final class PlayerViewModel: ObservableObject {
     @Published public internal(set) var libraryPosterCache: [UUID: NSImage] = [:]
     public let libraryScanner = MediaLibraryScanner()
     var libraryScanTask: Task<Void, Never>?
+    var librarySearchTask: Task<Void, Never>?
     var libraryScanGeneration: UInt64 = 0
     var libraryPosterTasks: [UUID: Task<Void, Never>] = [:]
+    var libraryPosterQueue: [(id: UUID, url: URL, duration: TimeInterval, fingerprint: String, fileSize: Int64)] = []
+    var activeLibraryPosterCount = 0
     // Phase 10 Streaming, Networking & Advanced Window Modes state (logic in PlayerViewModel+NetworkAndWindow.swift)
     @Published public var isOpenURLSheetPresented: Bool = false
     @Published public internal(set) var networkStatus: NetworkPlaybackStatus = .idle
@@ -158,11 +213,16 @@ public final class PlayerViewModel: ObservableObject {
     public let databaseURL: URL?
     var session: (any PlaybackSession)?
     private var activeSecurityAccess: SecurityScopedAccessSession?
+    private var cachedSecurityBookmarkData: Data?
     var activeSubtitleAccessSessions: [SecurityScopedAccessSession] = []
     private var observationTasks: [Task<Void, Never>] = []
     private var sessionStartupTask: Task<Void, Never>?
     private var hideControlsTask: Task<Void, Never>?
     private var hudTask: Task<Void, Never>?
+    private var positionPersistTask: Task<Void, Never>?
+    private var inspectorPrefsSaveTask: Task<Void, Never>?
+    private var studyPrefsSaveTask: Task<Void, Never>?
+    private var lastHoverActivityResetUptime: UInt64 = 0
     private var lastPositionPersistUptime: UInt64 = 0
     private var pendingAutoAdvanceForMediaID: UUID?
     var activeLoadGeneration: UInt64 = 0
@@ -172,6 +232,30 @@ public final class PlayerViewModel: ObservableObject {
     var studyTimerTickTask: Task<Void, Never>?
     var sleepObserverTokens: [NSObjectProtocol] = []
     private var isShutDown = false
+
+    // Coalescing pumps for high-frequency continuous controls
+    var pendingVideoTransform: (transform: VideoTransformState, aspect: Double?)?
+    var isVideoTransformPumpRunning = false
+    var pendingVideoAdjustments: VideoAdjustmentState?
+    var isVideoAdjustmentsPumpRunning = false
+    var videoStudioPersistTask: Task<Void, Never>?
+
+    var pendingAudioProcessing: AudioProcessingState?
+    var isAudioProcessingPumpRunning = false
+    var audioStudioPersistTask: Task<Void, Never>?
+
+    var pendingSubtitleStyle: SubtitleStyle?
+    var isSubtitleStylePumpRunning = false
+    var subtitleStylePersistTask: Task<Void, Never>?
+
+    var pendingVolumeTarget: Double?
+    var isVolumePumpRunning = false
+    var volumePrefsPersistTask: Task<Void, Never>?
+
+    var pendingPreviewSeekTime: TimeInterval?
+    var isPreviewSeekPumpRunning = false
+    var previewSeekTask: Task<Void, Never>?
+    var lastPreviewSeekUptime: UInt64 = 0
 
     public static let playlistExtensions: Set<String> = ["m3u", "m3u8"]
     public static let subtitleExtensions: Set<String> = ["srt", "vtt", "ass", "ssa"]
@@ -431,6 +515,7 @@ public final class PlayerViewModel: ObservableObject {
         let access: SecurityScopedAccessSession? = url.isFileURL ? SecurityScopedAccessSession(url: url) : nil
         activeSecurityAccess = access
         let bookmark = access?.makeBookmarkData()
+        cachedSecurityBookmarkData = bookmark
         if !url.isFileURL {
             lastRequestedStreamURL = url
             networkStatus = .connecting(attempt: 1)
@@ -581,50 +666,70 @@ public final class PlayerViewModel: ObservableObject {
 
     func syncStateFromSession() async {
         guard let session else { return }
-        self.state = await session.currentState()
+        self.setState(await session.currentState())
     }
 
     public func togglePlayPause() async {
+        let previousState = state
         do {
             if state.status == .ended {
                 await restartCurrentMedia()
                 return
             }
+            var optimistic = state
+            optimistic.status = (state.status == .playing) ? .paused : .playing
+            setState(optimistic)
+            notifyUserActivity(showControls: true)
             try await session?.togglePlayPause()
             await syncStateFromSession()
-            notifyUserActivity(showControls: true)
         } catch {
+            setState(previousState)
             lastErrorBanner = error.localizedDescription
         }
     }
 
     public func play() async {
+        let previousState = state
+        var optimistic = state
+        optimistic.status = .playing
+        setState(optimistic)
+        notifyUserActivity(showControls: true)
         do {
             try await session?.play()
             await syncStateFromSession()
-            notifyUserActivity(showControls: true)
         } catch {
+            setState(previousState)
             lastErrorBanner = error.localizedDescription
         }
     }
 
     public func pause() async {
+        let previousState = state
+        var optimistic = state
+        optimistic.status = .paused
+        setState(optimistic)
+        notifyUserActivity(showControls: true)
         do {
             try await session?.pause()
             await syncStateFromSession()
-            notifyUserActivity(showControls: true)
         } catch {
+            setState(previousState)
             lastErrorBanner = error.localizedDescription
         }
     }
 
     public func restartCurrentMedia() async {
         do {
+            var optimistic = state
+            optimistic.currentTime = 0
+            optimistic.status = .playing
+            setState(optimistic)
+            notifyUserActivity(showControls: true)
             try await session?.seek(to: 0, mode: .exact)
             try await session?.play()
             await syncStateFromSession()
-            notifyUserActivity(showControls: true)
         } catch {
+            await syncStateFromSession()
             lastErrorBanner = error.localizedDescription
         }
     }
@@ -632,27 +737,66 @@ public final class PlayerViewModel: ObservableObject {
     public func stopPlayback() async {
         do {
             persistCurrentPositionIfNeeded(force: true)
+            var optimistic = state
+            optimistic.status = .idle
+            optimistic.currentTime = 0
+            setState(optimistic)
+            isControlsVisible = true
             try await session?.stop()
             await syncStateFromSession()
-            isControlsVisible = true
         } catch {
+            await syncStateFromSession()
             lastErrorBanner = error.localizedDescription
         }
     }
 
     public func seek(to seconds: TimeInterval, mode: SeekMode = .exact) async {
+        pendingPreviewSeekTime = nil
+        previewSeekTask?.cancel()
+        previewSeekTask = nil
+        isPreviewSeekPumpRunning = false
+
+        let clamped: TimeInterval
+        if state.duration > 0 {
+            clamped = max(0, min(state.duration, seconds))
+        } else {
+            clamped = max(0, seconds)
+        }
+        var optimistic = state
+        optimistic.currentTime = clamped
+        setState(optimistic)
+        notifyUserActivity(showControls: true)
         do {
-            let clamped: TimeInterval
-            if state.duration > 0 {
-                clamped = max(0, min(state.duration, seconds))
-            } else {
-                clamped = max(0, seconds)
-            }
             try await session?.seek(to: clamped, mode: mode)
             await syncStateFromSession()
-            notifyUserActivity(showControls: true)
         } catch {
+            await syncStateFromSession()
             lastErrorBanner = error.localizedDescription
+        }
+    }
+
+    /// Coalesced keyframe preview seek used during active scrubber dragging.
+    public func scrubPreviewSeek(to seconds: TimeInterval) {
+        let clamped = state.duration > 0 ? max(0, min(state.duration, seconds)) : max(0, seconds)
+        let now = DispatchTime.now().uptimeNanoseconds
+        if now - lastPreviewSeekUptime < 80_000_000 && isPreviewSeekPumpRunning {
+            pendingPreviewSeekTime = clamped
+            return
+        }
+        pendingPreviewSeekTime = clamped
+        guard !isPreviewSeekPumpRunning else { return }
+        isPreviewSeekPumpRunning = true
+        previewSeekTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isPreviewSeekPumpRunning = false }
+            while let target = self.pendingPreviewSeekTime {
+                guard !Task.isCancelled else { return }
+                self.pendingPreviewSeekTime = nil
+                self.lastPreviewSeekUptime = DispatchTime.now().uptimeNanoseconds
+                try? await self.session?.seek(to: target, mode: .approximate)
+                guard !Task.isCancelled else { return }
+                try? await Task.sleep(for: .milliseconds(75))
+            }
         }
     }
 
@@ -699,16 +843,21 @@ public final class PlayerViewModel: ObservableObject {
 
     public func setPlaybackRate(_ rate: Double, persistAsDefault: Bool = true) async {
         let clamped = PlaybackSpeedPreset.clamp(rate)
+        let previousState = state
+        var optimistic = state
+        optimistic.playbackRate = clamped
+        setState(optimistic)
+        showHUD(symbol: "gauge.with.dots.needle.67percent", text: PlaybackSpeedPreset.format(clamped))
+        notifyUserActivity(showControls: true)
+        if persistAsDefault {
+            preferences.preferredPlaybackSpeed = clamped
+            persistPreferences()
+        }
         do {
             try await session?.setPlaybackRate(clamped)
             await syncStateFromSession()
-            if persistAsDefault {
-                preferences.preferredPlaybackSpeed = clamped
-                persistPreferences()
-            }
-            showHUD(symbol: "gauge.with.dots.needle.67percent", text: PlaybackSpeedPreset.format(clamped))
-            notifyUserActivity(showControls: true)
         } catch {
+            setState(previousState)
             lastErrorBanner = error.localizedDescription
         }
     }
@@ -719,32 +868,53 @@ public final class PlayerViewModel: ObservableObject {
     }
 
     public func setPreservePitch(_ enabled: Bool) async {
+        let previousState = state
+        var optimistic = state
+        optimistic.isPitchPreserved = enabled
+        setState(optimistic)
+        preferences.preservePitch = enabled
+        audioProcessingState.isPitchPreserved = enabled
+        persistPreferences()
+        persistCurrentAudioStudioState()
+        showHUD(symbol: "tuningfork", text: enabled ? "Pitch Correction On" : "Pitch Correction Off")
         do {
             try await session?.setPitchPreservation(enabled)
             await syncStateFromSession()
-            preferences.preservePitch = enabled
-            audioProcessingState.isPitchPreserved = enabled
-            persistPreferences()
-            persistCurrentAudioStudioState()
-            showHUD(symbol: "tuningfork", text: enabled ? "Pitch Correction On" : "Pitch Correction Off")
         } catch {
+            setState(previousState)
             lastErrorBanner = error.localizedDescription
         }
     }
 
     public func setVolume(_ value: Double) async {
         let clamped = max(0, min(1, value))
-        do {
-            try await session?.setVolume(clamped)
-            await syncStateFromSession()
-            if preferences.rememberVolume {
-                preferences.defaultVolume = clamped
-                persistPreferences()
+        var optimistic = state
+        optimistic.volume = clamped
+        setState(optimistic)
+        showHUD(symbol: clamped <= 0.001 ? "speaker.slash.fill" : "speaker.wave.2.fill", text: "Volume \(Int((clamped * 100).rounded()))%")
+        notifyUserActivity(showControls: true)
+
+        if preferences.rememberVolume {
+            preferences.defaultVolume = clamped
+            volumePrefsPersistTask?.cancel()
+            volumePrefsPersistTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled, let self else { return }
+                self.persistPreferences()
             }
-            showHUD(symbol: clamped <= 0.001 ? "speaker.slash.fill" : "speaker.wave.2.fill", text: "Volume \(Int((clamped * 100).rounded()))%")
-            notifyUserActivity(showControls: true)
-        } catch {
-            lastErrorBanner = error.localizedDescription
+        }
+
+        pendingVolumeTarget = clamped
+        guard !isVolumePumpRunning else { return }
+        isVolumePumpRunning = true
+        defer { isVolumePumpRunning = false }
+        while let target = pendingVolumeTarget {
+            pendingVolumeTarget = nil
+            do {
+                try await session?.setVolume(target)
+            } catch {
+                lastErrorBanner = error.localizedDescription
+            }
         }
     }
 
@@ -753,12 +923,17 @@ public final class PlayerViewModel: ObservableObject {
     }
 
     public func setMuted(_ muted: Bool) async {
+        let previousState = state
+        var optimistic = state
+        optimistic.isMuted = muted
+        setState(optimistic)
+        showHUD(symbol: muted ? "speaker.slash.fill" : "speaker.wave.2.fill", text: muted ? "Muted" : "Unmuted")
+        notifyUserActivity(showControls: true)
         do {
             try await session?.setMuted(muted)
             await syncStateFromSession()
-            showHUD(symbol: muted ? "speaker.slash.fill" : "speaker.wave.2.fill", text: muted ? "Muted" : "Unmuted")
-            notifyUserActivity(showControls: true)
         } catch {
+            setState(previousState)
             lastErrorBanner = error.localizedDescription
         }
     }
@@ -907,6 +1082,20 @@ public final class PlayerViewModel: ObservableObject {
         scheduleControlsAutoHide()
     }
 
+    public func notifyUserHoverActivity() {
+        let now = DispatchTime.now().uptimeNanoseconds
+        if !isControlsVisible {
+            lastHoverActivityResetUptime = now
+            isControlsVisible = true
+            scheduleControlsAutoHide()
+            return
+        }
+        if now - lastHoverActivityResetUptime >= 250_000_000 {
+            lastHoverActivityResetUptime = now
+            scheduleControlsAutoHide()
+        }
+    }
+
     public func setPointerHoveringControls(_ hovering: Bool) {
         isPointerHoveringControls = hovering
         if hovering {
@@ -982,7 +1171,6 @@ public final class PlayerViewModel: ObservableObject {
         isQueuePresented = nextQueue
         isStudyModePresented = nextStudy
         studyWorkspacePreferences.isStudyModeEnabled = nextStudy
-        try? database?.saveStudyWorkspacePreferences(studyWorkspacePreferences)
 
         if nextAudio {
             Task { await refreshAudioOutputDevices() }
@@ -992,6 +1180,19 @@ public final class PlayerViewModel: ObservableObject {
         } else {
             hideControlsTask?.cancel()
             isControlsVisible = true
+        }
+
+        scheduleSaveStudyWorkspacePreferences()
+    }
+
+    func scheduleSaveStudyWorkspacePreferences() {
+        studyPrefsSaveTask?.cancel()
+        let prefsSnapshot = studyWorkspacePreferences
+        let db = database
+        studyPrefsSaveTask = Task.detached(priority: .utility) {
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            try? db?.saveStudyWorkspacePreferences(prefsSnapshot)
         }
     }
 
@@ -1086,12 +1287,34 @@ public final class PlayerViewModel: ObservableObject {
         hoverThumbnailTask = nil
         libraryScanTask?.cancel()
         libraryScanTask = nil
+        librarySearchTask?.cancel()
+        librarySearchTask = nil
         libraryPosterTasks.values.forEach { $0.cancel() }
         libraryPosterTasks.removeAll()
+        libraryPosterQueue.removeAll()
         networkRetryTask?.cancel()
         networkRetryTask = nil
         sleepTimerTask?.cancel()
         sleepTimerTask = nil
+        positionPersistTask?.cancel()
+        positionPersistTask = nil
+        inspectorPrefsSaveTask?.cancel()
+        inspectorPrefsSaveTask = nil
+        studyPrefsSaveTask?.cancel()
+        studyPrefsSaveTask = nil
+        videoStudioPersistTask?.cancel()
+        videoStudioPersistTask = nil
+        audioStudioPersistTask?.cancel()
+        audioStudioPersistTask = nil
+        subtitleStylePersistTask?.cancel()
+        subtitleStylePersistTask = nil
+        volumePrefsPersistTask?.cancel()
+        volumePrefsPersistTask = nil
+        previewSeekTask?.cancel()
+        previewSeekTask = nil
+        pendingPreviewSeekTime = nil
+        try? database?.saveStudyWorkspacePreferences(studyWorkspacePreferences)
+        flushPendingStudioAndTrackPersistence()
         await timelineThumbnailService.cancelPendingExtractions()
         removeSleepObservers()
 
@@ -1153,39 +1376,79 @@ public final class PlayerViewModel: ObservableObject {
             lastPositionSeconds: pos,
             durationSeconds: dur,
             lastOpenedAt: Date(),
-            securityBookmarkData: activeSecurityAccess?.makeBookmarkData(),
+            securityBookmarkData: cachedSecurityBookmarkData,
             requiresReauthorization: persisted.requiresReauthorization
         )
-        do {
-            try database?.upsertRecentSession(record)
-            if let activeID = activeMediaItemID {
-                let completed = state.status == .ended || ResumePositionRecord.evaluateCompletion(position: pos, duration: dur)
-                let resumeRec = ResumePositionRecord(
-                    mediaItemID: activeID,
-                    positionSec: pos,
-                    durationSec: dur,
-                    isCompleted: completed,
-                    updatedAt: Date()
-                )
-                try database?.saveResumePosition(resumeRec)
-                try database?.replaceWatchedIntervals(watchedTracker.currentIntervalsIncludingOpen, for: activeID)
-                watchedIntervals = watchedTracker.currentIntervalsIncludingOpen
-                if force, let startAt = currentMediaPlayStartAt {
-                    let history = PlaybackHistoryEntry(
+        let activeID = activeMediaItemID
+        let intervalsSnapshot = activeID != nil ? watchedTracker.currentIntervalsIncludingOpen : []
+        if activeID != nil {
+            watchedIntervals = intervalsSnapshot
+        }
+        let historyEntry: PlaybackHistoryEntry? = (force && activeID != nil && currentMediaPlayStartAt != nil)
+            ? PlaybackHistoryEntry(
+                mediaItemID: activeID!,
+                startedAt: currentMediaPlayStartAt!,
+                endedAt: Date(),
+                watchedSeconds: watchedTracker.uniqueWatchedSeconds,
+                completed: state.status == .ended || ResumePositionRecord.evaluateCompletion(position: pos, duration: dur)
+            )
+            : nil
+        let completed = state.status == .ended || ResumePositionRecord.evaluateCompletion(position: pos, duration: dur)
+        let db = self.database
+
+        if force {
+            positionPersistTask?.cancel()
+            do {
+                try db?.upsertRecentSession(record)
+                if let activeID {
+                    let resumeRec = ResumePositionRecord(
                         mediaItemID: activeID,
-                        startedAt: startAt,
-                        endedAt: Date(),
-                        watchedSeconds: watchedTracker.uniqueWatchedSeconds,
-                        completed: completed
+                        positionSec: pos,
+                        durationSec: dur,
+                        isCompleted: completed,
+                        updatedAt: Date()
                     )
-                    try database?.recordPlaybackHistory(history)
+                    try db?.saveResumePosition(resumeRec)
+                    try db?.replaceWatchedIntervals(intervalsSnapshot, for: activeID)
+                    if let historyEntry {
+                        try db?.recordPlaybackHistory(historyEntry)
+                    }
+                }
+                recentSessions = (try? db?.fetchRecentSessions(limit: 12)) ?? recentSessions
+                persistenceWarningBanner = nil
+            } catch {
+                persistenceWarningBanner = "Progress save failed: \(error.localizedDescription)"
+            }
+        } else {
+            positionPersistTask?.cancel()
+            positionPersistTask = Task.detached(priority: .utility) { [weak self] in
+                do {
+                    try db?.upsertRecentSession(record)
+                    if let activeID {
+                        let resumeRec = ResumePositionRecord(
+                            mediaItemID: activeID,
+                            positionSec: pos,
+                            durationSec: dur,
+                            isCompleted: completed,
+                            updatedAt: Date()
+                        )
+                        try db?.saveResumePosition(resumeRec)
+                        try db?.replaceWatchedIntervals(intervalsSnapshot, for: activeID)
+                    }
+                    let updatedRecent = try? db?.fetchRecentSessions(limit: 12)
+                    await MainActor.run { [weak self] in
+                        guard let self else { return }
+                        if let updatedRecent {
+                            self.recentSessions = updatedRecent
+                        }
+                        self.persistenceWarningBanner = nil
+                    }
+                } catch {
+                    await MainActor.run { [weak self] in
+                        self?.persistenceWarningBanner = "Progress save failed: \(error.localizedDescription)"
+                    }
                 }
             }
-            recentSessions = (try? database?.fetchRecentSessions(limit: 12)) ?? recentSessions
-            persistenceWarningBanner = nil
-        } catch {
-            // Never interrupt active playback if persistence temporarily fails; surface a clear recoverable warning.
-            persistenceWarningBanner = "Progress save failed: \(error.localizedDescription)"
         }
     }
 
@@ -1196,7 +1459,7 @@ public final class PlayerViewModel: ObservableObject {
                 for await newState in session.stateStream {
                     guard !Task.isCancelled, let self else { break }
                     let prevStatus = self.state.status
-                    self.state = newState
+                    self.setState(newState)
                     self.recordWatchedPlaybackTick(newState: newState)
                     self.updateActiveTranscriptSegment(forMediaTime: newState.currentTime)
                     if let streamURL = newState.media?.url,

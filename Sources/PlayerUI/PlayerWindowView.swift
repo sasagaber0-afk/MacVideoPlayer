@@ -21,7 +21,7 @@ public struct VideoSurfaceContainerView: NSViewRepresentable {
     }
 
     public func updateNSView(_ nsView: NSView, context: Context) {
-        nsView.needsLayout = true
+        // Autoresizing mask keeps bounds synchronized without forcing redundant OpenGL redraws.
     }
 }
 
@@ -278,7 +278,7 @@ public struct PlayerWindowView: View {
                         .onContinuousHover { phase in
                             switch phase {
                             case .active:
-                                viewModel.notifyUserActivity(showControls: true)
+                                viewModel.notifyUserHoverActivity()
                             case .ended:
                                 break
                             }
@@ -425,27 +425,7 @@ public struct PlayerWindowView: View {
                     .padding(.top, 18)
                 }
 
-                if let skip = viewModel.activeSkipRange?.activeSkipTarget(at: viewModel.state.currentTime) {
-                    VStack {
-                        Spacer()
-                        HStack {
-                            Spacer()
-                            Button {
-                                Task { await viewModel.skipActiveIntroOrOutro() }
-                            } label: {
-                                Label(skip.label, systemImage: "forward.end.fill")
-                                    .font(.caption.weight(.semibold))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                            }
-                            .buttonStyle(.plain)
-                            .mvpGlassSurface(in: Capsule(), interactive: true)
-                            .accessibilityIdentifier("player.skipIntroOutroButton")
-                            .padding(.trailing, 20)
-                            .padding(.bottom, 92)
-                        }
-                    }
-                }
+                IntroOutroSkipOverlay(clock: viewModel.playbackClock, viewModel: viewModel)
 
                 if viewModel.sleepTimerOption != .off {
                     VStack {
@@ -727,6 +707,36 @@ public struct PlayerWindowView: View {
             }
         }
         return accepted
+    }
+}
+
+private struct IntroOutroSkipOverlay: View {
+    @ObservedObject var clock: PlaybackClockModel
+    @ObservedObject var viewModel: PlayerViewModel
+
+    var body: some View {
+        if let skip = viewModel.activeSkipRange?.activeSkipTarget(at: clock.currentTime) {
+            VStack {
+                Spacer()
+                HStack {
+                    Spacer()
+                    Button {
+                        Task { await viewModel.skipActiveIntroOrOutro() }
+                    } label: {
+                        Label(skip.label, systemImage: "forward.end.fill")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .mvpGlassSurface(in: Capsule(), interactive: true)
+                    .accessibilityIdentifier("player.skipIntroOutroButton")
+                    .padding(.trailing, 20)
+                    .padding(.bottom, 92)
+                }
+            }
+        }
     }
 }
 

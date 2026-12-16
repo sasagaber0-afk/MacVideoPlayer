@@ -279,7 +279,7 @@ public struct MediaLibraryView: View {
                     "Search lectures, courses, or paths…",
                     text: Binding(
                         get: { viewModel.librarySearchQuery },
-                        set: { viewModel.setLibrarySearchQuery($0) }
+                        set: { viewModel.scheduleLibrarySearchQuery($0) }
                     )
                 )
                 .textFieldStyle(.plain)

@@ -41,6 +41,7 @@ public final class LibmpvCAOpenGLLayer: CAOpenGLLayer, @unchecked Sendable {
     private var retainedPixelFormat: CGLPixelFormatObj?
     private var pendingAttachMPV: OpaquePointer?
     private var isDetached = false
+    private var displayScheduled = false
     private var lastRenderInitError: Int32 = 0
     private let glRenderCallLock = NSLock()
 
@@ -89,6 +90,7 @@ public final class LibmpvCAOpenGLLayer: CAOpenGLLayer, @unchecked Sendable {
         var cglToMakeCurrent: CGLContextObj?
         renderLock.withLock {
             isDetached = true
+            displayScheduled = false
             pendingAttachMPV = nil
             ctxToFree = renderContext
             renderContext = nil
@@ -121,10 +123,19 @@ public final class LibmpvCAOpenGLLayer: CAOpenGLLayer, @unchecked Sendable {
     }
 
     func scheduleDisplay() {
+        let shouldDispatch = renderLock.withLock { () -> Bool in
+            guard !isDetached, !displayScheduled else { return false }
+            displayScheduled = true
+            return true
+        }
+        guard shouldDispatch else { return }
         let box = WeakLayerBox(layer: self)
         DispatchQueue.main.async {
             guard let layer = box.layer else { return }
-            let detached = layer.renderLock.withLock { layer.isDetached }
+            let detached = layer.renderLock.withLock { () -> Bool in
+                layer.displayScheduled = false
+                return layer.isDetached
+            }
             guard !detached else { return }
             layer.setNeedsDisplay()
         }
@@ -448,10 +459,13 @@ public final class LibmpvOpenGLLayerView: NSView, VideoRenderHost {
 
     public override func layout() {
         super.layout()
-        glLayer.frame = bounds
+        let frameChanged = glLayer.frame != bounds
+        if frameChanged {
+            glLayer.frame = bounds
+        }
         if window != nil && bounds.width > 1 && bounds.height > 1 && !glLayer.isRenderContextReady {
             nudgeRenderDisplay()
-        } else {
+        } else if frameChanged {
             glLayer.scheduleDisplay()
         }
     }

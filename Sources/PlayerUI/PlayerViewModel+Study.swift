@@ -101,6 +101,7 @@ extension PlayerViewModel {
     }
 
     func flushStudyStateBeforeMediaSwitch() {
+        flushPendingStudioAndTrackPersistence()
         flushUnsavedTranscriptEditsIfNeeded()
         saveUnsavedNoteDraftIfNeeded()
         clearTemporarySegmentRepeatOnMediaSwitch()

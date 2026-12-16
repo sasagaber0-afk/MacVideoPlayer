@@ -40,10 +40,46 @@ extension PlayerViewModel {
         var next = subtitleStyle
         mutate(&next)
         subtitleStyle = next
-        Task {
-            try? await session?.applySubtitleStyle(next)
+        enqueueSubtitleStyle(next)
+        schedulePersistSubtitleStyle()
+    }
+
+    private func enqueueSubtitleStyle(_ style: SubtitleStyle) {
+        pendingSubtitleStyle = style
+        guard !isSubtitleStylePumpRunning else { return }
+        isSubtitleStylePumpRunning = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isSubtitleStylePumpRunning = false }
+            while let next = self.pendingSubtitleStyle {
+                self.pendingSubtitleStyle = nil
+                try? await self.session?.applySubtitleStyle(next)
+            }
         }
-        persistCurrentSubtitleStyle()
+    }
+
+    private func schedulePersistSubtitleStyle() {
+        subtitleStylePersistTask?.cancel()
+        subtitleStylePersistTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let self else { return }
+            self.persistCurrentSubtitleStyle()
+        }
+    }
+
+    func flushPendingStudioAndTrackPersistence() {
+        flushVideoStudioPersistenceIfNeeded()
+        flushAudioStudioPersistenceIfNeeded()
+        if subtitleStylePersistTask != nil {
+            subtitleStylePersistTask?.cancel()
+            subtitleStylePersistTask = nil
+            persistCurrentSubtitleStyle()
+        }
+        if volumePrefsPersistTask != nil {
+            volumePrefsPersistTask?.cancel()
+            volumePrefsPersistTask = nil
+            try? database?.savePreferences(preferences)
+        }
     }
 
     public func applySubtitlePreset(_ preset: SubtitlePreset) {

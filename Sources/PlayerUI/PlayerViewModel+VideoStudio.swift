@@ -325,21 +325,47 @@ extension PlayerViewModel {
     private func commitVideoStudioState(_ next: VideoStudioState) {
         let old = videoStudioState
         videoStudioState = next
-        persistCurrentVideoStudioState()
+        schedulePersistVideoStudioState()
         let transformChanged = old.transform != next.transform
         let adjustmentsChanged = old.adjustments != next.adjustments
         let aspect = currentCanvasAspectRatio
-        Task {
-            if transformChanged {
+        if transformChanged {
+            enqueueVideoTransform(next.transform, aspect: aspect)
+        }
+        if adjustmentsChanged {
+            enqueueVideoAdjustments(next.adjustments)
+        }
+    }
+
+    private func enqueueVideoTransform(_ transform: VideoTransformState, aspect: Double?) {
+        pendingVideoTransform = (transform, aspect)
+        guard !isVideoTransformPumpRunning else { return }
+        isVideoTransformPumpRunning = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isVideoTransformPumpRunning = false }
+            while let next = self.pendingVideoTransform {
+                self.pendingVideoTransform = nil
                 do {
-                    try await session?.applyVideoTransform(next.transform, canvasAspectRatio: aspect)
+                    try await self.session?.applyVideoTransform(next.transform, canvasAspectRatio: next.aspect)
                 } catch {
                     self.lastErrorBanner = error.localizedDescription
                 }
             }
-            if adjustmentsChanged {
+        }
+    }
+
+    private func enqueueVideoAdjustments(_ adjustments: VideoAdjustmentState) {
+        pendingVideoAdjustments = adjustments
+        guard !isVideoAdjustmentsPumpRunning else { return }
+        isVideoAdjustmentsPumpRunning = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isVideoAdjustmentsPumpRunning = false }
+            while let next = self.pendingVideoAdjustments {
+                self.pendingVideoAdjustments = nil
                 do {
-                    try await session?.applyVideoAdjustments(next.adjustments)
+                    try await self.session?.applyVideoAdjustments(next)
                 } catch {
                     self.lastErrorBanner = error.localizedDescription
                 }
@@ -356,6 +382,15 @@ extension PlayerViewModel {
         }
     }
 
+    private func schedulePersistVideoStudioState() {
+        videoStudioPersistTask?.cancel()
+        videoStudioPersistTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let self else { return }
+            self.persistCurrentVideoStudioState()
+        }
+    }
+
     private func persistCurrentVideoStudioState() {
         if zoomPersistencePolicy == .profile {
             try? database?.saveProfileVideoStudioState(presetID: activeVideoPresetID, state: videoStudioState)
@@ -368,5 +403,12 @@ extension PlayerViewModel {
             stateToSave.transform.pan = PanState()
         }
         try? database?.saveVideoStudioPreference(mediaKey: key, presetID: activeVideoPresetID, state: stateToSave)
+    }
+
+    func flushVideoStudioPersistenceIfNeeded() {
+        guard videoStudioPersistTask != nil else { return }
+        videoStudioPersistTask?.cancel()
+        videoStudioPersistTask = nil
+        persistCurrentVideoStudioState()
     }
 }

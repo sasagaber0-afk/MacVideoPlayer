@@ -47,6 +47,15 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     private var hasPlaybackStarted = false
     private var hasSettledAfterSeek = true
     private var lastTimePublishUptime: UInt64 = 0
+    private var lastAppliedVideoTransform: VideoTransformState?
+    private var lastAppliedCanvasAspectRatio: Double?
+    private var lastAppliedVideoAdjustments: VideoAdjustmentState?
+    private let playbackActivityLock = NSLock()
+    private nonisolated(unsafe) var playbackActivityToken: NSObjectProtocol?
+
+    public var isPlaybackActivityAssertionActive: Bool {
+        playbackActivityLock.withLock { playbackActivityToken != nil }
+    }
 
     public init() async throws {
         var sCont: AsyncStream<PlaybackState>.Continuation!
@@ -85,6 +94,7 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
             return layer
         }
         layerToDetach?.detach()
+        endPlaybackActivityAssertion()
         if !isShutDown, let handle = mpv {
             mpv_set_wakeup_callback(handle, nil, nil)
             mpv_terminate_destroy(handle)
@@ -123,6 +133,9 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
             self.hasLoadedCurrentMedia = false
             self.hasPlaybackStarted = false
             self.hasSettledAfterSeek = true
+            self.lastAppliedVideoTransform = nil
+            self.lastAppliedCanvasAspectRatio = nil
+            self.lastAppliedVideoAdjustments = nil
             self.currentState.status = .loading
             self.currentState.media = media
             self.currentState.currentTime = 0
@@ -178,6 +191,9 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
             self.hasLoadedCurrentMedia = false
             self.hasPlaybackStarted = false
             self.hasSettledAfterSeek = true
+            self.lastAppliedVideoTransform = nil
+            self.lastAppliedCanvasAspectRatio = nil
+            self.lastAppliedVideoAdjustments = nil
             self.pendingMedia = nil
             self.currentState = PlaybackState(
                 playbackRate: self.currentState.playbackRate,
@@ -209,6 +225,7 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
         await onWorkerVoid {
             guard !self.isShutDown else { return }
             self.isShutDown = true
+            self.endPlaybackActivityAssertion()
             self.wakeupSource.setEventHandler {}
             self.wakeupSource.cancel()
             if let handle = self.mpv {
@@ -434,52 +451,76 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
 
     public func applyVideoTransform(_ transform: VideoTransformState, canvasAspectRatio: Double?) async throws {
         try await onWorker {
-            // Unambiguous transform pipeline:
+            let prev = self.lastAppliedVideoTransform
+            let prevAspect = self.lastAppliedCanvasAspectRatio
+
             // 1. Flip (libavfilter hflip/vflip only when enabled; empty string restores zero-copy VideoToolbox)
             let targetVF = transform.mpvFlipVideoFilter
-            if (self.getString("vf") ?? "") != targetVF {
-                try self.setString("vf", targetVF)
+            if prev?.mpvFlipVideoFilter != targetVF {
+                if (self.getString("vf") ?? "") != targetVF {
+                    try self.setString("vf", targetVF)
+                }
             }
             // 2. Rotation (0 / 90 / 180 / 270)
-            try self.setInt64("video-rotate", Int64(transform.rotation.rawValue))
+            if prev?.rotation != transform.rotation {
+                try self.setInt64("video-rotate", Int64(transform.rotation.rawValue))
+            }
             // 3. Display crop
             let cropStr = transform.crop.mpvVideoCropString
-            if (self.getString("video-crop") ?? "") != cropStr {
-                try self.setString("video-crop", cropStr)
+            if prev?.crop.mpvVideoCropString != cropStr {
+                if (self.getString("video-crop") ?? "") != cropStr {
+                    try self.setString("video-crop", cropStr)
+                }
             }
             // 4. Aspect ratio override
-            try self.setString("video-aspect-override", transform.aspectRatio.mpvAspectOverrideString)
+            let aspectStr = transform.aspectRatio.mpvAspectOverrideString
+            if prev?.aspectRatio.mpvAspectOverrideString != aspectStr {
+                try self.setString("video-aspect-override", aspectStr)
+            }
 
             // 5. Fit / Fill / Fit Width / Fit Height / 100% Original / Zoom
-            switch transform.zoom.mode {
-            case .fit:
-                try self.setString("video-unscaled", "no")
-                try self.setDouble("panscan", 0.0)
-                try self.setDouble("video-zoom", transform.zoom.mpvVideoZoom)
-            case .fill:
-                try self.setString("video-unscaled", "no")
-                try self.setDouble("panscan", 1.0)
-                try self.setDouble("video-zoom", transform.zoom.mpvVideoZoom)
-            case .original:
-                try self.setString("video-unscaled", "yes")
-                try self.setDouble("panscan", 0.0)
-                try self.setDouble("video-zoom", transform.zoom.mpvVideoZoom)
-            case .fitToWidth, .fitToHeight:
-                try self.setString("video-unscaled", "no")
-                try self.setDouble("panscan", 0.0)
-                let srcAspect = self.getDouble("video-params/aspect") ?? (16.0 / 9.0)
-                let canvasAspect = canvasAspectRatio ?? srcAspect
-                let axisMult = ZoomPanGeometry.effectiveZoomForFitMode(
-                    transform.zoom.mode,
-                    sourceAspect: srcAspect,
-                    canvasAspect: canvasAspect
-                ) ?? 1.0
-                let effectiveScale = axisMult * transform.zoom.clampedScale
-                try self.setDouble("video-zoom", log2(max(0.25, effectiveScale)))
-            case .custom:
-                try self.setString("video-unscaled", "no")
-                try self.setDouble("panscan", 0.0)
-                try self.setDouble("video-zoom", transform.zoom.mpvVideoZoom)
+            let zoomChanged = prev?.zoom != transform.zoom || prevAspect != canvasAspectRatio
+            if zoomChanged {
+                switch transform.zoom.mode {
+                case .fit:
+                    if prev?.zoom.mode != .fit {
+                        try self.setString("video-unscaled", "no")
+                        try self.setDouble("panscan", 0.0)
+                    }
+                    try self.setDouble("video-zoom", transform.zoom.mpvVideoZoom)
+                case .fill:
+                    if prev?.zoom.mode != .fill {
+                        try self.setString("video-unscaled", "no")
+                        try self.setDouble("panscan", 1.0)
+                    }
+                    try self.setDouble("video-zoom", transform.zoom.mpvVideoZoom)
+                case .original:
+                    if prev?.zoom.mode != .original {
+                        try self.setString("video-unscaled", "yes")
+                        try self.setDouble("panscan", 0.0)
+                    }
+                    try self.setDouble("video-zoom", transform.zoom.mpvVideoZoom)
+                case .fitToWidth, .fitToHeight:
+                    if prev?.zoom.mode != transform.zoom.mode {
+                        try self.setString("video-unscaled", "no")
+                        try self.setDouble("panscan", 0.0)
+                    }
+                    let srcAspect = self.getDouble("video-params/aspect") ?? (16.0 / 9.0)
+                    let canvasAspect = canvasAspectRatio ?? srcAspect
+                    let axisMult = ZoomPanGeometry.effectiveZoomForFitMode(
+                        transform.zoom.mode,
+                        sourceAspect: srcAspect,
+                        canvasAspect: canvasAspect
+                    ) ?? 1.0
+                    let effectiveScale = axisMult * transform.zoom.clampedScale
+                    try self.setDouble("video-zoom", log2(max(0.25, effectiveScale)))
+                case .custom:
+                    if prev?.zoom.mode != .custom {
+                        try self.setString("video-unscaled", "no")
+                        try self.setDouble("panscan", 0.0)
+                    }
+                    try self.setDouble("video-zoom", transform.zoom.mpvVideoZoom)
+                }
             }
 
             // 6. Clamped pan
@@ -488,20 +529,32 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
                 forScale: transform.zoom.clampedScale,
                 mode: transform.zoom.mode
             )
-            try self.setDouble("video-pan-x", clampedPan.x)
-            try self.setDouble("video-pan-y", clampedPan.y)
+            let prevClampedPan = prev.map {
+                ZoomPanGeometry.clampedPan($0.pan, forScale: $0.zoom.clampedScale, mode: $0.zoom.mode)
+            }
+            if prevClampedPan?.x != clampedPan.x {
+                try self.setDouble("video-pan-x", clampedPan.x)
+            }
+            if prevClampedPan?.y != clampedPan.y {
+                try self.setDouble("video-pan-y", clampedPan.y)
+            }
+
+            self.lastAppliedVideoTransform = transform
+            self.lastAppliedCanvasAspectRatio = canvasAspectRatio
         }
     }
 
     public func applyVideoAdjustments(_ adjustments: VideoAdjustmentState) async throws {
         try await onWorker {
             let clean = adjustments.clamped()
-            try self.setDouble("brightness", clean.brightness)
-            try self.setDouble("contrast", clean.contrast)
-            try self.setDouble("saturation", clean.saturation)
-            try self.setDouble("gamma", clean.gamma)
-            try self.setDouble("hue", clean.hue)
-            try self.setDouble("sharpen", clean.sharpen)
+            let prev = self.lastAppliedVideoAdjustments
+            if prev?.brightness != clean.brightness { try self.setDouble("brightness", clean.brightness) }
+            if prev?.contrast != clean.contrast { try self.setDouble("contrast", clean.contrast) }
+            if prev?.saturation != clean.saturation { try self.setDouble("saturation", clean.saturation) }
+            if prev?.gamma != clean.gamma { try self.setDouble("gamma", clean.gamma) }
+            if prev?.hue != clean.hue { try self.setDouble("hue", clean.hue) }
+            if prev?.sharpen != clean.sharpen { try self.setDouble("sharpen", clean.sharpen) }
+            self.lastAppliedVideoAdjustments = clean
         }
     }
 
@@ -945,7 +998,7 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
         case "pause":
             if prop.format == MPV_FORMAT_FLAG, let ptr = prop.data?.assumingMemoryBound(to: Int32.self) {
                 if case .failed = currentState.status { break }
-                if currentState.status == .loading { break }
+                if currentState.status == .loading || currentState.status == .idle || currentState.media == nil { break }
                 currentState.status = ptr.pointee != 0 ? .paused : .playing
                 publishState(force: true)
             }
@@ -1061,7 +1114,34 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
         refreshDecoderCapability()
     }
 
+    private func updatePlaybackActivityAssertion(for status: PlaybackStatus) {
+        if status == .playing && currentState.media != nil && !isShutDown {
+            playbackActivityLock.withLock {
+                if playbackActivityToken == nil {
+                    playbackActivityToken = ProcessInfo.processInfo.beginActivity(
+                        options: [.userInitiated, .idleDisplaySleepDisabled],
+                        reason: "MacVideoPlayer active video playback"
+                    )
+                }
+            }
+        } else {
+            endPlaybackActivityAssertion()
+        }
+    }
+
+    private func endPlaybackActivityAssertion() {
+        let token = playbackActivityLock.withLock { () -> NSObjectProtocol? in
+            let existing = playbackActivityToken
+            playbackActivityToken = nil
+            return existing
+        }
+        if let token {
+            ProcessInfo.processInfo.endActivity(token)
+        }
+    }
+
     private func publishState(force: Bool) {
+        updatePlaybackActivityAssertion(for: currentState.status)
         let now = DispatchTime.now().uptimeNanoseconds
         if !force, now - lastTimePublishUptime < 65_000_000 { // ~15 Hz throttle
             return
