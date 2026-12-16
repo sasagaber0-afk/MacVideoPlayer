@@ -95,4 +95,16 @@ All limitations observed in Phases 0–4 are recorded honestly without concealme
 
 1. **System-Wide Global Shortcuts (`DEFERRED / BLOCKED`):** Local in-app custom shortcuts, conflict detection, video-surface scroll wheel, and `MPRemoteCommandCenter` media keys are implemented and verified. System-wide global hotkeys while unfocused require an Accessibility hotkey daemon outside the App Sandbox and remain deferred.
 2. **Privacy-Safe Remote Stream Persistence (`v12`):** Userinfo, query strings (including arbitrary signed tokens), fragments, and sensitive path segments are stripped before SQLite persistence, and `requiresReauthorization` is recorded explicitly; reopening a non-replayable recent stream prompts the user to re-enter an authorized URL. No physical erasure of historical SQLite freelist pages, WAL frames, or old backups is claimed.
-3. **Unattended Long Playback Display Sleep:** During unattended 182s CLI playback, macOS display/App Nap throttled `CAOpenGLLayer` after ~120s (`3377` dropped frames), whereas active 32s Study Workspace and 62s 1080p/4K60 runs showed `0` steady-state frame drops after warmup.
+3. **Unattended Long Playback Display Sleep:** During unattended 182s CLI playback, macOS display/App Nap throttled `CAOpenGLLayer` after ~120s (`3377` dropped frames), whereas active 32s Study Workspace and 62s 1080p/4K60 runs showed `0` steady-state frame drops after warmup. **Resolved in RC4/RC5:** `LibmpvPlaybackSession` now holds a strictly scoped `ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleDisplaySleepDisabled])` assertion only while `status == .playing && currentState.media != nil && !isShutDown`, ending immediately on pause/stop/EOF/error/shutdown.
+
+---
+
+## 9. RC5 Final Hardening Status & External / Manual Prerequisites
+
+1. **OpenGL `CAOpenGLLayer` Deprecation (`RSK-11`):** Apple deprecated `CAOpenGLLayer` in macOS 10.14. MacVideoPlayer isolates all OpenGL logic behind `VideoRenderHost` (`LibmpvOpenGLLayerView`) so a future Metal/MoltenVK or upstream `gpu-next` backend can replace it without touching UI or domain layers.
+2. **External / Manual Verification Items (Preserved Honestly):**
+   - **Developer ID Signing & Notarization:** `BLOCKED` (no Developer ID Application certificate or App Store Connect credentials in environment; locally signed with `Apple Development` + Hardened Runtime).
+   - **Gate 5 Audible Audio DSP & CoreAudio Output Hotplug:** `NOT TESTED` manually.
+   - **Live Interactive VoiceOver Walkthrough:** `NOT TESTED` manually.
+   - **Physical Multi-Monitor Fullscreen Move:** `NOT TESTED` (single display).
+   - **Product-Owner Final Release Acceptance:** `NOT TESTED` (pending owner review of RC5).

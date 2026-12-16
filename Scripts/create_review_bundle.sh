@@ -9,7 +9,7 @@ FULL_COMMIT="$(git rev-parse HEAD)"
 BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 OUT_DIR="$ROOT_DIR/ReviewBundles"
 mkdir -p "$OUT_DIR"
-ZIP_PATH="$OUT_DIR/MacVideoPlayer-PERFORMANCE-RC4-${SHORT_COMMIT}.zip"
+ZIP_PATH="$OUT_DIR/MacVideoPlayer-FINAL-HARDENING-RC5-${SHORT_COMMIT}.zip"
 rm -f "$ZIP_PATH"
 
 STAGE_DIR="$(mktemp -d /tmp/mvp_review_stage_XXXXXX)"
@@ -62,9 +62,9 @@ write_git("git-commit.txt", ["rev-parse", "HEAD"])
 write_git("git-branch.txt", ["rev-parse", "--abbrev-ref", "HEAD"])
 write_git("git-status.txt", ["status", "--short"])
 write_git("git-log.txt", ["log", "--oneline", "-40"])
-write_git("git-diff-stat-7a42f65-to-HEAD.txt", ["diff", "--stat", "7a42f65..HEAD"])
-write_git("git-diff-7a42f65-to-HEAD.patch", ["diff", "--no-color", "7a42f65..HEAD", "--", ":!docs/PHASE_REPORTS/artifacts"])
-write_git("git-tests-diff-7a42f65-to-HEAD.patch", ["diff", "--no-color", "7a42f65..HEAD", "--", "Tests/"])
+write_git("git-diff-stat-3705c6c-to-HEAD.txt", ["diff", "--stat", "3705c6c..HEAD"])
+write_git("git-diff-3705c6c-to-HEAD.patch", ["diff", "--no-color", "3705c6c..HEAD", "--", ":!docs/PHASE_REPORTS/artifacts"])
+write_git("git-tests-diff-3705c6c-to-HEAD.patch", ["diff", "--no-color", "3705c6c..HEAD", "--", "Tests/"])
 
 remote_raw = subprocess.run(["git", "-C", root, "remote", "-v"], capture_output=True, text=True).stdout
 remote_sanitized = re.sub(r"https://[^/@]+@", "https://REDACTED@", remote_raw)
@@ -75,7 +75,7 @@ included_files.append("git_evidence/git-remote.txt")
 # 3. Verification evidence from /tmp/macvideoplayer-evidence/phase-07..12
 ev_root = "/tmp/macvideoplayer-evidence"
 missing_evidence = []
-for phase in ("phase-07", "phase-08", "phase-09", "phase-10", "phase-11", "phase-12", "gate-12a", "gate-12b", "rc4-perf", "rc4-perf/baseline-rc3", "rc4-perf/after-rc4"):
+for phase in ("phase-07", "phase-08", "phase-09", "phase-10", "phase-11", "phase-12", "gate-12a", "gate-12b", "rc4-perf", "rc5"):
     pdir = os.path.join(ev_root, phase)
     if not os.path.isdir(pdir):
         missing_evidence.append(pdir)
@@ -111,13 +111,13 @@ if secret_hits:
 # 5. Mechanical REVIEW_MANIFEST.txt
 manifest_lines = [
     "PROJECT: MacVideoPlayer",
-    "FINAL_VERSION: v1.0.0-rc4 (Build 16)",
-    f"BASELINE_RC3: 7a42f65",
+    "FINAL_VERSION: v1.0.0-rc5 (Build 17)",
+    f"BASELINE_RC4: 3705c6c",
     f"FINAL_COMMIT: {full_commit} ({short_commit})",
     f"BRANCH: {branch}",
     f"GENERATED_AT: {datetime.datetime.now(datetime.timezone.utc).isoformat()}",
-    "COMPLETED_PHASES: Phase 0..12 + Gate 12A + Phase 12B (RC3) + RC4 Performance & UX Hardening (COMPLETE WITH CONDITIONS)",
-    "DELIVERABLES: Dist/MacVideoPlayer.app, Dist/MacVideoPlayer-1.0.0-rc4-arm64.zip, Dist/MacVideoPlayer-1.0.0-rc4-arm64.dmg",
+    "COMPLETED_PHASES: Phase 0..12 + Gate 12A + Phase 12B (RC3) + RC4 + RC5 Independent Audit Remediation & Hardening",
+    "DELIVERABLES: Dist/MacVideoPlayer.app, Dist/MacVideoPlayer-1.0.0-rc5-arm64.zip, Dist/MacVideoPlayer-1.0.0-rc5-arm64.dmg",
     "EXCLUDED: .git, .build, Dist/, .app, .dmg, dylibs, corpus/private media, real DBs/backups, credentials, .env, phase-01..06 PNGs",
     f"MISSING_EVIDENCE_DIRS: {missing_evidence if missing_evidence else 'None'}",
     f"SECRET_SCAN: CLEAN (0 hits)",
