@@ -12,7 +12,10 @@ extension PlayerViewModel {
         return preset.state != audioProcessingState
     }
 
-    public func loadAudioStudioState(for url: URL? = nil) async {
+    public func loadAudioStudioState(for url: URL? = nil, generation: UInt64? = nil) async {
+        let gen = generation ?? activeLoadGeneration
+        guard gen == activeLoadGeneration, !isShutDown else { return }
+
         if let presets = try? database?.fetchAudioPresets(), !presets.isEmpty {
             audioPresets = presets
         } else {
@@ -34,17 +37,18 @@ extension PlayerViewModel {
             resolvedState = AudioProcessingState()
         }
 
+        guard gen == activeLoadGeneration, !isShutDown else { return }
         resolvedState.isPitchPreserved = preferences.preservePitch
         activeAudioPresetID = resolvedPresetID
         audioProcessingState = resolvedState
+        isAudioStudioDirty = false
 
-        let gen = activeLoadGeneration
         await applyAudioProcessingToEngine(resolvedState, generation: gen)
         guard gen == activeLoadGeneration, !isShutDown else { return }
         await refreshAudioOutputDevices()
         guard gen == activeLoadGeneration, !isShutDown else { return }
         if let targetDevice = resolvedState.preferredOutputDeviceID, targetDevice != "auto" {
-            await applyPreferredAudioDeviceIfAvailable(targetDevice)
+            await applyPreferredAudioDeviceIfAvailable(targetDevice, generation: gen)
         }
     }
 
@@ -124,9 +128,12 @@ extension PlayerViewModel {
 
     public func selectAudioOutputDevice(_ deviceID: String) async {
         guard let session else { return }
+        let gen = activeLoadGeneration
         do {
-            try await session.setAudioOutputDevice(deviceID)
+            try await session.setAudioOutputDevice(deviceID, generation: gen)
+            guard gen == activeLoadGeneration, !isShutDown else { return }
             activeAudioOutputDeviceID = await session.activeAudioOutputDeviceID()
+            guard gen == activeLoadGeneration, !isShutDown else { return }
             var next = audioProcessingState
             next.preferredOutputDeviceID = deviceID
             audioProcessingState = next
@@ -134,8 +141,10 @@ extension PlayerViewModel {
             let label = audioOutputDevices.first(where: { $0.id == deviceID })?.displayName ?? deviceID
             showHUD(symbol: "airplayaudio", text: "Output: \(label)")
         } catch {
-            lastErrorBanner = error.localizedDescription
-            await refreshAudioOutputDevices()
+            if gen == activeLoadGeneration {
+                lastErrorBanner = error.localizedDescription
+                await refreshAudioOutputDevices()
+            }
         }
     }
 
@@ -204,8 +213,8 @@ extension PlayerViewModel {
         Task { @MainActor [weak self] in
             guard let self, gen == self.activeLoadGeneration, !self.isShutDown else { return }
             if let session = self.session {
-                try? await session.setAudioOutputDevice("auto")
-                guard gen == self.activeLoadGeneration else { return }
+                try? await session.setAudioOutputDevice("auto", generation: gen)
+                guard gen == self.activeLoadGeneration, !self.isShutDown else { return }
                 self.activeAudioOutputDeviceID = await session.activeAudioOutputDeviceID()
             }
         }
@@ -213,18 +222,27 @@ extension PlayerViewModel {
     }
 
     public func saveCurrentAudioStateAsProfile() {
-        try? database?.saveProfileAudioStudioState(presetID: activeAudioPresetID, state: audioProcessingState)
-        showHUD(symbol: "person.crop.circle.badge.checkmark", text: "Saved Default Audio Profile")
+        do {
+            try database?.saveProfileAudioStudioState(presetID: activeAudioPresetID, state: audioProcessingState)
+            showHUD(symbol: "person.crop.circle.badge.checkmark", text: "Saved Default Audio Profile")
+        } catch {
+            persistenceWarningBanner = "Failed to save default audio profile: \(error.localizedDescription)"
+        }
     }
 
-    private func applyPreferredAudioDeviceIfAvailable(_ deviceID: String) async {
+    private func applyPreferredAudioDeviceIfAvailable(_ deviceID: String, generation: UInt64? = nil) async {
         guard let session else { return }
+        let gen = generation ?? activeLoadGeneration
+        guard gen == activeLoadGeneration, !isShutDown else { return }
         do {
-            try await session.setAudioOutputDevice(deviceID)
+            try await session.setAudioOutputDevice(deviceID, generation: gen)
+            guard gen == activeLoadGeneration, !isShutDown else { return }
             activeAudioOutputDeviceID = await session.activeAudioOutputDeviceID()
         } catch {
+            guard gen == activeLoadGeneration, !isShutDown else { return }
             // Unavailable external device falls back gracefully to System Default ("auto") without interrupting playback.
-            try? await session.setAudioOutputDevice("auto")
+            try? await session.setAudioOutputDevice("auto", generation: gen)
+            guard gen == activeLoadGeneration, !isShutDown else { return }
             activeAudioOutputDeviceID = await session.activeAudioOutputDeviceID()
         }
     }
@@ -240,15 +258,22 @@ extension PlayerViewModel {
         pendingAudioProcessing = (nextState, gen)
         guard !isAudioProcessingPumpRunning else { return }
         isAudioProcessingPumpRunning = true
+        let myPumpID = UUID()
+        activeAudioProcessingPumpID = myPumpID
         audioProcessingPumpTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                self.isAudioProcessingPumpRunning = false
-                self.audioProcessingPumpTask = nil
+                if self.activeAudioProcessingPumpID == myPumpID {
+                    self.isAudioProcessingPumpRunning = false
+                    self.audioProcessingPumpTask = nil
+                    self.activeAudioProcessingPumpID = nil
+                }
             }
             while let next = self.pendingAudioProcessing {
                 self.pendingAudioProcessing = nil
-                guard next.generation == self.activeLoadGeneration, !self.isShutDown else { continue }
+                guard self.activeAudioProcessingPumpID == myPumpID,
+                      next.generation == self.activeLoadGeneration,
+                      !self.isShutDown else { continue }
                 await self.applyAudioProcessingToEngine(next.state, generation: next.generation)
             }
         }
@@ -258,7 +283,7 @@ extension PlayerViewModel {
         let gen = generation ?? activeLoadGeneration
         guard gen == activeLoadGeneration, !isShutDown else { return }
         do {
-            try await session?.applyAudioProcessing(state)
+            try await session?.applyAudioProcessing(state, generation: gen)
         } catch {
             if gen == activeLoadGeneration {
                 lastErrorBanner = error.localizedDescription
@@ -277,16 +302,29 @@ extension PlayerViewModel {
         }
     }
 
-    func flushAudioStudioPersistenceIfNeeded() {
-        guard isAudioStudioDirty || audioStudioPersistTask != nil else { return }
+    @discardableResult
+    func flushAudioStudioPersistenceIfNeeded() -> Bool {
+        guard isAudioStudioDirty || audioStudioPersistTask != nil else { return true }
         audioStudioPersistTask?.cancel()
         audioStudioPersistTask = nil
-        persistCurrentAudioStudioState()
+        return persistCurrentAudioStudioState()
     }
 
-    func persistCurrentAudioStudioState() {
-        isAudioStudioDirty = false
-        guard let key = currentMediaKey else { return }
-        try? database?.saveAudioStudioPreference(mediaKey: key, presetID: activeAudioPresetID, state: audioProcessingState)
+    @discardableResult
+    func persistCurrentAudioStudioState() -> Bool {
+        guard let key = currentMediaKey else {
+            isAudioStudioDirty = false
+            return true
+        }
+        do {
+            guard let database else { throw PersistenceError.recordNotFound("Database unavailable") }
+            try database.saveAudioStudioPreference(mediaKey: key, presetID: activeAudioPresetID, state: audioProcessingState)
+            isAudioStudioDirty = false
+            return true
+        } catch {
+            isAudioStudioDirty = true
+            persistenceWarningBanner = "Audio Studio save failed: \(error.localizedDescription)"
+            return false
+        }
     }
 }

@@ -7,6 +7,7 @@ import MediaServices
 import Persistence
 import Playback
 @testable import PlayerUI
+import SwiftUI
 import XCTest
 
 private final class DelayedMockPlaybackSession: PlaybackSession, @unchecked Sendable {
@@ -430,7 +431,7 @@ final class RC5AuditRemediationTests: XCTestCase {
         }
         let gate = ContinuationGate()
 
-        await vm.progressPersistenceCoordinator.setBeforePeriodicWriteHook { _ in
+        vm.progressPersistenceCoordinator.setBeforePeriodicWriteHook { _ in
             await gate.blockPeriodicWrite()
         }
 
@@ -451,6 +452,7 @@ final class RC5AuditRemediationTests: XCTestCase {
         s72.status = .paused
         vm.setState(s72)
         vm.persistCurrentPositionIfNeeded(force: true)
+        await vm.positionPersistTask?.value
 
         // Verify forced save wrote 72.0s.
         let beforeRelease = try db.fetchResumePosition(mediaItemID: mediaID)
@@ -458,7 +460,7 @@ final class RC5AuditRemediationTests: XCTestCase {
 
         // Release the blocked periodic write (t=15s) and drain coordinator.
         gate.releasePeriodicWrite()
-        await vm.progressPersistenceCoordinator.setBeforePeriodicWriteHook(nil)
+        vm.progressPersistenceCoordinator.setBeforePeriodicWriteHook(nil)
         await vm.progressPersistenceCoordinator.drain()
 
         // Stale t=15s periodic write MUST NOT overwrite forced t=72s save!
@@ -593,7 +595,7 @@ final class RC5AuditRemediationTests: XCTestCase {
 
         await vm.openFile(url: mediaURL)
 
-        // 100 genuinely overlapping play/pause commands ending in .paused.
+        // 100 genuinely overlapping play/pause commands ending deterministically in .paused (index 99).
         var tasks: [Task<Void, Never>] = []
         for idx in 0..<100 {
             tasks.append(Task { @MainActor in
@@ -607,12 +609,12 @@ final class RC5AuditRemediationTests: XCTestCase {
         for t in tasks {
             await t.value
         }
-        await vm.pause() // deterministic final intent: .paused
         await vm.drainStudioPumpsForTesting()
 
         let engineFinal = await engine.session.currentState()
         XCTAssertEqual(engineFinal.status, .paused)
         XCTAssertEqual(vm.state.status, .paused)
+        XCTAssertNil(vm.pendingIntents.status)
 
         // Per-field error rollback: change rate to 1.75x (succeeds), then inject mute failure.
         // Mute failure must roll back ONLY isMuted while preserving playbackRate == 1.75!
@@ -711,6 +713,16 @@ final class RC5AuditRemediationTests: XCTestCase {
         XCTAssertEqual(parentInvalidations, 0)
         XCTAssertEqual(clockInvalidations, 120) // 60 currentTime + 60 bufferedTime updates
         XCTAssertEqual(vm.playbackClock.currentTime, 15.0, accuracy: 0.001)
+
+        // Verify live UI clock label reflects PlaybackClockModel updates including seeks without invalidating PlayerViewModel.
+        let host = NSHostingView(rootView: LiveClockLabel(clock: vm.playbackClock, prefix: ""))
+        host.frame = NSRect(x: 0, y: 0, width: 120, height: 24)
+        host.layoutSubtreeIfNeeded()
+        base.currentTime = 75.0
+        vm.setState(base)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(vm.playbackClock.currentTime, 75.0, accuracy: 0.001)
+        XCTAssertEqual(parentInvalidations, 0)
 
         withExtendedLifetime((cancellable1, cancellable2)) {}
         await vm.shutdown()

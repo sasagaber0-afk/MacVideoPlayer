@@ -61,12 +61,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        let sem = DispatchSemaphore(value: 0)
+        var shutdownComplete = false
         Task { @MainActor in
             await viewModel.shutdown()
-            sem.signal()
+            shutdownComplete = true
         }
-        _ = sem.wait(timeout: .now() + 2.0)
+        let deadline = Date().addingTimeInterval(2.0)
+        while !shutdownComplete && Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
     }
 
     func presentOpenFilePanel(replaceQueue: Bool = true) {
@@ -138,6 +141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             existing.makeKeyAndOrderFront(nil)
             existing.orderFrontRegardless()
+            NSRunningApplication.current.activate(options: [.activateAllWindows])
             return existing
         }
         let targetSize = size ?? NSSize(width: 1280, height: 800)
@@ -166,6 +170,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.fallbackWindow = win
         win.makeKeyAndOrderFront(nil)
         win.orderFrontRegardless()
+        NSRunningApplication.current.activate(options: [.activateAllWindows])
         return win
     }
 
@@ -342,6 +347,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var showControls = false
         var speedArg: Double?
         var exitAfterSec: Double?
+        var benchOcclude = false
+        var benchMinimize = false
+        var benchPauseAfterSec: Double?
+        var sustainedLogPath: String?
+        var sustainedIntervalSec: Double = 30.0
+        var sustainedInteractions = false
 
         var idx = 1
         while idx < args.count {
@@ -430,6 +441,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 showControls = true; idx += 1
             case "--smoke-exit-after":
                 if idx + 1 < args.count { exitAfterSec = Double(args[idx + 1]); idx += 2 } else { idx += 1 }
+            case "--bench-occlude":
+                benchOcclude = true; idx += 1
+            case "--bench-minimize":
+                benchMinimize = true; idx += 1
+            case "--bench-pause-after":
+                if idx + 1 < args.count { benchPauseAfterSec = Double(args[idx + 1]); idx += 2 } else { idx += 1 }
+            case "--sustained-log":
+                if idx + 1 < args.count { sustainedLogPath = args[idx + 1]; idx += 2 } else { idx += 1 }
+            case "--sustained-interval":
+                if idx + 1 < args.count { sustainedIntervalSec = max(5.0, Double(args[idx + 1]) ?? 30.0); idx += 2 } else { idx += 1 }
+            case "--sustained-interactions":
+                sustainedInteractions = true; idx += 1
             default:
                 idx += 1
             }
@@ -669,30 +692,169 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             if let exitAfterSec {
+                if benchOcclude {
+                    mainWindow.orderBack(nil)
+                    NSApp.hide(nil)
+                } else if benchMinimize {
+                    mainWindow.miniaturize(nil)
+                } else {
+                    mainWindow.makeKeyAndOrderFront(nil)
+                    mainWindow.orderFrontRegardless()
+                    NSRunningApplication.current.activate(options: [.activateAllWindows])
+                }
+
+                // Track main-thread responsiveness using a lightweight 50ms RunLoop heartbeat timer.
+                var maxMainStallMs: Double = 0
+                var lastBeatNs = DispatchTime.now().uptimeNanoseconds
+                let stallTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
+                    let nowNs = DispatchTime.now().uptimeNanoseconds
+                    let gapMs = Double(nowNs &- lastBeatNs) / 1_000_000.0
+                    let stallMs = max(0, gapMs - 50.0)
+                    if stallMs > maxMainStallMs {
+                        maxMainStallMs = stallMs
+                    }
+                    lastBeatNs = nowNs
+                }
+                RunLoop.main.add(stallTimer, forMode: .common)
+
                 var ru0 = rusage()
                 _ = getrusage(RUSAGE_SELF, &ru0)
                 let t0 = DispatchTime.now().uptimeNanoseconds
-                try? await Task.sleep(for: .seconds(exitAfterSec))
+
+                if let sustainedLogPath {
+                    let logURL = URL(fileURLWithPath: sustainedLogPath)
+                    try? FileManager.default.createDirectory(at: logURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    let header = "t_sec,pos_sec,wall_elapsed_sec,cpu_pct,rss_mb,phys_mb,dropped_total,dropped_delta,rendered_total,rendered_delta,pacing_p95_ms,visible,active,thermal,max_main_stall_ms,interaction_event\n"
+                    try? header.write(to: logURL, atomically: true, encoding: .utf8)
+                }
+
+                var startupDropped: Int64 = 0
+                var sampledStartupDrops = false
+                var didPauseForBench = false
+                var prevDropped: Int64 = 0
+                var prevRendered: Int64 = 0
+                var prevCPU = Double(ru0.ru_utime.tv_sec) + Double(ru0.ru_utime.tv_usec) / 1e6 + Double(ru0.ru_stime.tv_sec) + Double(ru0.ru_stime.tv_usec) / 1e6
+                var prevSampleNs = t0
+                var nextSustainedSampleSec = sustainedIntervalSec
+                var nextInteractionSec = 120.0
+                var interactionStep = 0
+
+                let deadlineNs = t0 + UInt64(max(0.1, exitAfterSec) * 1_000_000_000.0)
+                while DispatchTime.now().uptimeNanoseconds < deadlineNs {
+                    let nowNs = DispatchTime.now().uptimeNanoseconds
+                    let elapsedSec = Double(nowNs &- t0) / 1_000_000_000.0
+
+                    if !sampledStartupDrops && elapsedSec >= min(2.0, exitAfterSec * 0.5) {
+                        sampledStartupDrops = true
+                        await viewModel.refreshDiagnostics()
+                        startupDropped = viewModel.diagnostics.droppedFrameCount
+                    }
+                    if !didPauseForBench, let pauseAt = benchPauseAfterSec, elapsedSec >= pauseAt {
+                        didPauseForBench = true
+                        await viewModel.pause()
+                    }
+                    var interactionNote = "none"
+                    if sustainedInteractions && elapsedSec >= nextInteractionSec {
+                        nextInteractionSec += 120.0
+                        interactionStep += 1
+                        switch interactionStep % 5 {
+                        case 1:
+                            viewModel.setZoomScale(1.35)
+                            viewModel.setPan(PanState(x: 0.05, y: -0.04))
+                            interactionNote = "zoom_pan"
+                        case 2:
+                            _ = viewModel.addQuickBookmark(title: "Sustained Check #\(interactionStep)")
+                            viewModel.resetZoomAndPan()
+                            interactionNote = "bookmark_reset_zoom"
+                        case 3:
+                            await viewModel.seekBy(delta: 15.0, showOverlay: false)
+                            interactionNote = "seek_plus_15s"
+                        case 4:
+                            _ = viewModel.saveNote(title: "Sustained Note #\(interactionStep)", bodyMarkdown: "Automated sustained check note.")
+                            viewModel.setEqualizerBand(index: 2, gainDB: 2.0)
+                            interactionNote = "note_eq"
+                        default:
+                            viewModel.updateSubtitleStyle { $0.fontSize = 44.0 }
+                            interactionNote = "subtitle_style"
+                        }
+                    }
+
+                    if let sustainedLogPath, elapsedSec >= nextSustainedSampleSec {
+                        nextSustainedSampleSec += sustainedIntervalSec
+                        var ruNow = rusage()
+                        _ = getrusage(RUSAGE_SELF, &ruNow)
+                        let cpuNow = Double(ruNow.ru_utime.tv_sec) + Double(ruNow.ru_utime.tv_usec) / 1e6 + Double(ruNow.ru_stime.tv_sec) + Double(ruNow.ru_stime.tv_usec) / 1e6
+                        let dtWall = max(0.01, Double(nowNs &- prevSampleNs) / 1_000_000_000.0)
+                        let intervalCPU = ((cpuNow - prevCPU) / dtWall) * 100.0
+                        prevCPU = cpuNow
+                        prevSampleNs = nowNs
+
+                        let mem = Self.currentMemoryStatsMB()
+                        await viewModel.refreshDiagnostics()
+                        let diag = viewModel.diagnostics
+                        let tel = await viewModel.currentRenderTelemetrySnapshot()
+                        let droppedDelta = max(0, diag.droppedFrameCount - prevDropped)
+                        let renderedDelta = max(0, tel.renderedFrameCount - prevRendered)
+                        prevDropped = diag.droppedFrameCount
+                        prevRendered = tel.renderedFrameCount
+
+                        let vis = mainWindow.occlusionState.contains(.visible) ? 1 : 0
+                        let act = NSApp.isActive ? 1 : 0
+                        let therm = Self.thermalLabel(ProcessInfo.processInfo.thermalState)
+                        let row = String(format: "%.1f,%.2f,%.2f,%.1f,%.2f,%.2f,%lld,%lld,%lld,%lld,%.2f,%d,%d,%@,%.2f,%@\n",
+                                         elapsedSec, viewModel.playbackClock.currentTime, elapsedSec, intervalCPU,
+                                         mem.rssMB, mem.physMB, diag.droppedFrameCount, droppedDelta,
+                                         tel.renderedFrameCount, renderedDelta, tel.framePacingP95Ms,
+                                         vis, act, therm, maxMainStallMs, interactionNote)
+                        if let handle = FileHandle(forWritingAtPath: sustainedLogPath) {
+                            _ = try? handle.seekToEnd()
+                            if let data = row.data(using: .utf8) {
+                                try? handle.write(contentsOf: data)
+                            }
+                            try? handle.close()
+                        }
+                    }
+
+                    let remainingNs = deadlineNs - DispatchTime.now().uptimeNanoseconds
+                    let sleepMs = min(500.0, max(10.0, Double(remainingNs) / 1_000_000.0))
+                    try? await Task.sleep(for: .milliseconds(Int(sleepMs)))
+                }
+
+                stallTimer.invalidate()
                 var ru1 = rusage()
                 _ = getrusage(RUSAGE_SELF, &ru1)
                 let wallSec = max(0.01, Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000_000.0)
                 let cpu0 = Double(ru0.ru_utime.tv_sec) + Double(ru0.ru_utime.tv_usec) / 1e6 + Double(ru0.ru_stime.tv_sec) + Double(ru0.ru_stime.tv_usec) / 1e6
                 let cpu1 = Double(ru1.ru_utime.tv_sec) + Double(ru1.ru_utime.tv_usec) / 1e6 + Double(ru1.ru_stime.tv_sec) + Double(ru1.ru_stime.tv_usec) / 1e6
                 let cpuPct = ((cpu1 - cpu0) / wallSec) * 100.0
-                var taskInfo = mach_task_basic_info()
-                var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size) / 4
-                let kr = withUnsafeMutablePointer(to: &taskInfo) {
-                    $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                        task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count)
-                    }
-                }
-                let rssMB = kr == KERN_SUCCESS ? Double(taskInfo.resident_size) / (1024.0 * 1024.0) : -1
+                let mem = Self.currentMemoryStatsMB()
                 await viewModel.refreshDiagnostics()
                 let diag = viewModel.diagnostics
+                let tel = await viewModel.currentRenderTelemetrySnapshot()
+                let sustainedDropped = max(0, diag.droppedFrameCount - startupDropped)
+                let firstDecMs: Double = {
+                    if let s = tel.mediaLoadStartUptimeNs, let d = tel.firstDecodedUptimeNs, d >= s {
+                        return Double(d - s) / 1_000_000.0
+                    }
+                    return -1
+                }()
+                let firstRenMs: Double = {
+                    if let s = tel.mediaLoadStartUptimeNs, let r = tel.firstRenderedUptimeNs, r >= s {
+                        return Double(r - s) / 1_000_000.0
+                    }
+                    return -1
+                }()
+                let isVisible = mainWindow.occlusionState.contains(.visible)
+                let isActive = NSApp.isActive
+                let therm = Self.thermalLabel(ProcessInfo.processInfo.thermalState)
                 let errNote = viewModel.lastErrorBanner ?? "none"
                 let recNote = viewModel.persistenceWarningBanner ?? "none"
-                print(String(format: "AppSmokeResult: openMs=%.1f cpu=%.1f%% rss=%.2fMB dropped=%lld time=%.2f rate=%.2f hwdec=%@ tls=%@ codec=%@ err=%@ recovery=%@",
-                             openMs, cpuPct, rssMB, diag.droppedFrameCount, viewModel.state.currentTime, viewModel.state.playbackRate,
+                print(String(format: "AppSmokeResult: openMs=%.1f wallSec=%.2f cpu=%.1f%% rss=%.2fMB phys=%.2fMB dropped=%lld startupDropped=%lld sustainedDropped=%lld rendered=%lld firstDecMs=%.1f firstRenMs=%.1f pacingP50=%.2fms pacingP95=%.2fms pacingMax=%.2fms maxStallMs=%.2f visible=%@ active=%@ thermal=%@ time=%.2f rate=%.2f hwdec=%@ tls=%@ codec=%@ err=%@ recovery=%@",
+                             openMs, wallSec, cpuPct, mem.rssMB, mem.physMB,
+                             diag.droppedFrameCount, startupDropped, sustainedDropped, tel.renderedFrameCount,
+                             firstDecMs, firstRenMs, tel.framePacingP50Ms, tel.framePacingP95Ms, tel.framePacingMaxMs,
+                             maxMainStallMs, isVisible ? "true" : "false", isActive ? "true" : "false", therm,
+                             viewModel.state.currentTime, viewModel.state.playbackRate,
                              diag.hwdecCurrent, diag.tlsVerifyEnabled ? "true" : "false", diag.videoCodec, errNote, recNote))
                 viewModel.isBlindReviewPresented = false
                 viewModel.isDiagnosticsPresented = false
@@ -703,6 +865,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 await viewModel.shutdown()
                 NSApp.terminate(nil)
             }
+        }
+    }
+
+    private static func currentMemoryStatsMB() -> (rssMB: Double, physMB: Double) {
+        var taskInfo = mach_task_basic_info()
+        var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size) / 4
+        let kr = withUnsafeMutablePointer(to: &taskInfo) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count)
+            }
+        }
+        let rssMB = kr == KERN_SUCCESS ? Double(taskInfo.resident_size) / (1024.0 * 1024.0) : -1
+
+        var vmInfo = task_vm_info_data_t()
+        var vmCount = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size) / 4
+        let vmKR = withUnsafeMutablePointer(to: &vmInfo) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(vmCount)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &vmCount)
+            }
+        }
+        let physMB = vmKR == KERN_SUCCESS ? Double(vmInfo.phys_footprint) / (1024.0 * 1024.0) : -1
+        return (rssMB, physMB)
+    }
+
+    private static func thermalLabel(_ state: ProcessInfo.ThermalState) -> String {
+        switch state {
+        case .nominal: "nominal"
+        case .fair: "fair"
+        case .serious: "serious"
+        case .critical: "critical"
+        @unknown default: "unknown"
         }
     }
 }

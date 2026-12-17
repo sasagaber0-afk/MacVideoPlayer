@@ -67,4 +67,87 @@ public protocol PlaybackSession: AnyObject, Sendable {
     func captureRawPNG(includeSubtitles: Bool, destination: URL) async throws
     func currentState() async -> PlaybackState
     func currentDiagnostics() async -> PlaybackDiagnostic
+
+    // RC6: Session-level media generation enforcement & render/seek telemetry
+    var activeMediaGeneration: UInt64 { get }
+    func setActiveMediaGeneration(_ generation: UInt64)
+    func waitUntilSeekSettled(timeout: TimeInterval) async -> Bool
+    func renderTelemetrySnapshot() async -> RenderTelemetrySnapshot
+
+    func load(media: MediaDescriptor, generation: UInt64) async throws
+    func play(generation: UInt64) async throws
+    func pause(generation: UInt64) async throws
+    func stop(generation: UInt64) async throws
+    func seek(to seconds: TimeInterval, mode: SeekMode, generation: UInt64) async throws
+    func stepFrameForward(generation: UInt64) async throws
+    func stepFrameBackward(generation: UInt64) async throws
+    func setPlaybackRate(_ rate: Double, generation: UInt64) async throws
+    func setPitchPreservation(_ enabled: Bool, generation: UInt64) async throws
+    func setVolume(_ normalized: Double, generation: UInt64) async throws
+    func setMuted(_ muted: Bool, generation: UInt64) async throws
+    func selectAudioTrack(_ id: TrackID?, generation: UInt64) async throws
+    func selectSubtitleTrack(_ id: TrackID?, slot: SubtitleSlot, generation: UInt64) async throws
+    func setSubtitlesVisible(_ visible: Bool, generation: UInt64) async throws
+    @discardableResult
+    func loadExternalSubtitle(url: URL, selectImmediately: Bool, generation: UInt64) async throws -> TrackID
+    func removeExternalSubtitle(_ id: TrackID, generation: UInt64) async throws
+    func setAudioDelay(_ seconds: TimeInterval, generation: UInt64) async throws
+    func setSubtitleDelay(_ seconds: TimeInterval, generation: UInt64) async throws
+    func applySubtitleStyle(_ style: SubtitleStyle, generation: UInt64) async throws
+    func setSecondarySubtitlePosition(_ percent: Int, generation: UInt64) async throws
+    func applyVideoTransform(_ transform: VideoTransformState, canvasAspectRatio: Double?, generation: UInt64) async throws
+    func applyVideoAdjustments(_ adjustments: VideoAdjustmentState, generation: UInt64) async throws
+    func applyAudioProcessing(_ processing: AudioProcessingState, generation: UInt64) async throws
+    func setAudioOutputDevice(_ deviceID: String, generation: UInt64) async throws
+    func restoreDefaultTrackSelection(generation: UInt64) async throws
+    func setABLoop(a: TimeInterval?, b: TimeInterval?, generation: UInt64) async throws
+}
+
+public extension PlaybackSession {
+    var activeMediaGeneration: UInt64 { 0 }
+    func setActiveMediaGeneration(_ generation: UInt64) {}
+    func waitUntilSeekSettled(timeout: TimeInterval) async -> Bool { true }
+    func renderTelemetrySnapshot() async -> RenderTelemetrySnapshot { RenderTelemetrySnapshot() }
+
+    func load(media: MediaDescriptor, generation: UInt64) async throws { try await load(media: media) }
+    func play(generation: UInt64) async throws { try await play() }
+    func pause(generation: UInt64) async throws { try await pause() }
+    func stop(generation: UInt64) async throws { try await stop() }
+    func seek(to seconds: TimeInterval, mode: SeekMode, generation: UInt64) async throws { try await seek(to: seconds, mode: mode) }
+    func stepFrameForward(generation: UInt64) async throws { try await stepFrameForward() }
+    func stepFrameBackward(generation: UInt64) async throws { try await stepFrameBackward() }
+    func setPlaybackRate(_ rate: Double, generation: UInt64) async throws { try await setPlaybackRate(rate) }
+    func setPitchPreservation(_ enabled: Bool, generation: UInt64) async throws { try await setPitchPreservation(enabled) }
+    func setVolume(_ normalized: Double, generation: UInt64) async throws { try await setVolume(normalized) }
+    func setMuted(_ muted: Bool, generation: UInt64) async throws { try await setMuted(muted) }
+    func selectAudioTrack(_ id: TrackID?, generation: UInt64) async throws { try await selectAudioTrack(id) }
+    func selectSubtitleTrack(_ id: TrackID?, slot: SubtitleSlot, generation: UInt64) async throws { try await selectSubtitleTrack(id, slot: slot) }
+    func setSubtitlesVisible(_ visible: Bool, generation: UInt64) async throws { try await setSubtitlesVisible(visible) }
+    @discardableResult
+    func loadExternalSubtitle(url: URL, selectImmediately: Bool, generation: UInt64) async throws -> TrackID {
+        try await loadExternalSubtitle(url: url, selectImmediately: selectImmediately)
+    }
+    func removeExternalSubtitle(_ id: TrackID, generation: UInt64) async throws { try await removeExternalSubtitle(id) }
+    func setAudioDelay(_ seconds: TimeInterval, generation: UInt64) async throws { try await setAudioDelay(seconds) }
+    func setSubtitleDelay(_ seconds: TimeInterval, generation: UInt64) async throws { try await setSubtitleDelay(seconds) }
+    func applySubtitleStyle(_ style: SubtitleStyle, generation: UInt64) async throws { try await applySubtitleStyle(style) }
+    func setSecondarySubtitlePosition(_ percent: Int, generation: UInt64) async throws { try await setSecondarySubtitlePosition(percent) }
+    func applyVideoTransform(_ transform: VideoTransformState, canvasAspectRatio: Double?, generation: UInt64) async throws {
+        try await applyVideoTransform(transform, canvasAspectRatio: canvasAspectRatio)
+    }
+    func applyVideoAdjustments(_ adjustments: VideoAdjustmentState, generation: UInt64) async throws {
+        try await applyVideoAdjustments(adjustments)
+    }
+    func applyAudioProcessing(_ processing: AudioProcessingState, generation: UInt64) async throws {
+        try await applyAudioProcessing(processing)
+    }
+    func setAudioOutputDevice(_ deviceID: String, generation: UInt64) async throws {
+        try await setAudioOutputDevice(deviceID)
+    }
+    func restoreDefaultTrackSelection(generation: UInt64) async throws {
+        try await restoreDefaultTrackSelection()
+    }
+    func setABLoop(a: TimeInterval?, b: TimeInterval?, generation: UInt64) async throws {
+        try await setABLoop(a: a, b: b)
+    }
 }

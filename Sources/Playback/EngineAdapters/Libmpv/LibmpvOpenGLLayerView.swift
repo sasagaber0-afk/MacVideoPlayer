@@ -3,6 +3,7 @@ import CLibmpv
 import Darwin
 import Domain
 import OpenGL.GL3
+import OSLog
 import QuartzCore
 
 private nonisolated(unsafe) let openGLFrameworkHandle: UnsafeMutableRawPointer? = dlopen(
@@ -44,6 +45,41 @@ public final class LibmpvCAOpenGLLayer: CAOpenGLLayer, @unchecked Sendable {
     private var displayScheduled = false
     private var lastRenderInitError: Int32 = 0
     private let glRenderCallLock = NSLock()
+    private static let renderSignposter = OSSignposter(subsystem: "com.macvideoplayer.app", category: "Render")
+
+    private let telemetryLock = NSLock()
+    private var _renderedFrameCount: Int64 = 0
+    private var _firstRenderedUptimeNs: UInt64?
+    private var _lastRenderedUptimeNs: UInt64?
+    private var _frameIntervalsMs: [Double] = []
+    private var _frameIntervalWriteIndex: Int = 0
+    private static let maxFrameIntervalSamples = 3600
+    public nonisolated(unsafe) var onFrameRendered: (@Sendable (UInt64) -> Void)?
+
+    public func resetMediaRenderTelemetry() {
+        telemetryLock.withLock {
+            _renderedFrameCount = 0
+            _firstRenderedUptimeNs = nil
+            _lastRenderedUptimeNs = nil
+            _frameIntervalsMs.removeAll(keepingCapacity: true)
+            _frameIntervalWriteIndex = 0
+        }
+    }
+
+    public func currentRenderTelemetry() -> (renderedFrames: Int64, firstRenderedUptimeNs: UInt64?, p50Ms: Double, p95Ms: Double, maxMs: Double) {
+        telemetryLock.withLock {
+            let count = _renderedFrameCount
+            let first = _firstRenderedUptimeNs
+            guard !_frameIntervalsMs.isEmpty else {
+                return (count, first, 0, 0, 0)
+            }
+            let sorted = _frameIntervalsMs.sorted()
+            let p50 = sorted[min(sorted.count - 1, Int((Double(sorted.count - 1) * 0.50).rounded()))]
+            let p95 = sorted[min(sorted.count - 1, Int((Double(sorted.count - 1) * 0.95).rounded()))]
+            let mx = sorted.last ?? 0
+            return (count, first, p50, p95, mx)
+        }
+    }
 
     public var isRenderContextReady: Bool {
         renderLock.withLock { renderContext != nil && !isDetached }
@@ -207,6 +243,8 @@ public final class LibmpvCAOpenGLLayer: CAOpenGLLayer, @unchecked Sendable {
         )
         var flipY: CInt = 1
 
+        var renderStatus: CInt = 0
+        let signpostState = Self.renderSignposter.beginInterval("GLRenderFrame")
         withUnsafeMutablePointer(to: &openglFBO) { fboPtr in
             withUnsafeMutablePointer(to: &flipY) { flipPtr in
                 var params = [
@@ -214,12 +252,35 @@ public final class LibmpvCAOpenGLLayer: CAOpenGLLayer, @unchecked Sendable {
                     mpv_render_param(type: MPV_RENDER_PARAM_FLIP_Y, data: flipPtr),
                     mpv_render_param(type: MPV_RENDER_PARAM_INVALID, data: nil)
                 ]
-                _ = glRenderCallLock.withLock {
+                renderStatus = glRenderCallLock.withLock {
                     params.withUnsafeMutableBufferPointer { buf in
                         mpv_render_context_render(mpvCtx, buf.baseAddress)
                     }
                 }
             }
+        }
+        Self.renderSignposter.endInterval("GLRenderFrame", signpostState)
+
+        if renderStatus >= 0 {
+            let nowNs = DispatchTime.now().uptimeNanoseconds
+            let callback: (@Sendable (UInt64) -> Void)? = telemetryLock.withLock {
+                _renderedFrameCount += 1
+                if _firstRenderedUptimeNs == nil {
+                    _firstRenderedUptimeNs = nowNs
+                }
+                if let prev = _lastRenderedUptimeNs, nowNs > prev {
+                    let dtMs = Double(nowNs - prev) / 1_000_000.0
+                    if _frameIntervalsMs.count < Self.maxFrameIntervalSamples {
+                        _frameIntervalsMs.append(dtMs)
+                    } else {
+                        _frameIntervalsMs[_frameIntervalWriteIndex] = dtMs
+                        _frameIntervalWriteIndex = (_frameIntervalWriteIndex + 1) % Self.maxFrameIntervalSamples
+                    }
+                }
+                _lastRenderedUptimeNs = nowNs
+                return onFrameRendered
+            }
+            callback?(nowNs)
         }
     }
 

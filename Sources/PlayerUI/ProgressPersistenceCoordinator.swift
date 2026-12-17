@@ -5,7 +5,6 @@ import Persistence
 /// Thread-safe sequence and database-generation gate shared between MainActor and background progress writes.
 public final class ProgressWriteGateState: @unchecked Sendable {
     private let lock = NSLock()
-    private let commitLock = NSLock()
     private var nextSequence: UInt64 = 0
     private var minimumValidSequence: UInt64 = 0
     private var lastCommittedSequence: UInt64 = 0
@@ -59,29 +58,6 @@ public final class ProgressWriteGateState: @unchecked Sendable {
             }
         }
     }
-
-    /// Atomically checks sequence validity, executes the SQLite write, and advances `lastCommittedSequence` under `commitLock`.
-    public func commitUnderLock(_ payload: ProgressWritePayload, database: AppDatabase?) throws -> ProgressCommitResult {
-        commitLock.lock()
-        defer { commitLock.unlock() }
-        guard canCommit(sequence: payload.sequence, dbGeneration: payload.dbGeneration, forced: payload.forced),
-              let db = database else {
-            return .discardedStale
-        }
-        try db.upsertRecentSession(payload.recentRecord)
-        if let activeID = payload.activeMediaItemID {
-            if let resumeRec = payload.resumeRecord {
-                try db.saveResumePosition(resumeRec)
-            }
-            try db.replaceWatchedIntervals(payload.watchedIntervals, for: activeID)
-            if let historyEntry = payload.historyEntry {
-                try db.recordPlaybackHistory(historyEntry)
-            }
-        }
-        markCommitted(sequence: payload.sequence, dbGeneration: payload.dbGeneration)
-        let recent = (try? db.fetchRecentSessions(limit: 12)) ?? []
-        return .committed(recentSessions: recent)
-    }
 }
 
 public struct ProgressWritePayload: Sendable {
@@ -91,7 +67,7 @@ public struct ProgressWritePayload: Sendable {
     public let recentRecord: RecentMediaSessionRecord
     public let activeMediaItemID: UUID?
     public let resumeRecord: ResumePositionRecord?
-    public let watchedIntervals: [WatchedInterval]
+    public let watchedIntervals: [WatchedInterval]?
     public let historyEntry: PlaybackHistoryEntry?
 
     public init(
@@ -101,7 +77,7 @@ public struct ProgressWritePayload: Sendable {
         recentRecord: RecentMediaSessionRecord,
         activeMediaItemID: UUID?,
         resumeRecord: ResumePositionRecord?,
-        watchedIntervals: [WatchedInterval],
+        watchedIntervals: [WatchedInterval]?,
         historyEntry: PlaybackHistoryEntry?
     ) {
         self.sequence = sequence
@@ -120,28 +96,97 @@ public enum ProgressCommitResult: Sendable, Equatable {
     case discardedStale
 }
 
-/// Serializes all SQLite progress writes and rejects stale periodic writes superseded by forced saves or DB replacement.
-public actor ProgressPersistenceCoordinator {
-    public nonisolated let gate = ProgressWriteGateState()
-    public var beforePeriodicWriteHook: (@Sendable (UInt64) async -> Void)?
+/// Serializes all SQLite progress writes off MainActor, commits atomically, and rejects stale writes superseded by forced saves or DB replacement.
+public final class ProgressPersistenceCoordinator: @unchecked Sendable {
+    public let gate = ProgressWriteGateState()
+
+    private let hookLock = NSLock()
+    private var _beforePeriodicWriteHook: (@Sendable (UInt64) async -> Void)?
+
+    private let chainLock = NSLock()
+    private var commitTailTask: Task<Void, Never>?
+    private var inFlightTasks: [UUID: Task<Void, Never>] = [:]
 
     public init() {}
 
     public func setBeforePeriodicWriteHook(_ hook: (@Sendable (UInt64) async -> Void)?) {
-        self.beforePeriodicWriteHook = hook
+        hookLock.withLock {
+            _beforePeriodicWriteHook = hook
+        }
+    }
+
+    private func currentBeforePeriodicHook() -> (@Sendable (UInt64) async -> Void)? {
+        hookLock.withLock { _beforePeriodicWriteHook }
+    }
+
+    /// Synchronously registers and dispatches a progress write off MainActor.
+    /// Forced writes never wait behind a suspended periodic hook, while all SQLite commits serialize FIFO.
+    @discardableResult
+    public func enqueue(
+        _ payload: ProgressWritePayload,
+        database: AppDatabase?
+    ) -> Task<ProgressCommitResult, Error> {
+        let gate = self.gate
+        let hook = payload.forced ? nil : currentBeforePeriodicHook()
+        let taskID = UUID()
+
+        let work = Task<ProgressCommitResult, Error>.detached(priority: .utility) { [weak self] in
+            if let hook {
+                await hook(payload.sequence)
+            }
+            guard let self else { return .discardedStale }
+            let commitTask: Task<ProgressCommitResult, Error> = self.chainLock.withLock {
+                let previousCommit = self.commitTailTask
+                let nextCommit = Task<ProgressCommitResult, Error>.detached(priority: .utility) {
+                    if let previousCommit {
+                        await previousCommit.value
+                    }
+                    guard gate.canCommit(sequence: payload.sequence, dbGeneration: payload.dbGeneration, forced: payload.forced),
+                          let db = database else {
+                        return .discardedStale
+                    }
+                    let recent = try db.commitProgressSnapshotAtomically(
+                        recentRecord: payload.recentRecord,
+                        activeMediaItemID: payload.activeMediaItemID,
+                        resumeRecord: payload.resumeRecord,
+                        watchedIntervals: payload.watchedIntervals,
+                        historyEntry: payload.historyEntry,
+                        recentLimit: 12
+                    )
+                    gate.markCommitted(sequence: payload.sequence, dbGeneration: payload.dbGeneration)
+                    return .committed(recentSessions: recent)
+                }
+                self.commitTailTask = Task<Void, Never>.detached(priority: .utility) {
+                    _ = try? await nextCommit.value
+                }
+                return nextCommit
+            }
+            return try await commitTask.value
+        }
+
+        chainLock.withLock {
+            inFlightTasks[taskID] = Task<Void, Never>.detached(priority: .utility) { [weak self] in
+                _ = try? await work.value
+                self?.chainLock.withLock {
+                    _ = self?.inFlightTasks.removeValue(forKey: taskID)
+                }
+            }
+        }
+        return work
     }
 
     public func commit(_ payload: ProgressWritePayload, database: AppDatabase?) async throws -> ProgressCommitResult {
-        if !payload.forced, let hook = beforePeriodicWriteHook {
-            await hook(payload.sequence)
+        try await enqueue(payload, database: database).value
+    }
+
+    /// Barrier ensuring EVERY previously enqueued background write (including suspended hooks or pending commits) has completed.
+    public func drain() async {
+        while true {
+            let pending = chainLock.withLock { Array(inFlightTasks.values) }
+            if pending.isEmpty { break }
+            for task in pending {
+                await task.value
+            }
         }
-        return try gate.commitUnderLock(payload, database: database)
     }
-
-    public nonisolated func commitForcedSynchronously(_ payload: ProgressWritePayload, database: AppDatabase?) throws -> ProgressCommitResult {
-        try gate.commitUnderLock(payload, database: database)
-    }
-
-    /// Barrier ensuring all previously enqueued actor turns have completed.
-    public func drain() {}
 }

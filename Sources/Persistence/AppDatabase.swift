@@ -1057,48 +1057,52 @@ public final class AppDatabase: @unchecked Sendable {
 
     public func upsertRecentSession(_ record: RecentMediaSessionRecord) throws {
         try dbWriter.write { db in
-            let hasReauthCol = (try? db.columns(in: "recent_media_sessions").contains(where: { $0.name == "requiresReauthorization" })) ?? false
-            if hasReauthCol {
-                if var existing = try RecentMediaSessionRecord
-                    .filter(Column("urlString") == record.urlString)
-                    .fetchOne(db) {
-                    existing.title = record.title
-                    existing.lastPositionSeconds = record.lastPositionSeconds
-                    existing.durationSeconds = record.durationSeconds
-                    existing.lastOpenedAt = record.lastOpenedAt
-                    if let bookmark = record.securityBookmarkData {
-                        existing.securityBookmarkData = bookmark
-                    }
-                    existing.requiresReauthorization = record.requiresReauthorization
-                    try existing.update(db)
-                } else {
-                    try record.insert(db)
+            try Self.upsertRecentSession(record, in: db)
+        }
+    }
+
+    static func upsertRecentSession(_ record: RecentMediaSessionRecord, in db: Database) throws {
+        let hasReauthCol = (try? db.columns(in: "recent_media_sessions").contains(where: { $0.name == "requiresReauthorization" })) ?? false
+        if hasReauthCol {
+            if var existing = try RecentMediaSessionRecord
+                .filter(Column("urlString") == record.urlString)
+                .fetchOne(db) {
+                existing.title = record.title
+                existing.lastPositionSeconds = record.lastPositionSeconds
+                existing.durationSeconds = record.durationSeconds
+                existing.lastOpenedAt = record.lastOpenedAt
+                if let bookmark = record.securityBookmarkData {
+                    existing.securityBookmarkData = bookmark
                 }
+                existing.requiresReauthorization = record.requiresReauthorization
+                try existing.update(db)
             } else {
-                // Backward-compatible write for pre-v12 migration test databases.
-                try db.execute(
-                    sql: """
-                    INSERT INTO recent_media_sessions (
-                        id, urlString, title, lastPositionSeconds, durationSeconds, lastOpenedAt, securityBookmarkData
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(urlString) DO UPDATE SET
-                        title = excluded.title,
-                        lastPositionSeconds = excluded.lastPositionSeconds,
-                        durationSeconds = excluded.durationSeconds,
-                        lastOpenedAt = excluded.lastOpenedAt,
-                        securityBookmarkData = COALESCE(excluded.securityBookmarkData, recent_media_sessions.securityBookmarkData)
-                    """,
-                    arguments: [
-                        record.id,
-                        record.urlString,
-                        record.title,
-                        record.lastPositionSeconds,
-                        record.durationSeconds,
-                        record.lastOpenedAt,
-                        record.securityBookmarkData
-                    ]
-                )
+                try record.insert(db)
             }
+        } else {
+            // Backward-compatible write for pre-v12 migration test databases.
+            try db.execute(
+                sql: """
+                INSERT INTO recent_media_sessions (
+                    id, urlString, title, lastPositionSeconds, durationSeconds, lastOpenedAt, securityBookmarkData
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(urlString) DO UPDATE SET
+                    title = excluded.title,
+                    lastPositionSeconds = excluded.lastPositionSeconds,
+                    durationSeconds = excluded.durationSeconds,
+                    lastOpenedAt = excluded.lastOpenedAt,
+                    securityBookmarkData = COALESCE(excluded.securityBookmarkData, recent_media_sessions.securityBookmarkData)
+                """,
+                arguments: [
+                    record.id,
+                    record.urlString,
+                    record.title,
+                    record.lastPositionSeconds,
+                    record.durationSeconds,
+                    record.lastOpenedAt,
+                    record.securityBookmarkData
+                ]
+            )
         }
     }
 

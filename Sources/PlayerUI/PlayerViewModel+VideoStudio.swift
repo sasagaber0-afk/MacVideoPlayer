@@ -17,7 +17,10 @@ extension PlayerViewModel {
         return preset.state != videoStudioState
     }
 
-    public func loadVideoStudioState(for url: URL? = nil) async {
+    public func loadVideoStudioState(for url: URL? = nil, generation: UInt64? = nil) async {
+        let gen = generation ?? activeLoadGeneration
+        guard gen == activeLoadGeneration, !isShutDown else { return }
+
         if let presets = try? database?.fetchVideoPresets(), !presets.isEmpty {
             videoPresets = presets
         } else {
@@ -58,16 +61,26 @@ extension PlayerViewModel {
             resolvedState = profile.state
         }
 
+        guard gen == activeLoadGeneration, !isShutDown else { return }
         activeVideoPresetID = resolvedPresetID
         videoStudioState = resolvedState
-        await applyVideoStudioToEngine(resolvedState)
+        isVideoStudioDirty = false
+        await applyVideoStudioToEngine(resolvedState, generation: gen)
     }
 
     public func setZoomPersistencePolicy(_ policy: ZoomPersistencePolicy) {
         zoomPersistencePolicy = policy
-        try? database?.saveZoomPersistencePolicy(policy)
+        do {
+            try database?.saveZoomPersistencePolicy(policy)
+        } catch {
+            persistenceWarningBanner = "Failed to save zoom policy: \(error.localizedDescription)"
+        }
         if policy == .profile {
-            try? database?.saveProfileVideoStudioState(presetID: activeVideoPresetID, state: videoStudioState)
+            do {
+                try database?.saveProfileVideoStudioState(presetID: activeVideoPresetID, state: videoStudioState)
+            } catch {
+                persistenceWarningBanner = "Failed to save video profile: \(error.localizedDescription)"
+            }
         } else if policy == .perVideo {
             persistCurrentVideoStudioState()
         }
@@ -338,17 +351,24 @@ extension PlayerViewModel {
         pendingVideoTransform = (transform, aspect, gen)
         guard !isVideoTransformPumpRunning else { return }
         isVideoTransformPumpRunning = true
+        let myPumpID = UUID()
+        activeVideoTransformPumpID = myPumpID
         videoTransformPumpTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                self.isVideoTransformPumpRunning = false
-                self.videoTransformPumpTask = nil
+                if self.activeVideoTransformPumpID == myPumpID {
+                    self.isVideoTransformPumpRunning = false
+                    self.videoTransformPumpTask = nil
+                    self.activeVideoTransformPumpID = nil
+                }
             }
             while let next = self.pendingVideoTransform {
                 self.pendingVideoTransform = nil
-                guard next.generation == self.activeLoadGeneration, !self.isShutDown else { continue }
+                guard self.activeVideoTransformPumpID == myPumpID,
+                      next.generation == self.activeLoadGeneration,
+                      !self.isShutDown else { continue }
                 do {
-                    try await self.session?.applyVideoTransform(next.transform, canvasAspectRatio: next.aspect)
+                    try await self.session?.applyVideoTransform(next.transform, canvasAspectRatio: next.aspect, generation: next.generation)
                 } catch {
                     if next.generation == self.activeLoadGeneration {
                         self.lastErrorBanner = error.localizedDescription
@@ -363,17 +383,24 @@ extension PlayerViewModel {
         pendingVideoAdjustments = (adjustments, gen)
         guard !isVideoAdjustmentsPumpRunning else { return }
         isVideoAdjustmentsPumpRunning = true
+        let myPumpID = UUID()
+        activeVideoAdjustmentsPumpID = myPumpID
         videoAdjustmentsPumpTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                self.isVideoAdjustmentsPumpRunning = false
-                self.videoAdjustmentsPumpTask = nil
+                if self.activeVideoAdjustmentsPumpID == myPumpID {
+                    self.isVideoAdjustmentsPumpRunning = false
+                    self.videoAdjustmentsPumpTask = nil
+                    self.activeVideoAdjustmentsPumpID = nil
+                }
             }
             while let next = self.pendingVideoAdjustments {
                 self.pendingVideoAdjustments = nil
-                guard next.generation == self.activeLoadGeneration, !self.isShutDown else { continue }
+                guard self.activeVideoAdjustmentsPumpID == myPumpID,
+                      next.generation == self.activeLoadGeneration,
+                      !self.isShutDown else { continue }
                 do {
-                    try await self.session?.applyVideoAdjustments(next.adjustments)
+                    try await self.session?.applyVideoAdjustments(next.adjustments, generation: next.generation)
                 } catch {
                     if next.generation == self.activeLoadGeneration {
                         self.lastErrorBanner = error.localizedDescription
@@ -383,13 +410,13 @@ extension PlayerViewModel {
         }
     }
 
-    private func applyVideoStudioToEngine(_ state: VideoStudioState) async {
-        let gen = activeLoadGeneration
+    private func applyVideoStudioToEngine(_ state: VideoStudioState, generation: UInt64? = nil) async {
+        let gen = generation ?? activeLoadGeneration
         guard gen == activeLoadGeneration, !isShutDown else { return }
         do {
-            try await session?.applyVideoTransform(state.transform, canvasAspectRatio: currentCanvasAspectRatio)
+            try await session?.applyVideoTransform(state.transform, canvasAspectRatio: currentCanvasAspectRatio, generation: gen)
             guard gen == activeLoadGeneration, !isShutDown else { return }
-            try await session?.applyVideoAdjustments(state.adjustments)
+            try await session?.applyVideoAdjustments(state.adjustments, generation: gen)
         } catch {
             if gen == activeLoadGeneration {
                 lastErrorBanner = error.localizedDescription
@@ -408,25 +435,36 @@ extension PlayerViewModel {
         }
     }
 
-    private func persistCurrentVideoStudioState() {
-        isVideoStudioDirty = false
-        if zoomPersistencePolicy == .profile {
-            try? database?.saveProfileVideoStudioState(presetID: activeVideoPresetID, state: videoStudioState)
+    @discardableResult
+    func persistCurrentVideoStudioState() -> Bool {
+        do {
+            guard let database else { throw PersistenceError.recordNotFound("Database unavailable") }
+            if zoomPersistencePolicy == .profile {
+                try database.saveProfileVideoStudioState(presetID: activeVideoPresetID, state: videoStudioState)
+            }
+            if let key = currentMediaKey {
+                var stateToSave = videoStudioState
+                if zoomPersistencePolicy == .resetOnNewVideo {
+                    // Keep adjustments/aspect/crop/rotation per-video, while not carrying zoom/pan unless policy permits.
+                    stateToSave.transform.zoom = ZoomState()
+                    stateToSave.transform.pan = PanState()
+                }
+                try database.saveVideoStudioPreference(mediaKey: key, presetID: activeVideoPresetID, state: stateToSave)
+            }
+            isVideoStudioDirty = false
+            return true
+        } catch {
+            isVideoStudioDirty = true
+            persistenceWarningBanner = "Video Studio save failed: \(error.localizedDescription)"
+            return false
         }
-        guard let key = currentMediaKey else { return }
-        var stateToSave = videoStudioState
-        if zoomPersistencePolicy == .resetOnNewVideo {
-            // Keep adjustments/aspect/crop/rotation per-video, while not carrying zoom/pan unless policy permits.
-            stateToSave.transform.zoom = ZoomState()
-            stateToSave.transform.pan = PanState()
-        }
-        try? database?.saveVideoStudioPreference(mediaKey: key, presetID: activeVideoPresetID, state: stateToSave)
     }
 
-    func flushVideoStudioPersistenceIfNeeded() {
-        guard isVideoStudioDirty || videoStudioPersistTask != nil else { return }
+    @discardableResult
+    func flushVideoStudioPersistenceIfNeeded() -> Bool {
+        guard isVideoStudioDirty || videoStudioPersistTask != nil else { return true }
         videoStudioPersistTask?.cancel()
         videoStudioPersistTask = nil
-        persistCurrentVideoStudioState()
+        return persistCurrentVideoStudioState()
     }
 }

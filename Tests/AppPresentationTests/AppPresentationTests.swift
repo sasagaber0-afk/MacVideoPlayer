@@ -1558,7 +1558,7 @@ final class AppPresentationTests: XCTestCase {
         srv1.arguments = [pyURL.path, portFile.path]
         try srv1.run()
         var port: Int?
-        for _ in 0..<40 {
+        for _ in 0..<120 {
             if let s = try? String(contentsOf: portFile, encoding: .utf8),
                let p = Int(s.trimmingCharacters(in: .whitespacesAndNewlines)) {
                 port = p; break

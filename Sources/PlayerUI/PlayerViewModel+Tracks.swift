@@ -27,8 +27,11 @@ extension PlayerViewModel {
 
     // MARK: - Per-media state lifecycle (called once per media load)
 
-    func applyTrackState(for url: URL) async {
+    func applyTrackState(for url: URL, generation: UInt64? = nil) async {
         guard let session else { return }
+        let gen = generation ?? activeLoadGeneration
+        guard gen == activeLoadGeneration, !isShutDown else { return }
+
         sidecarCandidates = []
         externalSubtitleSources = [:]
         activeExternalSubtitleID = nil
@@ -36,9 +39,13 @@ extension PlayerViewModel {
         let key = NetworkURLValidator.persistentSafeURLString(for: url)
         let size = Self.fileSize(of: url)
         trackDraft = MediaTrackPreference(mediaKey: key, fileSize: size)
+        isTrackPrefsDirty = false
 
-        guard await session.waitUntilMediaReady(timeout: 8) else { return }
+        guard await session.waitUntilMediaReady(timeout: 8),
+              gen == activeLoadGeneration,
+              !isShutDown else { return }
         await syncStateFromSession()
+        guard gen == activeLoadGeneration, !isShutDown else { return }
 
         var stored = (try? database?.fetchTrackPreference(mediaKey: key)) ?? nil
         if let s = stored, let storedSize = s.fileSize, let size, storedSize != size {
@@ -50,38 +57,42 @@ extension PlayerViewModel {
         if let stored {
             trackDraft = stored
             trackDraft?.fileSize = size
-            await restore(stored, for: url)
+            await restore(stored, for: url, generation: gen)
+            guard gen == activeLoadGeneration, !isShutDown else { return }
         }
         if stored == nil || stored?.subtitle == .engineDefault {
-            await autoMatchSidecar(for: url)
+            await autoMatchSidecar(for: url, generation: gen)
+            guard gen == activeLoadGeneration, !isShutDown else { return }
         }
-        await loadSubtitleStudioState(for: url)
+        await loadSubtitleStudioState(for: url, generation: gen)
+        guard gen == activeLoadGeneration, !isShutDown else { return }
         await syncStateFromSession()
     }
 
-    private func restore(_ pref: MediaTrackPreference, for url: URL) async {
-        guard let session else { return }
+    private func restore(_ pref: MediaTrackPreference, for url: URL, generation gen: UInt64) async {
+        guard let session, gen == activeLoadGeneration, !isShutDown else { return }
         var notes: [String] = []
 
         switch pref.audio {
         case .engineDefault: break
         case .off:
-            try? await session.selectAudioTrack(nil)
+            try? await session.selectAudioTrack(nil, generation: gen)
         case let .track(fp):
             if let match = TrackMatcher.match(fp, in: state.audioTracks) {
-                do { try await session.selectAudioTrack(match.track.id) } catch { notes.append("saved audio track could not be selected") }
+                do { try await session.selectAudioTrack(match.track.id, generation: gen) } catch { notes.append("saved audio track could not be selected") }
             } else {
                 notes.append("saved audio track not found")
             }
         }
+        guard gen == activeLoadGeneration, !isShutDown else { return }
 
         switch pref.subtitle {
         case .engineDefault: break
         case .off:
-            try? await session.selectSubtitleTrack(nil, slot: .primary)
+            try? await session.selectSubtitleTrack(nil, slot: .primary, generation: gen)
         case let .embedded(fp):
             if let match = TrackMatcher.match(fp, in: state.subtitleTracks) {
-                do { try await session.selectSubtitleTrack(match.track.id, slot: .primary) } catch { notes.append("saved subtitle track could not be selected") }
+                do { try await session.selectSubtitleTrack(match.track.id, slot: .primary, generation: gen) } catch { notes.append("saved subtitle track could not be selected") }
             } else {
                 notes.append("saved subtitle track not found")
             }
@@ -89,7 +100,8 @@ extension PlayerViewModel {
             if let resolved = Self.resolveExternalSubtitle(ref) {
                 activeSubtitleAccessSessions.append(SecurityScopedAccessSession(url: resolved))
                 do {
-                    let id = try await session.loadExternalSubtitle(url: resolved, selectImmediately: true)
+                    let id = try await session.loadExternalSubtitle(url: resolved, selectImmediately: true, generation: gen)
+                    guard gen == activeLoadGeneration, !isShutDown else { return }
                     activeExternalSubtitleID = id
                     externalSubtitleSources[id] = .restored
                 } catch {
@@ -99,10 +111,12 @@ extension PlayerViewModel {
                 notes.append("saved subtitle file is missing (\((ref.path as NSString).lastPathComponent))")
             }
         }
+        guard gen == activeLoadGeneration, !isShutDown else { return }
 
-        if !pref.subtitlesEnabled { try? await session.setSubtitlesVisible(false) }
-        if pref.audioDelay != 0 { try? await session.setAudioDelay(pref.audioDelay) }
-        if pref.subtitleDelay != 0 { try? await session.setSubtitleDelay(pref.subtitleDelay) }
+        if !pref.subtitlesEnabled { try? await session.setSubtitlesVisible(false, generation: gen) }
+        if pref.audioDelay != 0 { try? await session.setAudioDelay(pref.audioDelay, generation: gen) }
+        if pref.subtitleDelay != 0 { try? await session.setSubtitleDelay(pref.subtitleDelay, generation: gen) }
+        guard gen == activeLoadGeneration, !isShutDown else { return }
 
         if notes.isEmpty {
             showHUD(symbol: "arrow.counterclockwise", text: "Restored saved audio & subtitle settings")
@@ -115,8 +129,8 @@ extension PlayerViewModel {
 
     // MARK: - Sidecar auto-matching (one directory level, once per load)
 
-    private func autoMatchSidecar(for url: URL) async {
-        guard let session, url.isFileURL else { return }
+    private func autoMatchSidecar(for url: URL, generation gen: UInt64) async {
+        guard let session, url.isFileURL, gen == activeLoadGeneration, !isShutDown else { return }
         let dir = url.deletingLastPathComponent()
         let names: [String]
         do {
@@ -125,6 +139,7 @@ extension PlayerViewModel {
             // Sandboxed builds may not be allowed to list the folder; the manual picker still works.
             return
         }
+        guard gen == activeLoadGeneration, !isShutDown else { return }
         let found = SidecarSubtitleMatcher.candidates(mediaFileName: url.lastPathComponent, directory: dir, directoryFileNames: names)
         switch SidecarSubtitleMatcher.decide(found, preferredLanguages: sidecarPreferredLanguages) {
         case .none:
@@ -138,13 +153,16 @@ extension PlayerViewModel {
             }
             do {
                 activeSubtitleAccessSessions.append(SecurityScopedAccessSession(url: candidate.url))
-                let id = try await session.loadExternalSubtitle(url: candidate.url, selectImmediately: true)
+                let id = try await session.loadExternalSubtitle(url: candidate.url, selectImmediately: true, generation: gen)
+                guard gen == activeLoadGeneration, !isShutDown else { return }
                 activeExternalSubtitleID = id
                 externalSubtitleSources[id] = .sidecarAuto
                 showHUD(symbol: "captions.bubble.fill", text: "Auto-matched subtitle: \(candidate.displayName)")
             } catch {
-                sidecarCandidates = [candidate]
-                trackNotice = error.localizedDescription
+                if gen == activeLoadGeneration {
+                    sidecarCandidates = [candidate]
+                    trackNotice = error.localizedDescription
+                }
             }
         case let .ambiguous(list):
             sidecarCandidates = list
@@ -161,10 +179,13 @@ extension PlayerViewModel {
 
     public func selectAudioTrack(_ id: TrackID?) async {
         guard let session else { return }
+        let gen = activeLoadGeneration
         let before = state.currentTime
         do {
-            try await session.selectAudioTrack(id)
+            try await session.selectAudioTrack(id, generation: gen)
+            guard gen == activeLoadGeneration, !isShutDown else { return }
             await syncStateFromSession()
+            guard gen == activeLoadGeneration, !isShutDown else { return }
             if let id, let track = state.audioTracks.first(where: { $0.id == id }) {
                 trackDraft?.audio = .track(TrackFingerprint.make(for: track, among: state.audioTracks))
                 showHUD(symbol: "waveform", text: track.menuTitle)
@@ -175,8 +196,10 @@ extension PlayerViewModel {
             persistTrackDraft()
             _ = before
         } catch {
-            await syncStateFromSession()
-            lastErrorBanner = error.localizedDescription
+            if gen == activeLoadGeneration {
+                await syncStateFromSession()
+                lastErrorBanner = error.localizedDescription
+            }
         }
     }
 
@@ -184,13 +207,17 @@ extension PlayerViewModel {
 
     public func selectSubtitleTrack(_ id: TrackID?, slot: SubtitleSlot) async {
         guard let session else { return }
+        let gen = activeLoadGeneration
         do {
-            try await session.selectSubtitleTrack(id, slot: slot)
+            try await session.selectSubtitleTrack(id, slot: slot, generation: gen)
+            guard gen == activeLoadGeneration, !isShutDown else { return }
             if slot == .primary, id != nil, !state.isSubtitlesVisible {
-                try? await session.setSubtitlesVisible(true)
+                try? await session.setSubtitlesVisible(true, generation: gen)
+                guard gen == activeLoadGeneration, !isShutDown else { return }
                 trackDraft?.subtitlesEnabled = true
             }
             await syncStateFromSession()
+            guard gen == activeLoadGeneration, !isShutDown else { return }
             if slot == .primary {
                 recordPrimarySubtitleChoice()
                 persistTrackDraft()
@@ -201,8 +228,10 @@ extension PlayerViewModel {
                 }
             }
         } catch {
-            await syncStateFromSession()
-            lastErrorBanner = error.localizedDescription
+            if gen == activeLoadGeneration {
+                await syncStateFromSession()
+                lastErrorBanner = error.localizedDescription
+            }
         }
     }
 
@@ -221,15 +250,20 @@ extension PlayerViewModel {
     }
 
     public func toggleSubtitlesVisible() async {
+        let gen = activeLoadGeneration
         let next = !state.isSubtitlesVisible
         do {
-            try await session?.setSubtitlesVisible(next)
+            try await session?.setSubtitlesVisible(next, generation: gen)
+            guard gen == activeLoadGeneration, !isShutDown else { return }
             await syncStateFromSession()
+            guard gen == activeLoadGeneration, !isShutDown else { return }
             trackDraft?.subtitlesEnabled = next
             persistTrackDraft()
             showHUD(symbol: next ? "captions.bubble.fill" : "captions.bubble", text: next ? "Subtitles On" : "Subtitles Off")
         } catch {
-            lastErrorBanner = error.localizedDescription
+            if gen == activeLoadGeneration {
+                lastErrorBanner = error.localizedDescription
+            }
         }
     }
 
@@ -241,6 +275,7 @@ extension PlayerViewModel {
 
     func loadExternalSubtitle(url: URL, selectImmediately: Bool, kind: SubtitleSourceKind) async {
         guard let session else { return }
+        let gen = activeLoadGeneration
         guard state.media != nil else {
             lastErrorBanner = "Open a video before loading a subtitle."
             return
@@ -263,21 +298,27 @@ extension PlayerViewModel {
         }
         do {
             let previous = activeExternalSubtitleID
-            let newID = try await session.loadExternalSubtitle(url: url, selectImmediately: selectImmediately)
+            let newID = try await session.loadExternalSubtitle(url: url, selectImmediately: selectImmediately, generation: gen)
+            guard gen == activeLoadGeneration, !isShutDown else {
+                access.release()
+                return
+            }
             activeSubtitleAccessSessions.append(access)
             // Replace semantics: drop the previously loaded external file only after the new one succeeded.
             if let previous, previous != newID {
-                try? await session.removeExternalSubtitle(previous)
+                try? await session.removeExternalSubtitle(previous, generation: gen)
                 externalSubtitleSources[previous] = nil
             }
             activeExternalSubtitleID = newID
             externalSubtitleSources[newID] = kind
             sidecarCandidates.removeAll { $0.url.standardizedFileURL.path == url.standardizedFileURL.path }
             if selectImmediately, !state.isSubtitlesVisible {
-                try? await session.setSubtitlesVisible(true)
+                try? await session.setSubtitlesVisible(true, generation: gen)
+                guard gen == activeLoadGeneration, !isShutDown else { return }
                 trackDraft?.subtitlesEnabled = true
             }
             await syncStateFromSession()
+            guard gen == activeLoadGeneration, !isShutDown else { return }
             if selectImmediately {
                 trackDraft?.subtitle = .external(ExternalSubtitleRef(path: url.path, bookmark: access.makeBookmarkData()))
                 persistTrackDraft()
@@ -285,25 +326,32 @@ extension PlayerViewModel {
             showHUD(symbol: "captions.bubble.fill", text: url.lastPathComponent)
         } catch {
             access.release()
-            await syncStateFromSession()
-            lastErrorBanner = error.localizedDescription
+            if gen == activeLoadGeneration {
+                await syncStateFromSession()
+                lastErrorBanner = error.localizedDescription
+            }
         }
     }
 
     /// Unloads the currently loaded external subtitle file (embedded tracks are not removable).
     public func unloadExternalSubtitle() async {
         guard let session, let id = activeExternalSubtitleID else { return }
+        let gen = activeLoadGeneration
         do {
-            try await session.removeExternalSubtitle(id)
+            try await session.removeExternalSubtitle(id, generation: gen)
+            guard gen == activeLoadGeneration, !isShutDown else { return }
             externalSubtitleSources[id] = nil
             activeExternalSubtitleID = nil
             await syncStateFromSession()
+            guard gen == activeLoadGeneration, !isShutDown else { return }
             // Pin the decision so the same sidecar is not silently re-attached next time.
             recordPrimarySubtitleChoice()
             persistTrackDraft()
             showHUD(symbol: "xmark.circle", text: "External subtitle unloaded")
         } catch {
-            lastErrorBanner = error.localizedDescription
+            if gen == activeLoadGeneration {
+                lastErrorBanner = error.localizedDescription
+            }
         }
     }
 
@@ -315,14 +363,19 @@ extension PlayerViewModel {
     // MARK: - Delays
 
     public func setAudioDelay(_ seconds: TimeInterval) async {
+        let gen = activeLoadGeneration
         do {
-            try await session?.setAudioDelay(seconds)
+            try await session?.setAudioDelay(seconds, generation: gen)
+            guard gen == activeLoadGeneration, !isShutDown else { return }
             await syncStateFromSession()
+            guard gen == activeLoadGeneration, !isShutDown else { return }
             trackDraft?.audioDelay = state.audioDelay
             persistTrackDraft()
             showHUD(symbol: "waveform.badge.magnifyingglass", text: "Audio delay \(SyncDelay.format(state.audioDelay))")
         } catch {
-            lastErrorBanner = error.localizedDescription
+            if gen == activeLoadGeneration {
+                lastErrorBanner = error.localizedDescription
+            }
         }
     }
 
@@ -330,14 +383,19 @@ extension PlayerViewModel {
     public func resetAudioDelay() async { await setAudioDelay(0) }
 
     public func setSubtitleDelay(_ seconds: TimeInterval) async {
+        let gen = activeLoadGeneration
         do {
-            try await session?.setSubtitleDelay(seconds)
+            try await session?.setSubtitleDelay(seconds, generation: gen)
+            guard gen == activeLoadGeneration, !isShutDown else { return }
             await syncStateFromSession()
+            guard gen == activeLoadGeneration, !isShutDown else { return }
             trackDraft?.subtitleDelay = state.subtitleDelay
             persistTrackDraft()
             showHUD(symbol: "captions.bubble", text: "Subtitle delay \(SyncDelay.format(state.subtitleDelay))")
         } catch {
-            lastErrorBanner = error.localizedDescription
+            if gen == activeLoadGeneration {
+                lastErrorBanner = error.localizedDescription
+            }
         }
     }
 
@@ -349,24 +407,42 @@ extension PlayerViewModel {
     /// Clears this video's saved track choices and returns to the engine's default tracks, delays and subtitle visibility.
     public func resetTrackSettingsToDefault() async {
         guard let key = currentMediaKey else { return }
+        let gen = activeLoadGeneration
         do {
-            try await session?.restoreDefaultTrackSelection()
-            try? database?.deleteTrackPreference(mediaKey: key)
+            try await session?.restoreDefaultTrackSelection(generation: gen)
+            guard gen == activeLoadGeneration, !isShutDown else { return }
+            try database?.deleteTrackPreference(mediaKey: key)
             trackDraft = MediaTrackPreference(mediaKey: key, fileSize: Self.fileSize(of: state.media?.url))
+            isTrackPrefsDirty = false
             await syncStateFromSession()
             showHUD(symbol: "arrow.counterclockwise", text: "Audio & subtitle settings reset")
         } catch {
-            lastErrorBanner = error.localizedDescription
+            if gen == activeLoadGeneration {
+                lastErrorBanner = error.localizedDescription
+            }
         }
     }
 
     // MARK: - Persistence
 
-    func persistTrackDraft() {
-        guard var draft = trackDraft else { return }
+    @discardableResult
+    func persistTrackDraft() -> Bool {
+        guard var draft = trackDraft else {
+            isTrackPrefsDirty = false
+            return true
+        }
         draft.updatedAt = Date()
         trackDraft = draft
-        try? database?.saveTrackPreference(draft)
+        do {
+            guard let database else { throw PersistenceError.recordNotFound("Database unavailable") }
+            try database.saveTrackPreference(draft)
+            isTrackPrefsDirty = false
+            return true
+        } catch {
+            isTrackPrefsDirty = true
+            persistenceWarningBanner = "Track preferences save failed: \(error.localizedDescription)"
+            return false
+        }
     }
 
     static func fileSize(of url: URL?) -> Int64? {

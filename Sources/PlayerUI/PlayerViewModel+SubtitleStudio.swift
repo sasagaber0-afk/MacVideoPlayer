@@ -12,7 +12,10 @@ extension PlayerViewModel {
         return preset.style != subtitleStyle
     }
 
-    public func loadSubtitleStudioState(for url: URL? = nil) async {
+    public func loadSubtitleStudioState(for url: URL? = nil, generation: UInt64? = nil) async {
+        let gen = generation ?? activeLoadGeneration
+        guard gen == activeLoadGeneration, !isShutDown else { return }
+
         if let presets = try? database?.fetchSubtitlePresets(), !presets.isEmpty {
             subtitlePresets = presets
         } else {
@@ -32,11 +35,11 @@ extension PlayerViewModel {
             subtitleStyle = SubtitleStyle()
         }
 
-        let gen = activeLoadGeneration
         guard gen == activeLoadGeneration, !isShutDown else { return }
-        try? await session?.applySubtitleStyle(subtitleStyle)
+        isSubtitleStyleDirty = false
+        try? await session?.applySubtitleStyle(subtitleStyle, generation: gen)
         guard gen == activeLoadGeneration, !isShutDown else { return }
-        try? await session?.setSecondarySubtitlePosition(secondarySubtitlePosition)
+        try? await session?.setSecondarySubtitlePosition(secondarySubtitlePosition, generation: gen)
     }
 
     public func updateSubtitleStyle(_ mutate: (inout SubtitleStyle) -> Void) {
@@ -52,16 +55,23 @@ extension PlayerViewModel {
         pendingSubtitleStyle = (style, gen)
         guard !isSubtitleStylePumpRunning else { return }
         isSubtitleStylePumpRunning = true
+        let myPumpID = UUID()
+        activeSubtitleStylePumpID = myPumpID
         subtitleStylePumpTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                self.isSubtitleStylePumpRunning = false
-                self.subtitleStylePumpTask = nil
+                if self.activeSubtitleStylePumpID == myPumpID {
+                    self.isSubtitleStylePumpRunning = false
+                    self.subtitleStylePumpTask = nil
+                    self.activeSubtitleStylePumpID = nil
+                }
             }
             while let next = self.pendingSubtitleStyle {
                 self.pendingSubtitleStyle = nil
-                guard next.generation == self.activeLoadGeneration, !self.isShutDown else { continue }
-                try? await self.session?.applySubtitleStyle(next.style)
+                guard self.activeSubtitleStylePumpID == myPumpID,
+                      next.generation == self.activeLoadGeneration,
+                      !self.isShutDown else { continue }
+                try? await self.session?.applySubtitleStyle(next.style, generation: next.generation)
             }
         }
     }
@@ -71,16 +81,23 @@ extension PlayerViewModel {
         pendingSecondarySubtitlePosition = (percent, gen)
         guard !isSecondarySubtitlePositionPumpRunning else { return }
         isSecondarySubtitlePositionPumpRunning = true
+        let myPumpID = UUID()
+        activeSecondarySubtitlePositionPumpID = myPumpID
         secondarySubtitlePositionPumpTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                self.isSecondarySubtitlePositionPumpRunning = false
-                self.secondarySubtitlePositionPumpTask = nil
+                if self.activeSecondarySubtitlePositionPumpID == myPumpID {
+                    self.isSecondarySubtitlePositionPumpRunning = false
+                    self.secondarySubtitlePositionPumpTask = nil
+                    self.activeSecondarySubtitlePositionPumpID = nil
+                }
             }
             while let next = self.pendingSecondarySubtitlePosition {
                 self.pendingSecondarySubtitlePosition = nil
-                guard next.generation == self.activeLoadGeneration, !self.isShutDown else { continue }
-                try? await self.session?.setSecondarySubtitlePosition(next.percent)
+                guard self.activeSecondarySubtitlePositionPumpID == myPumpID,
+                      next.generation == self.activeLoadGeneration,
+                      !self.isShutDown else { continue }
+                try? await self.session?.setSecondarySubtitlePosition(next.percent, generation: next.generation)
             }
         }
     }
@@ -96,26 +113,30 @@ extension PlayerViewModel {
         }
     }
 
-    func flushPendingStudioAndTrackPersistence() {
-        flushVideoStudioPersistenceIfNeeded()
-        flushAudioStudioPersistenceIfNeeded()
+    @discardableResult
+    func flushPendingStudioAndTrackPersistence() -> Bool {
+        var allOK = true
+        if !flushVideoStudioPersistenceIfNeeded() { allOK = false }
+        if !flushAudioStudioPersistenceIfNeeded() { allOK = false }
         if isSubtitleStyleDirty || subtitleStylePersistTask != nil {
             subtitleStylePersistTask?.cancel()
             subtitleStylePersistTask = nil
-            persistCurrentSubtitleStyle()
+            if !persistCurrentSubtitleStyle() { allOK = false }
         }
         if isVolumePrefsDirty || volumePrefsPersistTask != nil {
             volumePrefsPersistTask?.cancel()
             volumePrefsPersistTask = nil
-            isVolumePrefsDirty = false
-            try? database?.savePreferences(preferences)
+            if !persistPreferences() { allOK = false }
         }
         if isStudyWorkspacePrefsDirty || studyPrefsSaveTask != nil {
             studyPrefsSaveTask?.cancel()
             studyPrefsSaveTask = nil
-            isStudyWorkspacePrefsDirty = false
-            try? database?.saveStudyWorkspacePreferences(studyWorkspacePreferences)
+            if !persistStudyWorkspacePreferencesSynchronously() { allOK = false }
         }
+        if isTrackPrefsDirty {
+            if !persistTrackDraft() { allOK = false }
+        }
+        return allOK
     }
 
     public func applySubtitlePreset(_ preset: SubtitlePreset) {
@@ -181,8 +202,12 @@ extension PlayerViewModel {
     }
 
     public func saveCurrentStyleAsProfileDefault() {
-        try? database?.saveProfileSubtitleStyle(subtitleStyle)
-        showHUD(symbol: "person.crop.circle.badge.checkmark", text: "Saved as Default Profile Style")
+        do {
+            try database?.saveProfileSubtitleStyle(subtitleStyle)
+            showHUD(symbol: "person.crop.circle.badge.checkmark", text: "Saved as Default Profile Style")
+        } catch {
+            persistenceWarningBanner = "Failed to save default subtitle profile: \(error.localizedDescription)"
+        }
     }
 
     public func setSecondarySubtitlePosition(_ percent: Int) {
@@ -192,17 +217,26 @@ extension PlayerViewModel {
         persistCurrentSubtitleStyle()
     }
 
-    private func persistCurrentSubtitleStyle() {
-        isSubtitleStyleDirty = false
-        if let key = currentMediaKey {
-            try? database?.saveVideoSubtitleStyle(
-                mediaKey: key,
-                presetID: activeSubtitlePresetID,
-                style: subtitleStyle,
-                secondaryVerticalPos: secondarySubtitlePosition
-            )
-        } else {
-            try? database?.saveProfileSubtitleStyle(subtitleStyle)
+    @discardableResult
+    private func persistCurrentSubtitleStyle() -> Bool {
+        do {
+            guard let database else { throw PersistenceError.recordNotFound("Database unavailable") }
+            if let key = currentMediaKey {
+                try database.saveVideoSubtitleStyle(
+                    mediaKey: key,
+                    presetID: activeSubtitlePresetID,
+                    style: subtitleStyle,
+                    secondaryVerticalPos: secondarySubtitlePosition
+                )
+            } else {
+                try database.saveProfileSubtitleStyle(subtitleStyle)
+            }
+            isSubtitleStyleDirty = false
+            return true
+        } catch {
+            isSubtitleStyleDirty = true
+            persistenceWarningBanner = "Subtitle style save failed: \(error.localizedDescription)"
+            return false
         }
     }
 }

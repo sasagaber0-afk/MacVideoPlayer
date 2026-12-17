@@ -3,6 +3,7 @@ import CLibmpv
 import CoreGraphics
 import Domain
 import Foundation
+import OSLog
 
 private func libmpvWakeupCallback(_ ctx: UnsafeMutableRawPointer?) {
     guard let ctx else { return }
@@ -52,6 +53,27 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     private var lastAppliedVideoAdjustments: VideoAdjustmentState?
     private let playbackActivityLock = NSLock()
     private nonisolated(unsafe) var playbackActivityToken: NSObjectProtocol?
+    private let generationLock = NSLock()
+    private var _activeMediaGeneration: UInt64 = 0
+    private var mediaLoadStartUptimeNs: UInt64?
+    private var firstDecodedUptimeNs: UInt64?
+    private static let engineSignposter = OSSignposter(subsystem: "com.macvideoplayer.app", category: "PlaybackEngine")
+
+    public var activeMediaGeneration: UInt64 {
+        generationLock.withLock { _activeMediaGeneration }
+    }
+
+    public func setActiveMediaGeneration(_ generation: UInt64) {
+        generationLock.withLock {
+            _activeMediaGeneration = generation
+        }
+    }
+
+    private func isGenerationCurrent(_ generation: UInt64) -> Bool {
+        generationLock.withLock {
+            generation == 0 || _activeMediaGeneration == 0 || generation == _activeMediaGeneration
+        }
+    }
 
     public var isPlaybackActivityAssertionActive: Bool {
         playbackActivityLock.withLock { playbackActivityToken != nil }
@@ -124,11 +146,22 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     public func load(media: MediaDescriptor) async throws {
+        try await load(media: media, generation: activeMediaGeneration)
+    }
+
+    public func load(media: MediaDescriptor, generation: UInt64) async throws {
+        setActiveMediaGeneration(generation)
+        let loadSignpost = Self.engineSignposter.beginInterval("MediaOpen")
+        defer { Self.engineSignposter.endInterval("MediaOpen", loadSignpost) }
+
+        let startNs = DispatchTime.now().uptimeNanoseconds
         // Validate file and publish .loading/.media before waiting so SwiftUI uncovers VideoSurfaceContainerView immediately.
-        try await onWorker {
+        try await onWorkerForGeneration(generation) {
             guard FileManager.default.fileExists(atPath: media.url.path) || media.url.scheme != "file" else {
                 throw PlaybackError.fileNotFound(media.url.path)
             }
+            self.mediaLoadStartUptimeNs = startNs
+            self.firstDecodedUptimeNs = nil
             self.pendingMedia = media
             self.hasLoadedCurrentMedia = false
             self.hasPlaybackStarted = false
@@ -138,6 +171,7 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
             self.lastAppliedVideoAdjustments = nil
             self.currentState.status = .loading
             self.currentState.media = media
+            self.currentState.mediaGeneration = generation
             self.currentState.currentTime = 0
             self.currentState.bufferedTime = 0
             self.currentState.duration = media.duration
@@ -155,24 +189,27 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
             self.currentState.subtitleDelay = 0
             self.publishState(force: true)
         }
+        guard isGenerationCurrent(generation) else { return }
 
         // Ensure CAOpenGLLayer has mounted in an NSWindow and created mpv_render_context before vo=libmpv opens the decoder chain.
         let (layer, hostView) = await MainActor.run { (self.attachedLayer, self.renderView) }
+        layer?.resetMediaRenderTelemetry()
         if let layer, let hostView, !layer.isRenderContextReady {
             let deadline = Date().addingTimeInterval(3.0)
-            while !layer.isRenderContextReady && Date() < deadline {
+            while !layer.isRenderContextReady && Date() < deadline && isGenerationCurrent(generation) {
                 await MainActor.run {
                     if hostView.window != nil && hostView.bounds.width > 1 && hostView.bounds.height > 1 {
                         hostView.nudgeRenderDisplay()
                     }
                     RunLoop.main.run(until: Date().addingTimeInterval(0.005))
                 }
-                if layer.isRenderContextReady { break }
+                if layer.isRenderContextReady || !isGenerationCurrent(generation) { break }
                 try await Task.sleep(for: .milliseconds(4))
             }
         }
+        guard isGenerationCurrent(generation) else { return }
 
-        try await onWorker {
+        try await onWorkerForGeneration(generation) {
             let loadTarget = media.url.isFileURL ? media.url.path : media.url.absoluteString
             let rc = self.executeCommand(["loadfile", loadTarget, "replace"])
             if rc < 0 {
@@ -240,7 +277,11 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     public func play() async throws {
-        try await onWorker {
+        try await play(generation: activeMediaGeneration)
+    }
+
+    public func play(generation: UInt64) async throws {
+        try await onWorkerForGeneration(generation) {
             try self.setFlag("pause", false)
             self.currentState.status = .playing
             self.publishState(force: true)
@@ -248,7 +289,11 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     public func pause() async throws {
-        try await onWorker {
+        try await pause(generation: activeMediaGeneration)
+    }
+
+    public func pause(generation: UInt64) async throws {
+        try await onWorkerForGeneration(generation) {
             try self.setFlag("pause", true)
             self.currentState.status = .paused
             self.publishState(force: true)
@@ -256,7 +301,11 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     public func stop() async throws {
-        try await onWorker {
+        try await stop(generation: activeMediaGeneration)
+    }
+
+    public func stop(generation: UInt64) async throws {
+        try await onWorkerForGeneration(generation) {
             let rc = self.executeCommand(["stop"])
             guard rc >= 0 else { throw PlaybackError.commandFailed(self.errorMessage(rc)) }
             self.currentState.status = .idle
@@ -266,7 +315,8 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     public func togglePlayPause() async throws {
-        try await onWorker {
+        let gen = activeMediaGeneration
+        try await onWorkerForGeneration(gen) {
             guard let handle = self.mpv else { throw PlaybackError.engineInitializationFailed("Engine unavailable") }
             var paused: Int32 = 1
             mpv_get_property(handle, "pause", MPV_FORMAT_FLAG, &paused)
@@ -278,7 +328,13 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     public func seek(to seconds: TimeInterval, mode: SeekMode) async throws {
-        try await onWorker {
+        try await seek(to: seconds, mode: mode, generation: activeMediaGeneration)
+    }
+
+    public func seek(to seconds: TimeInterval, mode: SeekMode, generation: UInt64) async throws {
+        let signpost = Self.engineSignposter.beginInterval("SeekCommand")
+        defer { Self.engineSignposter.endInterval("SeekCommand", signpost) }
+        try await onWorkerForGeneration(generation) {
             let clamped = max(0, seconds)
             let seekFlag = mode == .exact ? "absolute+exact" : "absolute+keyframes"
             self.hasSettledAfterSeek = false
@@ -293,7 +349,11 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     public func stepFrameForward() async throws {
-        try await onWorker {
+        try await stepFrameForward(generation: activeMediaGeneration)
+    }
+
+    public func stepFrameForward(generation: UInt64) async throws {
+        try await onWorkerForGeneration(generation) {
             let rc = self.executeCommand(["frame-step"])
             guard rc >= 0 else {
                 throw PlaybackError.commandFailed(self.errorMessage(rc))
@@ -305,7 +365,11 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     public func stepFrameBackward() async throws {
-        try await onWorker {
+        try await stepFrameBackward(generation: activeMediaGeneration)
+    }
+
+    public func stepFrameBackward(generation: UInt64) async throws {
+        try await onWorkerForGeneration(generation) {
             let rc = self.executeCommand(["frame-back-step"])
             guard rc >= 0 else {
                 throw PlaybackError.commandFailed(self.errorMessage(rc))
@@ -317,7 +381,11 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     public func setPlaybackRate(_ rate: Double) async throws {
-        try await onWorker {
+        try await setPlaybackRate(rate, generation: activeMediaGeneration)
+    }
+
+    public func setPlaybackRate(_ rate: Double, generation: UInt64) async throws {
+        try await onWorkerForGeneration(generation) {
             let clamped = PlaybackSpeedPreset.clamp(rate)
             try self.setDouble("speed", clamped)
             self.currentState.playbackRate = clamped
@@ -326,7 +394,11 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     public func setPitchPreservation(_ enabled: Bool) async throws {
-        try await onWorker {
+        try await setPitchPreservation(enabled, generation: activeMediaGeneration)
+    }
+
+    public func setPitchPreservation(_ enabled: Bool, generation: UInt64) async throws {
+        try await onWorkerForGeneration(generation) {
             try self.setFlag("audio-pitch-correction", enabled)
             self.currentState.isPitchPreserved = enabled
             self.publishState(force: true)
@@ -334,7 +406,11 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     public func setVolume(_ normalized: Double) async throws {
-        try await onWorker {
+        try await setVolume(normalized, generation: activeMediaGeneration)
+    }
+
+    public func setVolume(_ normalized: Double, generation: UInt64) async throws {
+        try await onWorkerForGeneration(generation) {
             let clamped = max(0.0, min(1.0, normalized))
             try self.setDouble("volume", clamped * 100.0)
             self.currentState.volume = clamped
@@ -343,7 +419,11 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     public func setMuted(_ muted: Bool) async throws {
-        try await onWorker {
+        try await setMuted(muted, generation: activeMediaGeneration)
+    }
+
+    public func setMuted(_ muted: Bool, generation: UInt64) async throws {
+        try await onWorkerForGeneration(generation) {
             try self.setFlag("mute", muted)
             self.currentState.isMuted = muted
             self.publishState(force: true)
@@ -351,7 +431,11 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     public func selectAudioTrack(_ id: TrackID?) async throws {
-        try await onWorker {
+        try await selectAudioTrack(id, generation: activeMediaGeneration)
+    }
+
+    public func selectAudioTrack(_ id: TrackID?, generation: UInt64) async throws {
+        try await onWorkerForGeneration(generation) {
             if let id {
                 guard self.currentState.audioTracks.contains(where: { $0.id == id }) else {
                     throw PlaybackError.trackSelectionFailed("audio track \(id.rawValue) is not available in this file")
@@ -367,7 +451,11 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     public func selectSubtitleTrack(_ id: TrackID?, slot: SubtitleSlot) async throws {
-        try await onWorker {
+        try await selectSubtitleTrack(id, slot: slot, generation: activeMediaGeneration)
+    }
+
+    public func selectSubtitleTrack(_ id: TrackID?, slot: SubtitleSlot, generation: UInt64) async throws {
+        try await onWorkerForGeneration(generation) {
             let prop = slot == .primary ? "sid" : "secondary-sid"
             if let id {
                 guard self.currentState.subtitleTracks.contains(where: { $0.id == id }) else {
@@ -384,7 +472,11 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     public func setAudioDelay(_ seconds: TimeInterval) async throws {
-        try await onWorker {
+        try await setAudioDelay(seconds, generation: activeMediaGeneration)
+    }
+
+    public func setAudioDelay(_ seconds: TimeInterval, generation: UInt64) async throws {
+        try await onWorkerForGeneration(generation) {
             let value = SyncDelay.normalize(seconds)
             try self.setDouble("audio-delay", value)
             self.currentState.audioDelay = value
@@ -393,7 +485,11 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     public func setSubtitleDelay(_ seconds: TimeInterval) async throws {
-        try await onWorker {
+        try await setSubtitleDelay(seconds, generation: activeMediaGeneration)
+    }
+
+    public func setSubtitleDelay(_ seconds: TimeInterval, generation: UInt64) async throws {
+        try await onWorkerForGeneration(generation) {
             let value = SyncDelay.normalize(seconds)
             try self.setDouble("sub-delay", value)
             self.currentState.subtitleDelay = value
@@ -402,7 +498,11 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     public func applySubtitleStyle(_ style: SubtitleStyle) async throws {
-        try await onWorker {
+        try await applySubtitleStyle(style, generation: activeMediaGeneration)
+    }
+
+    public func applySubtitleStyle(_ style: SubtitleStyle, generation: UInt64) async throws {
+        try await onWorkerForGeneration(generation) {
             self.bidiNormalizationEnabled = style.bidiNormalizationEnabled
             try self.setString("sub-font", style.fontFamily)
             try self.setDouble("sub-font-size", style.fontSize)
@@ -441,7 +541,11 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     public func setSecondarySubtitlePosition(_ percent: Int) async throws {
-        try await onWorker {
+        try await setSecondarySubtitlePosition(percent, generation: activeMediaGeneration)
+    }
+
+    public func setSecondarySubtitlePosition(_ percent: Int, generation: UInt64) async throws {
+        try await onWorkerForGeneration(generation) {
             let clamped = max(0, min(100, percent))
             try self.setInt64("secondary-sub-pos", Int64(clamped))
         }
@@ -450,7 +554,11 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     // MARK: - Phase 5 Video Studio & Audio Studio
 
     public func applyVideoTransform(_ transform: VideoTransformState, canvasAspectRatio: Double?) async throws {
-        try await onWorker {
+        try await applyVideoTransform(transform, canvasAspectRatio: canvasAspectRatio, generation: activeMediaGeneration)
+    }
+
+    public func applyVideoTransform(_ transform: VideoTransformState, canvasAspectRatio: Double?, generation: UInt64) async throws {
+        try await onWorkerForGeneration(generation) {
             let prev = self.lastAppliedVideoTransform
             let prevAspect = self.lastAppliedCanvasAspectRatio
 
@@ -545,7 +653,11 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     public func applyVideoAdjustments(_ adjustments: VideoAdjustmentState) async throws {
-        try await onWorker {
+        try await applyVideoAdjustments(adjustments, generation: activeMediaGeneration)
+    }
+
+    public func applyVideoAdjustments(_ adjustments: VideoAdjustmentState, generation: UInt64) async throws {
+        try await onWorkerForGeneration(generation) {
             let clean = adjustments.clamped()
             let prev = self.lastAppliedVideoAdjustments
             if prev?.brightness != clean.brightness { try self.setDouble("brightness", clean.brightness) }
@@ -559,7 +671,11 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     public func applyAudioProcessing(_ processing: AudioProcessingState) async throws {
-        try await onWorker {
+        try await applyAudioProcessing(processing, generation: activeMediaGeneration)
+    }
+
+    public func applyAudioProcessing(_ processing: AudioProcessingState, generation: UInt64) async throws {
+        try await onWorkerForGeneration(generation) {
             try self.setString("audio-channels", processing.channelMode.mpvValue)
             try self.setFlag("audio-pitch-correction", processing.isPitchPreserved)
             self.currentState.isPitchPreserved = processing.isPitchPreserved
@@ -587,7 +703,11 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     public func setAudioOutputDevice(_ deviceID: String) async throws {
-        try await onWorker {
+        try await setAudioOutputDevice(deviceID, generation: activeMediaGeneration)
+    }
+
+    public func setAudioOutputDevice(_ deviceID: String, generation: UInt64) async throws {
+        try await onWorkerForGeneration(generation) {
             let target = deviceID.trimmingCharacters(in: .whitespacesAndNewlines)
             let resolved = target.isEmpty ? "auto" : target
             let devices = AudioOutputDevice.parseMpvDeviceListJSON(self.getString("audio-device-list") ?? "[]")
@@ -624,7 +744,11 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     public func restoreDefaultTrackSelection() async throws {
-        try await onWorker {
+        try await restoreDefaultTrackSelection(generation: activeMediaGeneration)
+    }
+
+    public func restoreDefaultTrackSelection(generation: UInt64) async throws {
+        try await onWorkerForGeneration(generation) {
             try self.setString("aid", "auto")
             try self.setString("sid", "auto")
             try self.setString("secondary-sid", "no")
@@ -649,6 +773,40 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
         return await onWorkerValue { self.hasLoadedCurrentMedia }
     }
 
+    public func waitUntilSeekSettled(timeout: TimeInterval) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let settled = await onWorkerValue {
+                let isSeeking = self.getFlag("seeking") ?? false
+                return self.hasLoadedCurrentMedia && self.hasSettledAfterSeek && !isSeeking
+            }
+            if settled { return true }
+            try? await Task.sleep(for: .milliseconds(8))
+        }
+        return await onWorkerValue {
+            let isSeeking = self.getFlag("seeking") ?? false
+            return self.hasLoadedCurrentMedia && self.hasSettledAfterSeek && !isSeeking
+        }
+    }
+
+    public func renderTelemetrySnapshot() async -> RenderTelemetrySnapshot {
+        let (firstDecoded, loadStart) = await onWorkerValue {
+            (self.firstDecodedUptimeNs, self.mediaLoadStartUptimeNs)
+        }
+        let layerTel: (renderedFrames: Int64, firstRenderedUptimeNs: UInt64?, p50Ms: Double, p95Ms: Double, maxMs: Double) = await MainActor.run {
+            self.renderView?.glLayer.currentRenderTelemetry() ?? (0, nil, 0, 0, 0)
+        }
+        return RenderTelemetrySnapshot(
+            renderedFrameCount: layerTel.renderedFrames,
+            firstDecodedUptimeNs: firstDecoded,
+            firstRenderedUptimeNs: layerTel.firstRenderedUptimeNs,
+            mediaLoadStartUptimeNs: loadStart,
+            framePacingP50Ms: layerTel.p50Ms,
+            framePacingP95Ms: layerTel.p95Ms,
+            framePacingMaxMs: layerTel.maxMs
+        )
+    }
+
     public func currentSubtitleText() async -> String? {
         await onWorkerValue {
             guard let t = self.getString("sub-text"), !t.isEmpty else { return nil }
@@ -657,7 +815,11 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     public func setSubtitlesVisible(_ visible: Bool) async throws {
-        try await onWorker {
+        try await setSubtitlesVisible(visible, generation: activeMediaGeneration)
+    }
+
+    public func setSubtitlesVisible(_ visible: Bool, generation: UInt64) async throws {
+        try await onWorkerForGeneration(generation) {
             try self.setFlag("sub-visibility", visible)
             self.currentState.isSubtitlesVisible = visible
             self.publishState(force: true)
@@ -665,7 +827,11 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     public func setABLoop(a: TimeInterval?, b: TimeInterval?) async throws {
-        try await onWorker {
+        try await setABLoop(a: a, b: b, generation: activeMediaGeneration)
+    }
+
+    public func setABLoop(a: TimeInterval?, b: TimeInterval?, generation: UInt64) async throws {
+        try await onWorkerForGeneration(generation) {
             let normA = a.map { max(0, $0) }
             let normB: TimeInterval?
             if let aVal = normA, let bVal = b {
@@ -694,7 +860,12 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
 
     @discardableResult
     public func loadExternalSubtitle(url: URL, selectImmediately: Bool) async throws -> TrackID {
-        try await onWorkerValueThrowing {
+        try await loadExternalSubtitle(url: url, selectImmediately: selectImmediately, generation: activeMediaGeneration)
+    }
+
+    @discardableResult
+    public func loadExternalSubtitle(url: URL, selectImmediately: Bool, generation: UInt64) async throws -> TrackID {
+        try await onWorkerValueThrowingForGeneration(generation) {
             guard FileManager.default.fileExists(atPath: url.path) else {
                 throw PlaybackError.subtitleLoadFailed("File not found: \(url.path)")
             }
@@ -734,7 +905,11 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     public func removeExternalSubtitle(_ id: TrackID) async throws {
-        try await onWorker {
+        try await removeExternalSubtitle(id, generation: activeMediaGeneration)
+    }
+
+    public func removeExternalSubtitle(_ id: TrackID, generation: UInt64) async throws {
+        try await onWorkerForGeneration(generation) {
             let rc = self.executeCommand(["sub-remove", String(id.rawValue)])
             guard rc >= 0 else {
                 throw PlaybackError.subtitleLoadFailed(self.errorMessage(rc))
@@ -796,7 +971,11 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     public func currentState() async -> PlaybackState {
-        await onWorkerValue { self.currentState }
+        await onWorkerValue {
+            var copy = self.currentState
+            copy.mediaGeneration = self.activeMediaGeneration
+            return copy
+        }
     }
 
     public func currentDiagnostics() async -> PlaybackDiagnostic {
@@ -832,6 +1011,7 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
 
         mpv_set_option_string(handle, "vo", "libmpv")
         mpv_set_option_string(handle, "hwdec", "videotoolbox")
+        mpv_set_option_string(handle, "video-timing-offset", "0")
         // Fall back to mpv's avfoundation AO when CoreAudio AudioUnit rejects channel-layout tag 6619138 (-50) on macOS 27.
         mpv_set_option_string(handle, "ao", "coreaudio,avfoundation")
         mpv_set_option_string(handle, "keep-open", "yes")
@@ -863,6 +1043,8 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
         mpv_observe_property(handle, 0, "track-list/count", MPV_FORMAT_INT64)
         mpv_observe_property(handle, 0, "audio-delay", MPV_FORMAT_DOUBLE)
         mpv_observe_property(handle, 0, "sub-delay", MPV_FORMAT_DOUBLE)
+        mpv_observe_property(handle, 0, "volume", MPV_FORMAT_DOUBLE)
+        mpv_observe_property(handle, 0, "mute", MPV_FORMAT_FLAG)
 
         wakeupSource.setEventHandler { [weak self] in
             self?.drainEventsOnWorker()
@@ -914,6 +1096,9 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
 
             case MPV_EVENT_PLAYBACK_RESTART:
                 hasPlaybackStarted = true
+                if firstDecodedUptimeNs == nil {
+                    firstDecodedUptimeNs = DispatchTime.now().uptimeNanoseconds
+                }
                 if !(getFlag("seeking") ?? false) {
                     hasSettledAfterSeek = true
                 }
@@ -988,6 +1173,16 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
         case "sub-delay":
             if prop.format == MPV_FORMAT_DOUBLE, let ptr = prop.data?.assumingMemoryBound(to: Double.self) {
                 currentState.subtitleDelay = SyncDelay.normalize(ptr.pointee)
+                publishState(force: true)
+            }
+        case "volume":
+            if prop.format == MPV_FORMAT_DOUBLE, let ptr = prop.data?.assumingMemoryBound(to: Double.self) {
+                currentState.volume = max(0.0, min(1.0, ptr.pointee / 100.0))
+                publishState(force: true)
+            }
+        case "mute":
+            if prop.format == MPV_FORMAT_FLAG, let ptr = prop.data?.assumingMemoryBound(to: Int32.self) {
+                currentState.isMuted = (ptr.pointee != 0)
                 publishState(force: true)
             }
         case "sub-visibility":
@@ -1141,6 +1336,7 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     private func publishState(force: Bool) {
+        currentState.mediaGeneration = activeMediaGeneration
         updatePlaybackActivityAssertion(for: currentState.status)
         let now = DispatchTime.now().uptimeNanoseconds
         if !force, now - lastTimePublishUptime < 65_000_000 { // ~15 Hz throttle
@@ -1230,9 +1426,42 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
         }
     }
 
+    private func onWorkerForGeneration(_ generation: UInt64, _ block: @escaping @Sendable () throws -> Void) async throws {
+        try await withCheckedThrowingContinuation { cont in
+            workerQueue.async {
+                guard self.isGenerationCurrent(generation), !self.isShutDown else {
+                    cont.resume()
+                    return
+                }
+                do {
+                    try block()
+                    cont.resume()
+                } catch {
+                    cont.resume(throwing: error)
+                }
+            }
+        }
+    }
+
     private func onWorkerValueThrowing<T: Sendable>(_ block: @escaping @Sendable () throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { cont in
             workerQueue.async {
+                do {
+                    cont.resume(returning: try block())
+                } catch {
+                    cont.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    private func onWorkerValueThrowingForGeneration<T: Sendable>(_ generation: UInt64, _ block: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { cont in
+            workerQueue.async {
+                guard self.isGenerationCurrent(generation), !self.isShutDown else {
+                    cont.resume(throwing: PlaybackError.commandFailed("Superseded by newer media load"))
+                    return
+                }
                 do {
                     cont.resume(returning: try block())
                 } catch {

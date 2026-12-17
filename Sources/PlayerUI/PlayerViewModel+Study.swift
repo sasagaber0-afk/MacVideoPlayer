@@ -54,7 +54,7 @@ extension PlayerViewModel {
     public func setStudyWorkspacePreferences(_ mutate: (inout StudyWorkspacePreferences) -> Void) {
         mutate(&studyWorkspacePreferences)
         studyWorkspacePreferences.panelWidth = StudyWorkspacePreferences.clampPanelWidth(studyWorkspacePreferences.panelWidth)
-        try? database?.saveStudyWorkspacePreferences(studyWorkspacePreferences)
+        _ = persistStudyWorkspacePreferencesSynchronously()
     }
 
     func loadStudyCollections(for mediaID: UUID) {
@@ -101,33 +101,16 @@ extension PlayerViewModel {
     }
 
     func flushStudyStateBeforeMediaSwitch() {
-        flushPendingStudioAndTrackPersistence()
+        _ = flushPendingStudioAndTrackPersistence()
         flushUnsavedTranscriptEditsIfNeeded()
         saveUnsavedNoteDraftIfNeeded()
         clearTemporarySegmentRepeatOnMediaSwitch()
-        if watchedTracker.closeOpenSegmentIfNeeded(), let activeID = activeMediaItemID {
-            do {
-                try database?.replaceWatchedIntervals(watchedTracker.currentIntervalsIncludingOpen, for: activeID)
-                watchedIntervals = watchedTracker.currentIntervalsIncludingOpen
-            } catch {
-                persistenceWarningBanner = "Failed to save watched segments: \(error.localizedDescription)"
-            }
+        _ = watchedTracker.closeOpenSegmentIfNeeded()
+        if activeMediaItemID != nil {
+            watchedIntervals = watchedTracker.currentIntervalsIncludingOpen
         }
-        if let activeID = activeMediaItemID, let startAt = currentMediaPlayStartAt {
-            let pos = StudyTimestampValidator.sanitize(state.currentTime)
-            let dur = StudyTimestampValidator.sanitize(state.duration)
-            let completed = state.status == .ended || ResumePositionRecord.evaluateCompletion(position: pos, duration: dur)
-            try? database?.recordPlaybackHistory(
-                PlaybackHistoryEntry(
-                    mediaItemID: activeID,
-                    startedAt: startAt,
-                    endedAt: Date(),
-                    watchedSeconds: watchedTracker.uniqueWatchedSeconds,
-                    completed: completed
-                )
-            )
-            currentMediaPlayStartAt = nil
-        }
+        persistCurrentPositionIfNeeded(force: true)
+        currentMediaPlayStartAt = nil
         if activeStudySession != nil {
             endStudySession()
         }
@@ -232,15 +215,28 @@ extension PlayerViewModel {
         }
     }
 
+    func handleSystemWillSleep() {
+        pauseStudySession()
+    }
+
+    func handleSystemDidWake() {
+        // Intentional no-op: keep study timer paused after sleep until user or active playback resumes.
+    }
+
     private func installSleepObserversIfNeeded() {
         guard sleepObserverTokens.isEmpty else { return }
         let center = NSWorkspace.shared.notificationCenter
         let sleepToken = center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
-                self?.pauseStudySession()
+                self?.handleSystemWillSleep()
             }
         }
-        sleepObserverTokens.append(sleepToken)
+        let wakeToken = center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                self?.handleSystemDidWake()
+            }
+        }
+        sleepObserverTokens.append(contentsOf: [sleepToken, wakeToken])
     }
 
     func removeSleepObservers() {
@@ -851,9 +847,10 @@ extension PlayerViewModel {
             activeMediaItemID = updated.id
             activeMediaItem = updated
             loadStudyCollections(for: updated.id)
-            await applyTrackState(for: incomingURL)
-            await loadVideoStudioState(for: incomingURL)
-            await loadAudioStudioState(for: incomingURL)
+            let gen = activeLoadGeneration
+            await applyTrackState(for: incomingURL, generation: gen)
+            await loadVideoStudioState(for: incomingURL, generation: gen)
+            await loadAudioStudioState(for: incomingURL, generation: gen)
             showHUD(symbol: "link.circle.fill", text: "Study data relinked")
         } catch {
             persistenceWarningBanner = "Relink failed: \(error.localizedDescription)"
@@ -876,9 +873,10 @@ extension PlayerViewModel {
             activeMediaItemID = created.id
             activeMediaItem = created
             loadStudyCollections(for: created.id)
-            await applyTrackState(for: incomingURL)
-            await loadVideoStudioState(for: incomingURL)
-            await loadAudioStudioState(for: incomingURL)
+            let gen = activeLoadGeneration
+            await applyTrackState(for: incomingURL, generation: gen)
+            await loadVideoStudioState(for: incomingURL, generation: gen)
+            await loadAudioStudioState(for: incomingURL, generation: gen)
             showHUD(symbol: "plus.circle.fill", text: "Created separate study record")
         } catch {
             persistenceWarningBanner = "Failed to create separate record: \(error.localizedDescription)"
@@ -953,7 +951,7 @@ extension PlayerViewModel {
         let manifest = try DatabaseBackupService.createBackup(
             from: database,
             destinationBundleURL: destinationBundleURL,
-            appVersion: "1.0.0-rc3"
+            appVersion: "1.0.0-rc6"
         )
         showHUD(symbol: "externaldrive.badge.checkmark", text: "Backup saved (.mvpbak)")
         return manifest

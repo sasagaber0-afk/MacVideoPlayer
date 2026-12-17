@@ -249,50 +249,87 @@ public extension AppDatabase {
 
     func saveResumePosition(_ record: ResumePositionRecord) throws {
         try dbWriter.write { db in
-            try db.execute(
-                sql: """
-                INSERT INTO resume_positions (mediaItemID, positionSec, durationSec, isCompleted, updatedAt)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(mediaItemID) DO UPDATE SET
-                    positionSec = excluded.positionSec,
-                    durationSec = CASE
-                        WHEN excluded.durationSec > 0 THEN excluded.durationSec
-                        ELSE resume_positions.durationSec
-                    END,
-                    isCompleted = excluded.isCompleted,
-                    updatedAt = excluded.updatedAt
-                """,
-                arguments: [
-                    record.mediaItemID.uuidString,
-                    StudyTimestampValidator.sanitize(record.positionSec),
-                    StudyTimestampValidator.sanitize(record.durationSec),
-                    record.isCompleted,
-                    record.updatedAt
-                ]
-            )
+            try Self.saveResumePosition(record, in: db)
         }
+    }
+
+    static func saveResumePosition(_ record: ResumePositionRecord, in db: Database) throws {
+        try db.execute(
+            sql: """
+            INSERT INTO resume_positions (mediaItemID, positionSec, durationSec, isCompleted, updatedAt)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(mediaItemID) DO UPDATE SET
+                positionSec = excluded.positionSec,
+                durationSec = CASE
+                    WHEN excluded.durationSec > 0 THEN excluded.durationSec
+                    ELSE resume_positions.durationSec
+                END,
+                isCompleted = excluded.isCompleted,
+                updatedAt = excluded.updatedAt
+            """,
+            arguments: [
+                record.mediaItemID.uuidString,
+                StudyTimestampValidator.sanitize(record.positionSec),
+                StudyTimestampValidator.sanitize(record.durationSec),
+                record.isCompleted,
+                record.updatedAt
+            ]
+        )
     }
 
     func recordPlaybackHistory(_ entry: PlaybackHistoryEntry) throws {
         try dbWriter.write { db in
-            try db.execute(
-                sql: """
-                INSERT INTO playback_history (id, mediaItemID, startedAt, endedAt, watchedSeconds, completed)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    endedAt = excluded.endedAt,
-                    watchedSeconds = excluded.watchedSeconds,
-                    completed = excluded.completed
-                """,
-                arguments: [
-                    entry.id.uuidString,
-                    entry.mediaItemID.uuidString,
-                    entry.startedAt,
-                    entry.endedAt,
-                    max(0, entry.watchedSeconds),
-                    entry.completed
-                ]
-            )
+            try Self.recordPlaybackHistory(entry, in: db)
+        }
+    }
+
+    static func recordPlaybackHistory(_ entry: PlaybackHistoryEntry, in db: Database) throws {
+        try db.execute(
+            sql: """
+            INSERT INTO playback_history (id, mediaItemID, startedAt, endedAt, watchedSeconds, completed)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                endedAt = excluded.endedAt,
+                watchedSeconds = excluded.watchedSeconds,
+                completed = excluded.completed
+            """,
+            arguments: [
+                entry.id.uuidString,
+                entry.mediaItemID.uuidString,
+                entry.startedAt,
+                entry.endedAt,
+                max(0, entry.watchedSeconds),
+                entry.completed
+            ]
+        )
+    }
+
+    /// Atomically persists recent media history, resume position, watched intervals, and playback history in a single SQLite transaction.
+    func commitProgressSnapshotAtomically(
+        recentRecord: RecentMediaSessionRecord,
+        activeMediaItemID: UUID?,
+        resumeRecord: ResumePositionRecord?,
+        watchedIntervals: [WatchedInterval]?,
+        historyEntry: PlaybackHistoryEntry?,
+        recentLimit: Int = 12
+    ) throws -> [RecentMediaSessionRecord] {
+        try dbWriter.write { db in
+            try Self.upsertRecentSession(recentRecord, in: db)
+            if let activeMediaItemID {
+                if let resumeRecord {
+                    try Self.saveResumePosition(resumeRecord, in: db)
+                }
+                if let watchedIntervals {
+                    try Self.replaceWatchedIntervals(watchedIntervals, for: activeMediaItemID, in: db)
+                }
+                if let historyEntry {
+                    try Self.recordPlaybackHistory(historyEntry, in: db)
+                }
+            }
+            return try RecentMediaSessionRecord
+                .order(Column("lastOpenedAt").desc)
+                .limit(recentLimit)
+                .fetchAll(db)
         }
     }
 
@@ -836,19 +873,23 @@ public extension AppDatabase {
     }
 
     func replaceWatchedIntervals(_ intervals: [WatchedInterval], for mediaItemID: UUID) throws {
+        try dbWriter.write { db in
+            try Self.replaceWatchedIntervals(intervals, for: mediaItemID, in: db)
+        }
+    }
+
+    static func replaceWatchedIntervals(_ intervals: [WatchedInterval], for mediaItemID: UUID, in db: Database) throws {
         let merged = WatchedIntervalMerger.merge(intervals)
         let now = Date()
-        try dbWriter.write { db in
-            try db.execute(sql: "DELETE FROM watched_intervals WHERE mediaItemID = ?", arguments: [mediaItemID.uuidString])
-            for interval in merged {
-                try db.execute(
-                    sql: """
-                    INSERT INTO watched_intervals (id, mediaItemID, startSec, endSec, updatedAt)
-                    VALUES (?, ?, ?, ?, ?)
-                    """,
-                    arguments: [interval.id.uuidString, mediaItemID.uuidString, interval.startSec, interval.endSec, now]
-                )
-            }
+        try db.execute(sql: "DELETE FROM watched_intervals WHERE mediaItemID = ?", arguments: [mediaItemID.uuidString])
+        for interval in merged {
+            try db.execute(
+                sql: """
+                INSERT INTO watched_intervals (id, mediaItemID, startSec, endSec, updatedAt)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                arguments: [interval.id.uuidString, mediaItemID.uuidString, interval.startSec, interval.endSec, now]
+            )
         }
     }
 

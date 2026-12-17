@@ -151,6 +151,7 @@ public struct PlaybackState: Sendable, Equatable {
     public var activeAudioTrackID: TrackID?
     public var activePrimarySubtitleID: TrackID?
     public var activeSecondarySubtitleID: TrackID?
+    public var mediaGeneration: UInt64
 
     public init(
         status: PlaybackStatus = .idle,
@@ -172,7 +173,8 @@ public struct PlaybackState: Sendable, Equatable {
         chapters: [ChapterInfo] = [],
         activeAudioTrackID: TrackID? = nil,
         activePrimarySubtitleID: TrackID? = nil,
-        activeSecondarySubtitleID: TrackID? = nil
+        activeSecondarySubtitleID: TrackID? = nil,
+        mediaGeneration: UInt64 = 0
     ) {
         self.status = status
         self.currentTime = currentTime
@@ -194,6 +196,35 @@ public struct PlaybackState: Sendable, Equatable {
         self.activeAudioTrackID = activeAudioTrackID
         self.activePrimarySubtitleID = activePrimarySubtitleID
         self.activeSecondarySubtitleID = activeSecondarySubtitleID
+        self.mediaGeneration = mediaGeneration
+    }
+}
+
+public struct RenderTelemetrySnapshot: Sendable, Equatable {
+    public let renderedFrameCount: Int64
+    public let firstDecodedUptimeNs: UInt64?
+    public let firstRenderedUptimeNs: UInt64?
+    public let mediaLoadStartUptimeNs: UInt64?
+    public let framePacingP50Ms: Double
+    public let framePacingP95Ms: Double
+    public let framePacingMaxMs: Double
+
+    public init(
+        renderedFrameCount: Int64 = 0,
+        firstDecodedUptimeNs: UInt64? = nil,
+        firstRenderedUptimeNs: UInt64? = nil,
+        mediaLoadStartUptimeNs: UInt64? = nil,
+        framePacingP50Ms: Double = 0,
+        framePacingP95Ms: Double = 0,
+        framePacingMaxMs: Double = 0
+    ) {
+        self.renderedFrameCount = renderedFrameCount
+        self.firstDecodedUptimeNs = firstDecodedUptimeNs
+        self.firstRenderedUptimeNs = firstRenderedUptimeNs
+        self.mediaLoadStartUptimeNs = mediaLoadStartUptimeNs
+        self.framePacingP50Ms = framePacingP50Ms
+        self.framePacingP95Ms = framePacingP95Ms
+        self.framePacingMaxMs = framePacingMaxMs
     }
 }
 
