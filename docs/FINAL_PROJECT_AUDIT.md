@@ -14,7 +14,8 @@
 - **Unified Media Identity, Privacy & TLS:** `MediaIdentityMatcher.resolve` (`ADR-004`), privacy-safe remote URL persistence (`v12`), and `tls-verify=yes` enforced.
 
 ## 2. Automated Verification & Security Summary
-- **Final Automated Suite:** **83 / 83 PASS** (`DomainAndPersistenceTests` 46/46, `LibmpvIntegrationTests` 10/10, `AppPresentationTests` 27/27 including 8/8 `RC5AuditRemediationTests`), 0 failures, 0 skipped, 0 SwiftUI `"Publishing changes"` warnings, 0 new compiler warnings.
+- **Final Automated Suite:** **89 / 89 PASS** (`DomainAndPersistenceTests` 46/46, `LibmpvIntegrationTests` 10/10, `AppPresentationTests` 33/33 including 8/8 `RC5AuditRemediationTests` and 6/6 `RC6CorrectnessRemediationTests`), 0 failures, 0 skipped, 0 SwiftUI `"Publishing changes"` warnings.
+- **RC6 Hardening (`v1.0.0-rc6`, Build 18):** Resolved `BUG-22`–`BUG-27` (volume/exact-seek intent generation leaks, worker-side `activeMediaGeneration` cross-media contamination guard, off-MainActor atomic progress persistence, unified Study Timer transitions, dirty-state preservation on DB error), restored 0 sustained foreground 1080p frame drops (`video-timing-offset=0`), verified real `CATransaction` + GL-frame interaction latencies (`Scripts/latency_probe.swift`), and completed 30-minute and 60-minute sustained runs (`DB=ok`, flat RSS).
 - **Zero-AI Compliance:** `ZERO_AI_HITS=0` across `Sources/`.
 - **LGPL / Linkage Compliance:** `otool -L` confirms zero external Homebrew/workspace paths (`BAD_LINKS=`); `codesign --verify --deep --strict` PASS; dynamic LGPL-only `libmpv v0.41.0` + FFmpeg `n9.1` with GPL disabled; `leaks --atExit` reports 0 leaks in `MacVideoPlayer`.
 

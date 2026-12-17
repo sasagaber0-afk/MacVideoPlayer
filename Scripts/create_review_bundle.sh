@@ -9,7 +9,7 @@ FULL_COMMIT="$(git rev-parse HEAD)"
 BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 OUT_DIR="$ROOT_DIR/ReviewBundles"
 mkdir -p "$OUT_DIR"
-ZIP_PATH="$OUT_DIR/MacVideoPlayer-FINAL-HARDENING-RC5-${SHORT_COMMIT}.zip"
+ZIP_PATH="$OUT_DIR/MacVideoPlayer-RELEASE-ACCEPTANCE-RC6-${SHORT_COMMIT}.zip"
 rm -f "$ZIP_PATH"
 
 STAGE_DIR="$(mktemp -d /tmp/mvp_review_stage_XXXXXX)"
@@ -62,9 +62,9 @@ write_git("git-commit.txt", ["rev-parse", "HEAD"])
 write_git("git-branch.txt", ["rev-parse", "--abbrev-ref", "HEAD"])
 write_git("git-status.txt", ["status", "--short"])
 write_git("git-log.txt", ["log", "--oneline", "-40"])
-write_git("git-diff-stat-3705c6c-to-HEAD.txt", ["diff", "--stat", "3705c6c..HEAD"])
-write_git("git-diff-3705c6c-to-HEAD.patch", ["diff", "--no-color", "3705c6c..HEAD", "--", ":!docs/PHASE_REPORTS/artifacts"])
-write_git("git-tests-diff-3705c6c-to-HEAD.patch", ["diff", "--no-color", "3705c6c..HEAD", "--", "Tests/"])
+write_git("git-diff-stat-59c9d8a-to-HEAD.txt", ["diff", "--stat", "59c9d8a..HEAD"])
+write_git("git-diff-59c9d8a-to-HEAD.patch", ["diff", "--no-color", "59c9d8a..HEAD", "--", ":!docs/PHASE_REPORTS/artifacts"])
+write_git("git-tests-diff-59c9d8a-to-HEAD.patch", ["diff", "--no-color", "59c9d8a..HEAD", "--", "Tests/"])
 
 remote_raw = subprocess.run(["git", "-C", root, "remote", "-v"], capture_output=True, text=True).stdout
 remote_sanitized = re.sub(r"https://[^/@]+@", "https://REDACTED@", remote_raw)
@@ -72,22 +72,20 @@ with open(os.path.join(git_dir, "git-remote.txt"), "w", encoding="utf-8") as f:
     f.write(remote_sanitized if remote_sanitized.strip() else "No remote configured.\n")
 included_files.append("git_evidence/git-remote.txt")
 
-# 3. Verification evidence from /tmp/macvideoplayer-evidence/phase-07..12
-ev_root = "/tmp/macvideoplayer-evidence"
+# 3. Verification evidence from /tmp/macvideoplayer-evidence/rc6 (or RC6_EVIDENCE_DIR)
+ev_root = os.environ.get("RC6_EVIDENCE_DIR", "/tmp/macvideoplayer-evidence/rc6")
 missing_evidence = []
-for phase in ("phase-07", "phase-08", "phase-09", "phase-10", "phase-11", "phase-12", "gate-12a", "gate-12b", "rc4-perf", "rc5"):
-    pdir = os.path.join(ev_root, phase)
-    if not os.path.isdir(pdir):
-        missing_evidence.append(pdir)
-        continue
-    for fn in sorted(os.listdir(pdir)):
-        if fn.endswith((".txt", ".json", ".patch", ".log")):
-            src = os.path.join(pdir, fn)
+if not os.path.isdir(ev_root):
+    missing_evidence.append(ev_root)
+else:
+    for fn in sorted(os.listdir(ev_root)):
+        if fn.endswith((".txt", ".csv", ".json", ".patch", ".log")):
+            src = os.path.join(ev_root, fn)
             if os.path.isfile(src) and os.path.getsize(src) < 2_000_000:
-                dst = os.path.join(stage, "verification_evidence", phase, fn)
+                dst = os.path.join(stage, "verification_evidence", "rc6", fn)
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 shutil.copy2(src, dst)
-                included_files.append(f"verification_evidence/{phase}/{fn}")
+                included_files.append(f"verification_evidence/rc6/{fn}")
 
 # 4. Secret-pattern scan across staged text files
 secret_re = re.compile(r"(AKIA[0-9A-Z]{16}|-----BEGIN (RSA|EC|OPENSSH|PRIVATE) KEY-----|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,})")
@@ -111,13 +109,13 @@ if secret_hits:
 # 5. Mechanical REVIEW_MANIFEST.txt
 manifest_lines = [
     "PROJECT: MacVideoPlayer",
-    "FINAL_VERSION: v1.0.0-rc5 (Build 17)",
-    f"BASELINE_RC4: 3705c6c",
+    "FINAL_VERSION: v1.0.0-rc6 (Build 18)",
+    f"BASELINE_RC5: 59c9d8a",
     f"FINAL_COMMIT: {full_commit} ({short_commit})",
     f"BRANCH: {branch}",
     f"GENERATED_AT: {datetime.datetime.now(datetime.timezone.utc).isoformat()}",
-    "COMPLETED_PHASES: Phase 0..12 + Gate 12A + Phase 12B (RC3) + RC4 + RC5 Independent Audit Remediation & Hardening",
-    "DELIVERABLES: Dist/MacVideoPlayer.app, Dist/MacVideoPlayer-1.0.0-rc5-arm64.zip, Dist/MacVideoPlayer-1.0.0-rc5-arm64.dmg",
+    "COMPLETED_PHASES: Phase 0..12 + Gate 12A + Phase 12B (RC3) + RC4 + RC5 + RC6 Release Acceptance & Hardening",
+    "DELIVERABLES: Dist/MacVideoPlayer.app, Dist/MacVideoPlayer-1.0.0-rc6-arm64.zip, Dist/MacVideoPlayer-1.0.0-rc6-arm64.dmg",
     "EXCLUDED: .git, .build, Dist/, .app, .dmg, dylibs, corpus/private media, real DBs/backups, credentials, .env, phase-01..06 PNGs",
     f"MISSING_EVIDENCE_DIRS: {missing_evidence if missing_evidence else 'None'}",
     f"SECRET_SCAN: CLEAN (0 hits)",

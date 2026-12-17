@@ -99,12 +99,14 @@ All limitations observed in Phases 0–4 are recorded honestly without concealme
 
 ---
 
-## 9. RC5 Final Hardening Status & External / Manual Prerequisites
+## 9. RC6 Release Acceptance Status & External / Manual Prerequisites
 
 1. **OpenGL `CAOpenGLLayer` Deprecation (`RSK-11`):** Apple deprecated `CAOpenGLLayer` in macOS 10.14. MacVideoPlayer isolates all OpenGL logic behind `VideoRenderHost` (`LibmpvOpenGLLayerView`) so a future Metal/MoltenVK or upstream `gpu-next` backend can replace it without touching UI or domain layers.
-2. **External / Manual Verification Items (Preserved Honestly):**
+2. **Unattended Host Screen Occlusion:** While active foreground playback (`visible=true`) yields 0 sustained 1080p drops, macOS window occlusion/screen-lock (`visible=false`) halts `CAOpenGLLayer` draw callbacks and causes `libmpv` to count dropped frames (~24–30 fps) for the occluded duration.
+3. **External / Manual Verification Items (Preserved Honestly):**
    - **Developer ID Signing & Notarization:** `BLOCKED` (no Developer ID Application certificate or App Store Connect credentials in environment; locally signed with `Apple Development` + Hardened Runtime).
-   - **Gate 5 Audible Audio DSP & CoreAudio Output Hotplug:** `NOT TESTED` manually.
+   - **Gate 5 Audible Audio DSP Quality:** `NOT TESTED` manually.
+   - **CoreAudio Device Switching & Hotplug:** `NOT TESTED` manually.
    - **Live Interactive VoiceOver Walkthrough:** `NOT TESTED` manually.
    - **Physical Multi-Monitor Fullscreen Move:** `NOT TESTED` (single display).
-   - **Product-Owner Final Release Acceptance:** `NOT TESTED` (pending owner review of RC5).
+   - **Product-Owner Final Release Acceptance:** `NOT TESTED` (pending owner review of RC6).
