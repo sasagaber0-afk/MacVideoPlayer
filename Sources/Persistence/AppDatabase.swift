@@ -86,6 +86,11 @@ public final class AppDatabase: @unchecked Sendable {
         var config = Configuration()
         config.prepareDatabase { db in
             try db.execute(sql: "PRAGMA foreign_keys = ON")
+            try db.execute(sql: "PRAGMA busy_timeout = 5000")
+            try db.execute(sql: "PRAGMA synchronous = NORMAL")
+            try db.execute(sql: "PRAGMA temp_store = MEMORY")
+            try db.execute(sql: "PRAGMA cache_size = -16000")
+            try db.execute(sql: "PRAGMA mmap_size = 67108864")
         }
         let pool = try DatabasePool(path: url.path, configuration: config)
         var backupURL: URL?
@@ -111,6 +116,11 @@ public final class AppDatabase: @unchecked Sendable {
         var config = Configuration()
         config.prepareDatabase { db in
             try db.execute(sql: "PRAGMA foreign_keys = ON")
+            try db.execute(sql: "PRAGMA busy_timeout = 5000")
+            try db.execute(sql: "PRAGMA synchronous = NORMAL")
+            try db.execute(sql: "PRAGMA temp_store = MEMORY")
+            try db.execute(sql: "PRAGMA cache_size = -16000")
+            try db.execute(sql: "PRAGMA mmap_size = 67108864")
         }
         let queue = try DatabaseQueue(configuration: config)
         return try AppDatabase(queue)
@@ -141,6 +151,9 @@ public final class AppDatabase: @unchecked Sendable {
     }
 
     public func close() throws {
+        try? dbWriter.writeWithoutTransaction { db in
+            try db.execute(sql: "PRAGMA optimize")
+        }
         try dbWriter.close()
     }
 
@@ -1151,6 +1164,108 @@ public final class AppDatabase: @unchecked Sendable {
                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updatedAt = excluded.updatedAt
                 """,
                 arguments: ["player_preferences_v1", json, Date()]
+            )
+        }
+    }
+
+    public struct StartupSnapshot: Sendable {
+        public var preferences: PlayerPreferences
+        public var recentSessions: [RecentMediaSessionRecord]
+        public var studyWorkspacePreferences: StudyWorkspacePreferences
+        public var videoPresets: [VideoPreset]
+        public var zoomPersistencePolicy: ZoomPersistencePolicy
+        public var audioPresets: [AudioPreset]
+        public var playbackProfiles: [PlaybackProfileRecord]
+    }
+
+    public func loadStartupSnapshot(recentLimit: Int = 12) throws -> StartupSnapshot {
+        try dbWriter.read { db in
+            let decoder = JSONDecoder()
+
+            let metaRows = try Row.fetchAll(
+                db,
+                sql: "SELECT key, value FROM app_metadata WHERE key IN ('player_preferences_v1', 'study_workspace_prefs_v1', 'zoom_persistence_policy_v1')"
+            )
+            var meta: [String: String] = [:]
+            for row in metaRows {
+                if let k: String = row["key"], let v: String = row["value"] {
+                    meta[k] = v
+                }
+            }
+
+            let preferences: PlayerPreferences = meta["player_preferences_v1"]
+                .flatMap { $0.data(using: .utf8) }
+                .flatMap { try? decoder.decode(PlayerPreferences.self, from: $0) }
+                ?? PlayerPreferences()
+
+            let studyWorkspacePreferences: StudyWorkspacePreferences = meta["study_workspace_prefs_v1"]
+                .flatMap { $0.data(using: .utf8) }
+                .flatMap { try? decoder.decode(StudyWorkspacePreferences.self, from: $0) }
+                ?? StudyWorkspacePreferences()
+
+            let zoomPolicy: ZoomPersistencePolicy = meta["zoom_persistence_policy_v1"]
+                .flatMap(ZoomPersistencePolicy.init(rawValue:))
+                ?? .resetOnNewVideo
+
+            let recentSessions = try RecentMediaSessionRecord
+                .order(Column("lastOpenedAt").desc)
+                .limit(recentLimit)
+                .fetchAll(db)
+
+            let vRows = try Row.fetchAll(db, sql: "SELECT * FROM video_presets ORDER BY isBuiltIn DESC, name ASC")
+            let videoPresets: [VideoPreset] = vRows.compactMap { row in
+                guard let id: String = row["id"],
+                      let name: String = row["name"],
+                      let json: String = row["stateJSON"],
+                      let data = json.data(using: .utf8),
+                      let state = try? decoder.decode(VideoStudioState.self, from: data) else {
+                    return nil
+                }
+                return VideoPreset(
+                    id: id,
+                    name: name,
+                    isBuiltIn: row["isBuiltIn"] ?? false,
+                    state: state,
+                    updatedAt: row["updatedAt"] ?? Date()
+                )
+            }
+
+            let aRows = try Row.fetchAll(db, sql: "SELECT * FROM audio_presets ORDER BY isBuiltIn DESC, name ASC")
+            let audioPresets: [AudioPreset] = aRows.compactMap { row in
+                guard let id: String = row["id"],
+                      let name: String = row["name"],
+                      let json: String = row["stateJSON"],
+                      let data = json.data(using: .utf8),
+                      let state = try? decoder.decode(AudioProcessingState.self, from: data) else {
+                    return nil
+                }
+                return AudioPreset(
+                    id: id,
+                    name: name,
+                    isBuiltIn: row["isBuiltIn"] ?? false,
+                    state: state,
+                    updatedAt: row["updatedAt"] ?? Date()
+                )
+            }
+
+            let pRows = try Row.fetchAll(
+                db,
+                sql: "SELECT payloadJSON FROM playback_profiles ORDER BY isBuiltIn DESC, name COLLATE NOCASE ASC"
+            )
+            let playbackProfiles: [PlaybackProfileRecord] = pRows.compactMap { row in
+                guard let json: String = row["payloadJSON"],
+                      let data = json.data(using: .utf8) else { return nil }
+                return try? decoder.decode(PlaybackProfileRecord.self, from: data)
+            }
+
+            return StartupSnapshot(
+                preferences: preferences,
+                recentSessions: recentSessions,
+                studyWorkspacePreferences: studyWorkspacePreferences,
+                videoPresets: videoPresets,
+                zoomPersistencePolicy: zoomPolicy,
+                audioPresets: audioPresets,
+                playbackProfiles: playbackProfiles
             )
         }
     }

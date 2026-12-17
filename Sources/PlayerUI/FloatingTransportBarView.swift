@@ -54,8 +54,7 @@ private struct TransportTimelineRow: View {
                 abLoopB: viewModel.timelineFilter.showABLoopRange ? state.abLoopB : nil,
                 markers: viewModel.timelineMarkers,
                 zoomWindow: viewModel.timelineZoomWindow,
-                hoverThumbnail: viewModel.hoverPreviewThumbnail,
-                isHoverThumbnailLoading: viewModel.isHoverThumbnailLoading,
+                hoverPreview: viewModel.hoverPreview,
                 showHoverThumbnails: viewModel.timelineFilter.showHoverThumbnails,
                 onScrubbingChanged: { viewModel.setScrubbing($0) },
                 onSeek: { target in

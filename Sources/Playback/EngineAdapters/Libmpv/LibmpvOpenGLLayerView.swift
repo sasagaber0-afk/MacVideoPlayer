@@ -44,6 +44,7 @@ public final class LibmpvCAOpenGLLayer: CAOpenGLLayer, @unchecked Sendable {
     private var isDetached = false
     private var displayScheduled = false
     private var lastRenderInitError: Int32 = 0
+    private var renderReadyWaiters: [@Sendable (Bool) -> Void] = []
     private let glRenderCallLock = NSLock()
     private static let renderSignposter = OSSignposter(subsystem: "com.macvideoplayer.app", category: "Render")
 
@@ -89,6 +90,74 @@ public final class LibmpvCAOpenGLLayer: CAOpenGLLayer, @unchecked Sendable {
         renderLock.withLock { lastRenderInitError }
     }
 
+    public func waitForRenderContextReady(timeout: TimeInterval) async -> Bool {
+        if isRenderContextReady { return true }
+        let detached = renderLock.withLock { isDetached }
+        if detached { return false }
+
+        final class WaitState: @unchecked Sendable {
+            let lock = NSLock()
+            var resumed = false
+            var continuation: CheckedContinuation<Bool, Never>?
+        }
+        let state = WaitState()
+
+        let timeoutTask = Task { @Sendable [weak self, state] in
+            try? await Task.sleep(for: .milliseconds(Int(max(10, timeout * 1000))))
+            let cont: CheckedContinuation<Bool, Never>? = state.lock.withLock {
+                guard !state.resumed else { return nil }
+                state.resumed = true
+                let c = state.continuation
+                state.continuation = nil
+                return c
+            }
+            cont?.resume(returning: self?.isRenderContextReady ?? false)
+        }
+
+        let ready = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+            let resumeOnce: @Sendable (Bool) -> Void = { result in
+                let target: CheckedContinuation<Bool, Never>? = state.lock.withLock {
+                    guard !state.resumed else { return nil }
+                    state.resumed = true
+                    let c = state.continuation
+                    state.continuation = nil
+                    return c
+                }
+                target?.resume(returning: result)
+            }
+            var immediateResult: Bool?
+            renderLock.withLock {
+                if renderContext != nil && !isDetached {
+                    immediateResult = true
+                } else if isDetached {
+                    immediateResult = false
+                } else {
+                    state.lock.withLock {
+                        if state.resumed {
+                            immediateResult = false
+                        } else {
+                            state.continuation = cont
+                        }
+                    }
+                    if immediateResult == nil {
+                        renderReadyWaiters.append(resumeOnce)
+                    }
+                }
+            }
+            if let immediateResult {
+                let target: CheckedContinuation<Bool, Never>? = state.lock.withLock {
+                    guard !state.resumed else { return nil }
+                    state.resumed = true
+                    state.continuation = nil
+                    return cont
+                }
+                target?.resume(returning: immediateResult)
+            }
+        }
+        timeoutTask.cancel()
+        return ready
+    }
+
     override init() {
         super.init()
         isAsynchronous = false
@@ -124,6 +193,7 @@ public final class LibmpvCAOpenGLLayer: CAOpenGLLayer, @unchecked Sendable {
     func detach() {
         var ctxToFree: OpaquePointer?
         var cglToMakeCurrent: CGLContextObj?
+        var waiters: [@Sendable (Bool) -> Void] = []
         renderLock.withLock {
             isDetached = true
             displayScheduled = false
@@ -131,6 +201,11 @@ public final class LibmpvCAOpenGLLayer: CAOpenGLLayer, @unchecked Sendable {
             ctxToFree = renderContext
             renderContext = nil
             cglToMakeCurrent = retainedCGLContext
+            waiters = renderReadyWaiters
+            renderReadyWaiters.removeAll()
+        }
+        for waiter in waiters {
+            waiter(false)
         }
         if let ctxToFree {
             mpv_render_context_set_update_callback(ctxToFree, nil, nil)
@@ -242,23 +317,29 @@ public final class LibmpvCAOpenGLLayer: CAOpenGLLayer, @unchecked Sendable {
             internal_format: 0
         )
         var flipY: CInt = 1
+        var blockForTargetTime: CInt = 0
 
+        _ = mpv_render_context_update(mpvCtx)
         var renderStatus: CInt = 0
         let signpostState = Self.renderSignposter.beginInterval("GLRenderFrame")
         withUnsafeMutablePointer(to: &openglFBO) { fboPtr in
             withUnsafeMutablePointer(to: &flipY) { flipPtr in
-                var params = [
-                    mpv_render_param(type: MPV_RENDER_PARAM_OPENGL_FBO, data: fboPtr),
-                    mpv_render_param(type: MPV_RENDER_PARAM_FLIP_Y, data: flipPtr),
-                    mpv_render_param(type: MPV_RENDER_PARAM_INVALID, data: nil)
-                ]
-                renderStatus = glRenderCallLock.withLock {
-                    params.withUnsafeMutableBufferPointer { buf in
-                        mpv_render_context_render(mpvCtx, buf.baseAddress)
+                withUnsafeMutablePointer(to: &blockForTargetTime) { blockPtr in
+                    var params = [
+                        mpv_render_param(type: MPV_RENDER_PARAM_OPENGL_FBO, data: fboPtr),
+                        mpv_render_param(type: MPV_RENDER_PARAM_FLIP_Y, data: flipPtr),
+                        mpv_render_param(type: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, data: blockPtr),
+                        mpv_render_param(type: MPV_RENDER_PARAM_INVALID, data: nil)
+                    ]
+                    renderStatus = glRenderCallLock.withLock {
+                        params.withUnsafeMutableBufferPointer { buf in
+                            mpv_render_context_render(mpvCtx, buf.baseAddress)
+                        }
                     }
                 }
             }
         }
+        mpv_render_context_report_swap(mpvCtx)
         Self.renderSignposter.endInterval("GLRenderFrame", signpostState)
 
         if renderStatus >= 0 {
@@ -324,6 +405,7 @@ public final class LibmpvCAOpenGLLayer: CAOpenGLLayer, @unchecked Sendable {
         }
 
         var shouldFreeImmediately = false
+        var waiters: [@Sendable (Bool) -> Void] = []
         renderLock.withLock {
             if isDetached || renderContext != nil {
                 shouldFreeImmediately = true
@@ -334,7 +416,12 @@ public final class LibmpvCAOpenGLLayer: CAOpenGLLayer, @unchecked Sendable {
                 CGLRetainPixelFormat(pixelFormat)
                 retainedCGLContext = cglContext
                 retainedPixelFormat = pixelFormat
+                waiters = renderReadyWaiters
+                renderReadyWaiters.removeAll()
             }
+        }
+        for waiter in waiters {
+            waiter(true)
         }
 
         if shouldFreeImmediately {

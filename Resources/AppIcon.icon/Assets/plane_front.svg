@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="frontPlaneGrad" x1="15%" y1="10%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.92"/>
+      <stop offset="45%" stop-color="#CBE7FF" stop-opacity="0.68"/>
+      <stop offset="100%" stop-color="#5B9BFF" stop-opacity="0.58"/>
+    </linearGradient>
+    <linearGradient id="frontRimGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.98"/>
+      <stop offset="60%" stop-color="#B8DEFF" stop-opacity="0.80"/>
+      <stop offset="100%" stop-color="#6AA8FF" stop-opacity="0.60"/>
+    </linearGradient>
+  </defs>
+  <!-- Primary forward sculpted crystal play prism -->
+  <path d="M 362 246
+           C 362 216, 394 198, 420 213
+           L 792 483
+           C 818 498, 818 526, 792 541
+           L 420 811
+           C 394 826, 362 808, 362 778
+           Z"
+        fill="url(#frontPlaneGrad)"
+        stroke="url(#frontRimGrad)"
+        stroke-width="7"
+        stroke-linejoin="round"/>
+</svg>

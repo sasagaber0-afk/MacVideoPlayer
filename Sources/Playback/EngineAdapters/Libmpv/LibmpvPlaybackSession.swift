@@ -19,6 +19,10 @@ public final class LibmpvPlaybackEngine: PlaybackEngine {
     public func makeSession() async throws -> any PlaybackSession {
         try await LibmpvPlaybackSession()
     }
+
+    public func makeSession(initialConfig: InitialPlaybackConfig) async throws -> any PlaybackSession {
+        try await LibmpvPlaybackSession(initialConfig: initialConfig)
+    }
 }
 
 public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
@@ -60,6 +64,7 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     private var _activeMediaGeneration: UInt64 = 0
     private var mediaLoadStartUptimeNs: UInt64?
     private var firstDecodedUptimeNs: UInt64?
+    private var lastTrackSignature: String?
     private static let engineSignposter = OSSignposter(subsystem: "com.macvideoplayer.app", category: "PlaybackEngine")
 
     public var activeMediaGeneration: UInt64 {
@@ -82,7 +87,11 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
         playbackActivityLock.withLock { playbackActivityToken != nil }
     }
 
-    public init() async throws {
+    public convenience init() async throws {
+        try await self.init(initialConfig: InitialPlaybackConfig())
+    }
+
+    public init(initialConfig: InitialPlaybackConfig) async throws {
         var sCont: AsyncStream<PlaybackState>.Continuation!
         self.stateStream = AsyncStream(bufferingPolicy: .bufferingNewest(1)) { sCont = $0 }
         self.stateContinuation = sCont
@@ -96,11 +105,16 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
         self.capabilitiesContinuation = cCont
 
         self.wakeupSource = DispatchSource.makeUserDataAddSource(queue: workerQueue)
+        self.currentState.playbackRate = PlaybackSpeedPreset.clamp(initialConfig.playbackRate)
+        self.currentState.isPitchPreserved = initialConfig.isPitchPreserved
+        if let vol = initialConfig.volume {
+            self.currentState.volume = max(0.0, min(1.0, vol))
+        }
 
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             workerQueue.async {
                 do {
-                    try self.initializeEngineOnWorker()
+                    try self.initializeEngineOnWorker(initialConfig: initialConfig)
                     cont.resume()
                 } catch {
                     cont.resume(throwing: error)
@@ -173,6 +187,7 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
             self.lastAppliedVideoTransform = nil
             self.lastAppliedCanvasAspectRatio = nil
             self.lastAppliedVideoAdjustments = nil
+            self.lastTrackSignature = nil
             self.currentState.status = .loading
             self.currentState.media = media
             self.currentState.mediaGeneration = generation
@@ -199,16 +214,13 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
         let (layer, hostView) = await MainActor.run { (self.attachedLayer, self.renderView) }
         layer?.resetMediaRenderTelemetry()
         if let layer, let hostView, !layer.isRenderContextReady {
-            let deadline = Date().addingTimeInterval(3.0)
-            while !layer.isRenderContextReady && Date() < deadline && isGenerationCurrent(generation) {
-                await MainActor.run {
-                    if hostView.window != nil && hostView.bounds.width > 1 && hostView.bounds.height > 1 {
-                        hostView.nudgeRenderDisplay()
-                    }
-                    RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+            await MainActor.run {
+                if hostView.window != nil && hostView.bounds.width > 1 && hostView.bounds.height > 1 {
+                    hostView.nudgeRenderDisplay()
                 }
-                if layer.isRenderContextReady || !isGenerationCurrent(generation) { break }
-                try await Task.sleep(for: .milliseconds(4))
+            }
+            if !layer.isRenderContextReady && isGenerationCurrent(generation) {
+                _ = await layer.waitForRenderContextReady(timeout: 3.0)
             }
         }
         guard isGenerationCurrent(generation) else { return }
@@ -235,6 +247,7 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
             self.lastAppliedVideoTransform = nil
             self.lastAppliedCanvasAspectRatio = nil
             self.lastAppliedVideoAdjustments = nil
+            self.lastTrackSignature = nil
             self.pendingMedia = nil
             self.currentState = PlaybackState(
                 playbackRate: self.currentState.playbackRate,
@@ -1056,7 +1069,7 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
 
     // MARK: - Worker internals
 
-    private func initializeEngineOnWorker() throws {
+    private func initializeEngineOnWorker(initialConfig: InitialPlaybackConfig = InitialPlaybackConfig()) throws {
         guard let handle = mpv_create() else {
             throw PlaybackError.engineInitializationFailed("mpv_create returned nil")
         }
@@ -1065,10 +1078,21 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
         mpv_set_option_string(handle, "vo", "libmpv")
         mpv_set_option_string(handle, "hwdec", "videotoolbox")
         mpv_set_option_string(handle, "video-timing-offset", "0")
+        mpv_set_option_string(handle, "vd-lavc-threads", "0")
+        mpv_set_option_string(handle, "demuxer-max-bytes", "67108864")
+        mpv_set_option_string(handle, "demuxer-max-back-bytes", "33554432")
         // Fall back to mpv's avfoundation AO when CoreAudio AudioUnit rejects channel-layout tag 6619138 (-50) on macOS 27.
         mpv_set_option_string(handle, "ao", "coreaudio,avfoundation")
         mpv_set_option_string(handle, "keep-open", "yes")
-        mpv_set_option_string(handle, "audio-pitch-correction", "yes")
+        mpv_set_option_string(handle, "audio-pitch-correction", initialConfig.isPitchPreserved ? "yes" : "no")
+        if initialConfig.playbackRate != 1.0 {
+            var rate = PlaybackSpeedPreset.clamp(initialConfig.playbackRate)
+            mpv_set_option(handle, "speed", MPV_FORMAT_DOUBLE, &rate)
+        }
+        if let vol = initialConfig.volume {
+            var mpvVol = max(0.0, min(1.0, vol)) * 100.0
+            mpv_set_option(handle, "volume", MPV_FORMAT_DOUBLE, &mpvVol)
+        }
         mpv_set_option_string(handle, "sub-auto", "no")
         mpv_set_option_string(handle, "sub-font", "Geeza Pro")
         mpv_set_option_string(handle, "sub-font-size", "48")
@@ -1273,17 +1297,29 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
         capabilitiesContinuation.yield(currentCapabilities)
     }
 
-    private func refreshTracksAndMetadata() {
+    private func refreshTracksAndMetadata(force: Bool = false) {
         let count = Int(getInt64("track-list/count") ?? 0)
+        let currentAID = getInt64("aid").map(Int.init)
+        let currentSID = getInt64("sid").map(Int.init)
+        let currentSecSID = getInt64("secondary-sid").map(Int.init)
+        let chapCount = Int(getInt64("chapter-list/count") ?? 0)
+        let w = getInt64("width") ?? 0
+        let h = getInt64("height") ?? 0
+        let vCodec = getString("video-codec") ?? ""
+        let aCodec = getString("audio-codec-name") ?? ""
+        let dur = getDouble("duration") ?? 0
+        let sig = "\(count)|\(currentAID ?? -1)|\(currentSID ?? -1)|\(currentSecSID ?? -1)|\(chapCount)|\(w)x\(h)|\(vCodec)|\(aCodec)|\(Int(dur * 10))"
+        if !force && lastTrackSignature == sig {
+            refreshDecoderCapability()
+            return
+        }
+        lastTrackSignature = sig
+
         var audio: [MediaTrack] = []
         var subs: [MediaTrack] = []
         var activeAudio: TrackID?
         var activePriSub: TrackID?
         var activeSecSub: TrackID?
-
-        let currentAID = getInt64("aid").map(Int.init)
-        let currentSID = getInt64("sid").map(Int.init)
-        let currentSecSID = getInt64("secondary-sid").map(Int.init)
 
         for i in 0..<count {
             let typeStr = getString("track-list/\(i)/type") ?? ""
@@ -1333,7 +1369,6 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
             }
         }
 
-        let chapCount = Int(getInt64("chapter-list/count") ?? 0)
         var chapters: [ChapterInfo] = []
         for i in 0..<chapCount {
             let cTitle = getString("chapter-list/\(i)/title") ?? "Chapter \(i + 1)"
@@ -1349,10 +1384,10 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
         currentState.activeSecondarySubtitleID = activeSecSub
 
         if var media = currentState.media {
-            media.duration = getDouble("duration") ?? media.duration
-            media.videoCodec = getString("video-codec")
-            media.audioCodec = getString("audio-codec-name")
-            if let w = getInt64("width"), let h = getInt64("height"), w > 0, h > 0 {
+            media.duration = dur > 0 ? dur : media.duration
+            media.videoCodec = vCodec.isEmpty ? nil : vCodec
+            media.audioCodec = aCodec.isEmpty ? nil : aCodec
+            if w > 0, h > 0 {
                 media.resolution = MediaResolution(width: Int(w), height: Int(h))
             }
             media.fps = getDouble("container-fps")

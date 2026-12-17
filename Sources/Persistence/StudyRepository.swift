@@ -33,7 +33,56 @@ public extension AppDatabase {
     }
 
     func resolveIncomingMedia(url: URL, sample: MediaFingerprintSample) throws -> MediaResolutionOutcome {
-        let (items, locations) = try fetchAllMediaItemsAndLocations()
+        let normalizedURL = url.standardizedFileURL.absoluteString
+        let rawURL = url.absoluteString
+        let (items, locations): ([MediaItemRecord], [MediaLocationRecord]) = try dbWriter.read { db in
+            var candidateIDs = Set<String>()
+
+            let fpRows = try String.fetchAll(
+                db,
+                sql: "SELECT id FROM media_items WHERE contentFingerprint = ?",
+                arguments: [sample.contentFingerprint]
+            )
+            candidateIDs.formUnion(fpRows)
+
+            let urlRows = try String.fetchAll(
+                db,
+                sql: "SELECT mediaItemID FROM media_locations WHERE urlString = ? OR urlString = ?",
+                arguments: [normalizedURL, rawURL]
+            )
+            candidateIDs.formUnion(urlRows)
+
+            if let vol = sample.volumeUUID, let res = sample.fileResourceIDHash {
+                let resRows = try String.fetchAll(
+                    db,
+                    sql: "SELECT mediaItemID FROM media_locations WHERE volumeUUID = ? AND fileResourceIDHash = ?",
+                    arguments: [vol, res]
+                )
+                candidateIDs.formUnion(resRows)
+            }
+
+            guard !candidateIDs.isEmpty else {
+                return ([], [])
+            }
+
+            let placeholders = Array(repeating: "?", count: candidateIDs.count).joined(separator: ",")
+            let idArgs = StatementArguments(Array(candidateIDs))
+            let itemRows = try Row.fetchAll(
+                db,
+                sql: "SELECT * FROM media_items WHERE id IN (\(placeholders)) ORDER BY updatedAt DESC",
+                arguments: idArgs
+            )
+            let items = itemRows.compactMap(Self.decodeMediaItem)
+
+            let locRows = try Row.fetchAll(
+                db,
+                sql: "SELECT * FROM media_locations WHERE mediaItemID IN (\(placeholders)) ORDER BY isPrimary DESC, lastVerifiedAt DESC",
+                arguments: idArgs
+            )
+            let locations = locRows.compactMap(Self.decodeMediaLocation)
+            return (items, locations)
+        }
+
         return MediaIdentityMatcher.resolve(
             incomingURL: url,
             sample: sample,
@@ -44,6 +93,102 @@ public extension AppDatabase {
                 return FileManager.default.fileExists(atPath: parsed.path)
             }
         )
+    }
+
+    struct StudyMediaBundle: Sendable {
+        public var bookmarks: [MediaBookmark]
+        public var notes: [StudyNote]
+        public var userChapters: [MediaChapter]
+        public var questionMarkers: [QuestionMarker]
+        public var flashcards: [Flashcard]
+        public var reviewQueueItems: [ReviewQueueItem]
+        public var watchedIntervals: [WatchedInterval]
+        public var studySessions: [StudySessionRecord]
+        public var savedABLoops: [ABLoopPresetRecord]
+    }
+
+    func loadStudyMediaBundle(mediaItemID: UUID) throws -> StudyMediaBundle {
+        let idStr = mediaItemID.uuidString
+        return try dbWriter.read { db in
+            let bookmarks = try Row.fetchAll(
+                db,
+                sql: "SELECT * FROM media_bookmarks WHERE mediaItemID = ? ORDER BY timestampSec ASC, createdAt ASC",
+                arguments: [idStr]
+            ).compactMap(Self.decodeBookmark)
+            let notes = try Row.fetchAll(
+                db,
+                sql: "SELECT * FROM study_notes WHERE mediaItemID = ? ORDER BY timestampSec ASC, createdAt ASC",
+                arguments: [idStr]
+            ).compactMap(Self.decodeStudyNote)
+            let userChapters = try Row.fetchAll(
+                db,
+                sql: "SELECT * FROM media_chapters WHERE mediaItemID = ? ORDER BY startSec ASC, sortOrder ASC",
+                arguments: [idStr]
+            ).compactMap(Self.decodeMediaChapter)
+            let questionMarkers = try Row.fetchAll(
+                db,
+                sql: "SELECT * FROM question_markers WHERE mediaItemID = ? ORDER BY timestampSec ASC, createdAt ASC",
+                arguments: [idStr]
+            ).compactMap(Self.decodeQuestionMarker)
+            let flashcards = try Row.fetchAll(
+                db,
+                sql: "SELECT * FROM flashcards WHERE mediaItemID = ? ORDER BY timestampSec ASC, createdAt ASC",
+                arguments: [idStr]
+            ).compactMap(Self.decodeFlashcard)
+            let reviewQueueItems = try Row.fetchAll(
+                db,
+                sql: "SELECT * FROM review_queue_items WHERE mediaItemID = ? ORDER BY priorityOrder ASC, createdAt ASC",
+                arguments: [idStr]
+            ).compactMap(Self.decodeReviewQueueItem)
+            let watchedIntervals = try Row.fetchAll(
+                db,
+                sql: "SELECT * FROM watched_intervals WHERE mediaItemID = ? ORDER BY startSec ASC",
+                arguments: [idStr]
+            ).compactMap { row -> WatchedInterval? in
+                guard let idStr: String = row["id"],
+                      let id = UUID(uuidString: idStr) else { return nil }
+                return WatchedInterval(
+                    id: id,
+                    startSec: row["startSec"] ?? 0,
+                    endSec: row["endSec"] ?? 0
+                )
+            }
+            let studySessions = try Row.fetchAll(
+                db,
+                sql: "SELECT * FROM study_sessions WHERE mediaItemID = ? ORDER BY startedAt DESC",
+                arguments: [idStr]
+            ).compactMap(Self.decodeStudySession)
+            let savedABLoops = try Row.fetchAll(
+                db,
+                sql: "SELECT * FROM ab_loop_presets WHERE mediaItemID = ? ORDER BY startSec ASC, createdAt ASC",
+                arguments: [idStr]
+            ).compactMap { row -> ABLoopPresetRecord? in
+                guard let idStr: String = row["id"],
+                      let id = UUID(uuidString: idStr),
+                      let mStr: String = row["mediaItemID"],
+                      let mID = UUID(uuidString: mStr),
+                      let label: String = row["label"] else { return nil }
+                return ABLoopPresetRecord(
+                    id: id,
+                    mediaItemID: mID,
+                    label: label,
+                    startSec: row["startSec"] ?? 0,
+                    endSec: row["endSec"] ?? 0,
+                    createdAt: row["createdAt"] ?? Date()
+                )
+            }
+            return StudyMediaBundle(
+                bookmarks: bookmarks,
+                notes: notes,
+                userChapters: userChapters,
+                questionMarkers: questionMarkers,
+                flashcards: flashcards,
+                reviewQueueItems: reviewQueueItems,
+                watchedIntervals: watchedIntervals,
+                studySessions: studySessions,
+                savedABLoops: savedABLoops
+            )
+        }
     }
 
     @discardableResult

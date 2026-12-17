@@ -17,7 +17,7 @@ public struct ShortcutGroup: Identifiable, Sendable {
 
 public enum Phase2ShortcutCatalog {
     public static var groups: [ShortcutGroup] {
-        var result = ShortcutCategory.allCases.compactMap { category -> ShortcutGroup? in
+        let result = ShortcutCategory.allCases.compactMap { category -> ShortcutGroup? in
             let actions = ShortcutAction.allCases.filter { $0.category == category }
             guard !actions.isEmpty else { return nil }
             var items = actions.map {

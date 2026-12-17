@@ -138,16 +138,8 @@ public struct StudyWorkspaceView: View {
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Unique watched progress \(watchedPercentText)")
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Study Time")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                Text(TimecodeFormatter.format(viewModel.activeStudyElapsedSeconds))
-                    .font(.callout.monospacedDigit().weight(.semibold))
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("Study session time \(TimecodeFormatter.format(viewModel.activeStudyElapsedSeconds))")
+            StudyElapsedTimeLabel(studyClock: viewModel.studyClock)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(spacing: 6) {
                 if viewModel.isStudyTimerRunning {
@@ -298,5 +290,21 @@ public struct StudyWorkspaceView: View {
                 StudyReviewQueueTabView(viewModel: viewModel)
             }
         }
+    }
+}
+
+private struct StudyElapsedTimeLabel: View {
+    @ObservedObject var studyClock: StudyClockModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Study Time")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text(TimecodeFormatter.format(studyClock.elapsedSeconds))
+                .font(.callout.monospacedDigit().weight(.semibold))
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Study session time \(TimecodeFormatter.format(studyClock.elapsedSeconds))")
     }
 }

@@ -909,16 +909,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
 
                 // Track main-thread responsiveness using a lightweight 50ms RunLoop heartbeat timer.
-                var maxMainStallMs: Double = 0
-                var lastBeatNs = DispatchTime.now().uptimeNanoseconds
+                final class MainStallTracker: @unchecked Sendable {
+                    var maxMainStallMs: Double = 0
+                    var lastBeatNs = DispatchTime.now().uptimeNanoseconds
+                }
+                let stallTracker = MainStallTracker()
                 let stallTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
                     let nowNs = DispatchTime.now().uptimeNanoseconds
-                    let gapMs = Double(nowNs &- lastBeatNs) / 1_000_000.0
+                    let gapMs = Double(nowNs &- stallTracker.lastBeatNs) / 1_000_000.0
                     let stallMs = max(0, gapMs - 50.0)
-                    if stallMs > maxMainStallMs {
-                        maxMainStallMs = stallMs
+                    if stallMs > stallTracker.maxMainStallMs {
+                        stallTracker.maxMainStallMs = stallMs
                     }
-                    lastBeatNs = nowNs
+                    stallTracker.lastBeatNs = nowNs
                 }
                 RunLoop.main.add(stallTimer, forMode: .common)
 
@@ -1010,7 +1013,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                          elapsedSec, viewModel.playbackClock.currentTime, elapsedSec, intervalCPU,
                                          mem.rssMB, mem.physMB, diag.droppedFrameCount, droppedDelta,
                                          tel.renderedFrameCount, renderedDelta, tel.framePacingP95Ms,
-                                         vis, act, therm, maxMainStallMs, interactionNote)
+                                         vis, act, therm, stallTracker.maxMainStallMs, interactionNote)
                         if let handle = FileHandle(forWritingAtPath: sustainedLogPath) {
                             _ = try? handle.seekToEnd()
                             if let data = row.data(using: .utf8) {
@@ -1058,7 +1061,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                              openMs, wallSec, cpuPct, mem.rssMB, mem.physMB,
                              diag.droppedFrameCount, startupDropped, sustainedDropped, tel.renderedFrameCount,
                              firstDecMs, firstRenMs, tel.framePacingP50Ms, tel.framePacingP95Ms, tel.framePacingMaxMs,
-                             maxMainStallMs, isVisible ? "true" : "false", isActive ? "true" : "false", therm,
+                             stallTracker.maxMainStallMs, isVisible ? "true" : "false", isActive ? "true" : "false", therm,
                              viewModel.state.currentTime, viewModel.state.playbackRate,
                              diag.hwdecCurrent, diag.tlsVerifyEnabled ? "true" : "false", diag.videoCodec, errNote, recNote))
                 viewModel.isBlindReviewPresented = false

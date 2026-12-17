@@ -16,10 +16,12 @@ extension PlayerViewModel {
         let gen = generation ?? activeLoadGeneration
         guard gen == activeLoadGeneration, !isShutDown else { return }
 
-        if let presets = try? database?.fetchAudioPresets(), !presets.isEmpty {
-            audioPresets = presets
-        } else {
-            audioPresets = AudioPreset.builtInPresets
+        if audioPresets.isEmpty {
+            if let presets = try? database?.fetchAudioPresets(), !presets.isEmpty {
+                audioPresets = presets
+            } else {
+                audioPresets = AudioPreset.builtInPresets
+            }
         }
 
         var resolvedPresetID: String?
@@ -45,10 +47,15 @@ extension PlayerViewModel {
 
         await applyAudioProcessingToEngine(resolvedState, generation: gen)
         guard gen == activeLoadGeneration, !isShutDown else { return }
-        await refreshAudioOutputDevices()
-        guard gen == activeLoadGeneration, !isShutDown else { return }
         if let targetDevice = resolvedState.preferredOutputDeviceID, targetDevice != "auto" {
+            await refreshAudioOutputDevices()
+            guard gen == activeLoadGeneration, !isShutDown else { return }
             await applyPreferredAudioDeviceIfAvailable(targetDevice, generation: gen)
+        } else {
+            Task { @MainActor [weak self] in
+                guard let self, gen == self.activeLoadGeneration, !self.isShutDown else { return }
+                await self.refreshAudioOutputDevices()
+            }
         }
     }
 

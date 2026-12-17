@@ -9,7 +9,7 @@ FULL_COMMIT="$(git rev-parse HEAD)"
 BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 OUT_DIR="$ROOT_DIR/ReviewBundles"
 mkdir -p "$OUT_DIR"
-ZIP_PATH="$OUT_DIR/MacVideoPlayer-UX-v1.0.0-rc7-${SHORT_COMMIT}.zip"
+ZIP_PATH="$OUT_DIR/MacVideoPlayer-ULTIMATE-PERFORMANCE-AND-DESIGN-v1.0.0-rc8-${SHORT_COMMIT}.zip"
 rm -f "$ZIP_PATH"
 
 STAGE_DIR="$(mktemp -d /tmp/mvp_review_stage_XXXXXX)"
@@ -31,7 +31,7 @@ def copy_rel(rel_path):
 
 # 1. Tracked source, tests, scripts, and docs allowlist
 tracked = subprocess.check_output(["git", "-C", root, "ls-files"], text=True).splitlines()
-allowed_prefixes = ("Sources/", "Tests/", "Scripts/", "docs/")
+allowed_prefixes = ("Sources/", "Tests/", "Scripts/", "docs/", "Resources/", "Design/")
 allowed_exact = {"AGENTS.md", "Package.swift", "Package.resolved", "THIRD_PARTY_NOTICES.md", ".gitignore"}
 excluded_exts = {".mp4", ".mkv", ".mov", ".webm", ".ts", ".dylib", ".app", ".dmg", ".zip", ".sqlite", ".mvpbak", ".env"}
 
@@ -62,9 +62,9 @@ write_git("git-commit.txt", ["rev-parse", "HEAD"])
 write_git("git-branch.txt", ["rev-parse", "--abbrev-ref", "HEAD"])
 write_git("git-status.txt", ["status", "--short"])
 write_git("git-log.txt", ["log", "--oneline", "-40"])
-write_git("git-diff-stat-4ec1226-to-HEAD.txt", ["diff", "--stat", "4ec1226..HEAD"])
-write_git("git-diff-4ec1226-to-HEAD.patch", ["diff", "--no-color", "4ec1226..HEAD", "--", ":!docs/PHASE_REPORTS/artifacts"])
-write_git("git-tests-diff-4ec1226-to-HEAD.patch", ["diff", "--no-color", "4ec1226..HEAD", "--", "Tests/"])
+write_git("git-diff-stat-7521e1f-to-HEAD.txt", ["diff", "--stat", "7521e1f..HEAD"])
+write_git("git-diff-7521e1f-to-HEAD.patch", ["diff", "--no-color", "7521e1f..HEAD", "--", ":!docs/PHASE_REPORTS/artifacts", ":!Design/AppIcon/01_Concepts"])
+write_git("git-tests-diff-7521e1f-to-HEAD.patch", ["diff", "--no-color", "7521e1f..HEAD", "--", "Tests/"])
 
 remote_raw = subprocess.run(["git", "-C", root, "remote", "-v"], capture_output=True, text=True).stdout
 remote_sanitized = re.sub(r"https://[^/@]+@", "https://REDACTED@", remote_raw)
@@ -72,21 +72,19 @@ with open(os.path.join(git_dir, "git-remote.txt"), "w", encoding="utf-8") as f:
     f.write(remote_sanitized if remote_sanitized.strip() else "No remote configured.\n")
 included_files.append("git_evidence/git-remote.txt")
 
-# 3. Verification evidence from /tmp/macvideoplayer-evidence/rc7 (or RC7_EVIDENCE_DIR)
-ev_root = os.environ.get("RC7_EVIDENCE_DIR", "/tmp/macvideoplayer-evidence/rc7")
+# 3. Verification evidence from /tmp/macvideoplayer-evidence/rc8 (or RC8_EVIDENCE_DIR)
+ev_root = os.environ.get("RC8_EVIDENCE_DIR", "/tmp/macvideoplayer-evidence/rc8")
 missing_evidence = []
 if not os.path.isdir(ev_root):
     missing_evidence.append(ev_root)
 else:
     for dirpath, _, filenames in os.walk(ev_root):
         rel_dir = os.path.relpath(dirpath, ev_root)
-        if rel_dir.startswith("fixtures"):
-            continue
         for fn in sorted(filenames):
             if fn.endswith((".txt", ".csv", ".json", ".patch", ".log", ".png")):
                 src = os.path.join(dirpath, fn)
-                if os.path.isfile(src) and os.path.getsize(src) < 4_000_000:
-                    rel_ev = os.path.join("verification_evidence", "rc7", "" if rel_dir == "." else rel_dir, fn)
+                if os.path.isfile(src) and os.path.getsize(src) < 10_000_000:
+                    rel_ev = os.path.join("verification_evidence", "rc8", "" if rel_dir == "." else rel_dir, fn)
                     dst = os.path.join(stage, rel_ev)
                     os.makedirs(os.path.dirname(dst), exist_ok=True)
                     shutil.copy2(src, dst)

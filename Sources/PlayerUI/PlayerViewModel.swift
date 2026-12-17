@@ -38,9 +38,27 @@ public final class VideoTransformDisplayModel: ObservableObject {
 }
 
 @MainActor
+public final class StudyClockModel: ObservableObject {
+    @Published public var elapsedSeconds: TimeInterval = 0
+
+    public init() {}
+}
+
+@MainActor
+public final class HoverPreviewModel: ObservableObject {
+    @Published public var thumbnail: NSImage?
+    @Published public var thumbnailTime: TimeInterval?
+    @Published public var isLoading: Bool = false
+
+    public init() {}
+}
+
+@MainActor
 public final class PlayerViewModel: ObservableObject {
     public let playbackClock = PlaybackClockModel()
     public let videoTransformDisplay = VideoTransformDisplayModel()
+    public let studyClock = StudyClockModel()
+    public let hoverPreview = HoverPreviewModel()
     private var _state = PlaybackState()
     public var state: PlaybackState { _state }
 
@@ -143,7 +161,14 @@ public final class PlayerViewModel: ObservableObject {
     @Published public internal(set) var savedABLoops: [ABLoopPresetRecord] = []
     @Published public internal(set) var stagedABLoop: ABLoopPresetRecord?
     @Published public internal(set) var activeStudySession: StudySessionRecord?
-    @Published public internal(set) var activeStudyElapsedSeconds: TimeInterval = 0
+    public internal(set) var activeStudyElapsedSeconds: TimeInterval {
+        get { studyClock.elapsedSeconds }
+        set {
+            if studyClock.elapsedSeconds != newValue {
+                studyClock.elapsedSeconds = newValue
+            }
+        }
+    }
     @Published public var isStudyTimerRunning: Bool = false
     @Published public var blindReviewState: BlindReviewControllerState = BlindReviewControllerState()
     @Published public var hasUnsavedNoteDraft: Bool = false
@@ -182,9 +207,30 @@ public final class PlayerViewModel: ObservableObject {
     }
     @Published public var timelineZoomLevel: Double = 1.0
     @Published public var timelineZoomCenterSec: TimeInterval = 0
-    @Published public internal(set) var hoverPreviewThumbnail: NSImage?
-    @Published public internal(set) var hoverPreviewThumbnailTime: TimeInterval?
-    @Published public internal(set) var isHoverThumbnailLoading: Bool = false
+    public internal(set) var hoverPreviewThumbnail: NSImage? {
+        get { hoverPreview.thumbnail }
+        set {
+            if hoverPreview.thumbnail !== newValue {
+                hoverPreview.thumbnail = newValue
+            }
+        }
+    }
+    public internal(set) var hoverPreviewThumbnailTime: TimeInterval? {
+        get { hoverPreview.thumbnailTime }
+        set {
+            if hoverPreview.thumbnailTime != newValue {
+                hoverPreview.thumbnailTime = newValue
+            }
+        }
+    }
+    public internal(set) var isHoverThumbnailLoading: Bool {
+        get { hoverPreview.isLoading }
+        set {
+            if hoverPreview.isLoading != newValue {
+                hoverPreview.isLoading = newValue
+            }
+        }
+    }
     public internal(set) var hoverPreviewTime: TimeInterval?
     @Published public internal(set) var hoverPreviewUnsupportedReason: String?
     @Published public internal(set) var thumbnailCacheStats: ThumbnailCacheStats = .empty
@@ -265,6 +311,7 @@ public final class PlayerViewModel: ObservableObject {
     var studyTimer = StudySessionTimer()
     var studyTimerTickTask: Task<Void, Never>?
     var sleepObserverTokens: [NSObjectProtocol] = []
+    private var memoryPressureSource: DispatchSourceMemoryPressure?
     var isShutDown = false
     var studyTimerPausedByVideoPause = false
     private var lastAuthoritativeEngineStatus: PlaybackStatus = .idle
@@ -365,24 +412,24 @@ public final class PlayerViewModel: ObservableObject {
         self.database = database
         self.databaseURL = databaseURL
         self.timelineThumbnailService = TimelineThumbnailService()
-        self.preferences = (try? database?.loadPreferences()) ?? PlayerPreferences()
+        if let snapshot = try? database?.loadStartupSnapshot(recentLimit: 12) {
+            self.preferences = snapshot.preferences
+            self.recentSessions = snapshot.recentSessions
+            self.studyWorkspacePreferences = snapshot.studyWorkspacePreferences
+            if !snapshot.videoPresets.isEmpty {
+                self.videoPresets = snapshot.videoPresets
+            }
+            self.zoomPersistencePolicy = snapshot.zoomPersistencePolicy
+            if !snapshot.audioPresets.isEmpty {
+                self.audioPresets = snapshot.audioPresets
+            }
+            if !snapshot.playbackProfiles.isEmpty {
+                self.playbackProfiles = snapshot.playbackProfiles
+            }
+        } else {
+            self.preferences = PlayerPreferences()
+        }
         self.timelineFilter.showHoverThumbnails = self.preferences.showHoverThumbnails
-        self.recentSessions = (try? database?.fetchRecentSessions(limit: 12)) ?? []
-        if let studyPrefs = try? database?.loadStudyWorkspacePreferences() {
-            self.studyWorkspacePreferences = studyPrefs
-        }
-        if let vPresets = try? database?.fetchVideoPresets(), !vPresets.isEmpty {
-            self.videoPresets = vPresets
-        }
-        if let vPolicy = try? database?.loadZoomPersistencePolicy() {
-            self.zoomPersistencePolicy = vPolicy
-        }
-        if let aPresets = try? database?.fetchAudioPresets(), !aPresets.isEmpty {
-            self.audioPresets = aPresets
-        }
-        if let profiles = try? database?.fetchPlaybackProfiles(), !profiles.isEmpty {
-            self.playbackProfiles = profiles
-        }
         self.shortcutConflicts = ShortcutConflictDetector.conflicts(in: self.preferences.customShortcuts)
         if let databaseStartupError {
             self.persistenceWarningBanner = databaseStartupError
@@ -394,6 +441,30 @@ public final class PlayerViewModel: ObservableObject {
             Task.detached(priority: .utility) {
                 try? db.finalizeOrphanedActiveStudySessions()
             }
+        }
+        installMemoryPressureMonitor()
+    }
+
+    private func installMemoryPressureMonitor() {
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.handleMemoryPressure()
+            }
+        }
+        source.resume()
+        memoryPressureSource = source
+    }
+
+    public func handleMemoryPressure() {
+        hoverPreview.thumbnail = nil
+        hoverPreview.thumbnailTime = nil
+        hoverPreview.isLoading = false
+        libraryPosterCache.removeAll(keepingCapacity: false)
+        libraryPosterOrder.removeAll(keepingCapacity: false)
+        let service = timelineThumbnailService
+        Task.detached(priority: .utility) {
+            _ = await service.clearAllCache()
         }
     }
 
@@ -414,18 +485,18 @@ public final class PlayerViewModel: ObservableObject {
                 return
             }
             do {
-                let newSession = try await self.engine.makeSession()
+                let initialConfig = InitialPlaybackConfig(
+                    playbackRate: self.preferences.preferredPlaybackSpeed,
+                    isPitchPreserved: self.preferences.preservePitch,
+                    volume: self.preferences.rememberVolume ? self.preferences.defaultVolume : nil
+                )
+                let newSession = try await self.engine.makeSession(initialConfig: initialConfig)
                 guard !self.isShutDown else {
                     await newSession.shutdown()
                     return
                 }
                 self.session = newSession
                 self.startObserving(session: newSession)
-                try? await newSession.setPlaybackRate(self.preferences.preferredPlaybackSpeed)
-                try? await newSession.setPitchPreservation(self.preferences.preservePitch)
-                if self.preferences.rememberVolume {
-                    try? await newSession.setVolume(self.preferences.defaultVolume)
-                }
                 self.renderHost = newSession.makeRenderHost()
             } catch {
                 self.lastErrorBanner = error.localizedDescription
@@ -694,8 +765,6 @@ public final class PlayerViewModel: ObservableObject {
         activeSecurityAccess?.release()
         let access: SecurityScopedAccessSession? = url.isFileURL ? SecurityScopedAccessSession(url: url) : nil
         activeSecurityAccess = access
-        let bookmark = access?.makeBookmarkData()
-        cachedSecurityBookmarkData = bookmark
         if !url.isFileURL {
             lastRequestedStreamURL = url
             networkStatus = .connecting(attempt: 1)
@@ -704,15 +773,23 @@ public final class PlayerViewModel: ObservableObject {
             networkStatus = .idle
         }
 
-        // Async off-main-actor lightweight content fingerprint + volume/resource identifier sampling.
-        var sampledIdentity: MediaFingerprintSample?
-        if url.isFileURL {
-            sampledIdentity = try? await MediaFingerprintService.sample(url: url)
-        }
-        guard loadGeneration == activeLoadGeneration, !isShutDown else { return }
-
-        var resolvedMediaID: UUID?
-        if let sample = sampledIdentity, let db = database {
+        // Run fingerprinting, identity resolution, security bookmarking, and study bundle loading
+        // off-MainActor in parallel with session.load so libmpv starts decoding immediately.
+        let db = self.database
+        let identityTask = Task.detached(priority: .userInitiated) { () -> (
+            bookmark: Data?,
+            resolvedMediaID: UUID?,
+            resolvedItem: MediaItemRecord?,
+            pendingOutcome: MediaResolutionOutcome?,
+            studyBundle: AppDatabase.StudyMediaBundle?,
+            errorMessage: String?
+        ) in
+            let bookmark = access?.makeBookmarkData()
+            guard url.isFileURL,
+                  let sample = try? await MediaFingerprintService.sample(url: url),
+                  let db else {
+                return (bookmark, nil, nil, nil, nil, nil)
+            }
             do {
                 let outcome = try db.resolveIncomingMedia(url: url, sample: sample)
                 switch outcome {
@@ -728,11 +805,11 @@ public final class PlayerViewModel: ObservableObject {
                     } else {
                         try? db.markMediaLocationState(mediaItemID: mediaID, availability: .available)
                     }
-                    resolvedMediaID = mediaID
+                    let item = try? db.fetchMediaItem(id: mediaID)
+                    let bundle = try? db.loadStudyMediaBundle(mediaItemID: mediaID)
+                    return (bookmark, mediaID, item, nil, bundle, nil)
                 case .possibleRelink, .replacedAtPath, .ambiguousMatch:
-                    // Never silently assign study records when identity is only candidate-matched, replaced, or ambiguous.
-                    pendingIdentityResolution = outcome
-                    resolvedMediaID = nil
+                    return (bookmark, nil, nil, outcome, nil, nil)
                 case let .newMedia(_, freshSample):
                     let created = try db.createMediaItem(
                         url: url,
@@ -740,28 +817,45 @@ public final class PlayerViewModel: ObservableObject {
                         sample: freshSample,
                         securityBookmarkData: bookmark
                     )
-                    resolvedMediaID = created.id
+                    let bundle = try? db.loadStudyMediaBundle(mediaItemID: created.id)
+                    return (bookmark, created.id, created, nil, bundle, nil)
                 }
             } catch {
-                persistenceWarningBanner = "Media identity lookup failed: \(error.localizedDescription)"
+                return (bookmark, nil, nil, nil, nil, "Media identity lookup failed: \(error.localizedDescription)")
             }
         }
 
-        activeMediaItemID = resolvedMediaID
-        activeMediaItem = resolvedMediaID.flatMap { try? database?.fetchMediaItem(id: $0) }
-        if let resolvedMediaID {
-            loadStudyCollections(for: resolvedMediaID)
-        } else {
-            clearStudyCollections()
-        }
-
-        let descriptor = MediaDescriptor(id: resolvedMediaID ?? UUID(), url: url, title: title)
+        let descriptor = MediaDescriptor(id: UUID(), url: url, title: title)
         do {
+            defer { identityTask.cancel() }
             try await session.load(media: descriptor, generation: loadGeneration)
+            let identity = await identityTask.value
             guard loadGeneration == activeLoadGeneration, !isShutDown else { return }
-            try? await session.setPlaybackRate(preferences.preferredPlaybackSpeed, generation: loadGeneration)
-            try? await session.setPitchPreservation(preferences.preservePitch, generation: loadGeneration)
-            if preferences.rememberVolume {
+
+            let bookmark = identity.bookmark
+            cachedSecurityBookmarkData = bookmark
+            if let errMsg = identity.errorMessage {
+                persistenceWarningBanner = errMsg
+            }
+            pendingIdentityResolution = identity.pendingOutcome
+            let resolvedMediaID = identity.resolvedMediaID
+            activeMediaItemID = resolvedMediaID
+            activeMediaItem = identity.resolvedItem
+            if let resolvedMediaID, let bundle = identity.studyBundle {
+                applyStudyMediaBundle(bundle, mediaID: resolvedMediaID)
+            } else if let resolvedMediaID {
+                loadStudyCollections(for: resolvedMediaID)
+            } else {
+                clearStudyCollections()
+            }
+
+            if abs(state.playbackRate - preferences.preferredPlaybackSpeed) > 0.001 {
+                try? await session.setPlaybackRate(preferences.preferredPlaybackSpeed, generation: loadGeneration)
+            }
+            if state.isPitchPreserved != preferences.preservePitch {
+                try? await session.setPitchPreservation(preferences.preservePitch, generation: loadGeneration)
+            }
+            if preferences.rememberVolume && abs(state.volume - preferences.defaultVolume) > 0.001 {
                 try? await session.setVolume(preferences.defaultVolume, generation: loadGeneration)
             }
 
@@ -2005,6 +2099,8 @@ public final class PlayerViewModel: ObservableObject {
         }
 
         isShutDown = true
+        memoryPressureSource?.cancel()
+        memoryPressureSource = nil
         sessionStartupTask?.cancel()
         sessionStartupTask = nil
         activeSessionLoadTask?.cancel()

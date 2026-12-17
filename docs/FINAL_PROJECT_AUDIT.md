@@ -1,25 +1,26 @@
-# Final Cross-Phase Engineering Audit (`MacVideoPlayer v1.0.0-rc5`)
+# MacVideoPlayer — Final Project Audit (v1.0.0-rc8)
 
-**Date:** 2026-12-16  
-**Scope:** Integrated cross-phase audit across Phases 0–12, Gate 12A, Phase 12B (RC3), RC4 Performance & UX Hardening, and RC5 Independent Audit Remediation (`Domain`, `Persistence`, `MediaServices`, `Playback`, `DesignSystem`, `PlayerUI`, `MacVideoPlayer`, `Scripts`).
+- **Version:** `v1.0.0-rc8` (Build `20`)
+- **Database Schema:** `v12` (`PRAGMA integrity_check` = `ok`, `PRAGMA foreign_key_check` = clean)
+- **Automated Test Suite:** **103/103 PASS** (`LibmpvIntegrationTests` 10, `DomainAndPersistenceTests` 46, `AppPresentationTests` 47 including 6 `RC8PerformanceAndIconTests`), `0` failures, `0` skipped.
 
-## 1. Architecture, Isolation & Data Safety
-- **Module Boundaries & Renderer:** `LibmpvPlaybackSession` and `LibmpvOpenGLLayerView` remain isolated behind `PlaybackEngine` and `VideoRenderHost` (`ADR-001`). UI never calls SQLite or raw `libmpv` C APIs directly.
-- **Database Integrity (`v1`–`v12`):** Single GRDB `DatabasePool` with WAL, automatic pre-migration `.mvpbak` snapshots, `SIGKILL` restore-state journal recovery verifying recovery snapshot integrity before replacing any target, explicit `.restoreAndRollbackFailed` error reporting without silent empty DB creation, `PRAGMA integrity_check = ok`, and 0 FK violations (`12` migrations).
-- **Concurrency & Shutdown Safety (RC5):**
-  - `BUG-09`: Dirty-state flags flush all pending studio/track/volume/workspace preferences before shutdown cancels tasks.
-  - `BUG-10`: `ProgressPersistenceCoordinator` + `ProgressWriteGateState` serialize progress writes and prevent stale periodic writes from overwriting forced saves or touching replaced DBs.
-  - `BUG-11`, `BUG-12`, `BUG-16`: Generation-tagged studio/resize pumps and serialized seek chain prevent cross-media contamination and out-of-order scrub overwrites.
-  - `BUG-13`, `BUG-14`, `BUG-15`: Per-field optimistic intents, authoritative Study Timer transitions, and complete `PlaybackClockModel` isolation (`LiveClockLabel`, `LiveClockActionButton`).
-- **Unified Media Identity, Privacy & TLS:** `MediaIdentityMatcher.resolve` (`ADR-004`), privacy-safe remote URL persistence (`v12`), and `tls-verify=yes` enforced.
+---
 
-## 2. Automated Verification & Security Summary
-- **Final Automated Suite:** **89 / 89 PASS** (`DomainAndPersistenceTests` 46/46, `LibmpvIntegrationTests` 10/10, `AppPresentationTests` 33/33 including 8/8 `RC5AuditRemediationTests` and 6/6 `RC6CorrectnessRemediationTests`), 0 failures, 0 skipped, 0 SwiftUI `"Publishing changes"` warnings.
-- **RC6 Hardening (`v1.0.0-rc6`, Build 18):** Resolved `BUG-22`–`BUG-27` (volume/exact-seek intent generation leaks, worker-side `activeMediaGeneration` cross-media contamination guard, off-MainActor atomic progress persistence, unified Study Timer transitions, dirty-state preservation on DB error), restored 0 sustained foreground 1080p frame drops (`video-timing-offset=0`), verified real `CATransaction` + GL-frame interaction latencies (`Scripts/latency_probe.swift`), and completed 30-minute and 60-minute sustained runs (`DB=ok`, flat RSS).
-- **Zero-AI Compliance:** `ZERO_AI_HITS=0` across `Sources/`.
-- **LGPL / Linkage Compliance:** `otool -L` confirms zero external Homebrew/workspace paths (`BAD_LINKS=`); `codesign --verify --deep --strict` PASS; dynamic LGPL-only `libmpv v0.41.0` + FFmpeg `n9.1` with GPL disabled; `leaks --atExit` reports 0 leaks in `MacVideoPlayer`.
+## Verification Matrix
 
-## 3. Unresolved Limitations & Release Blockers
-1. **Developer ID Signing & Notarization (`BLOCKED`):** Local `Apple Development` + Hardened Runtime signing verified; Developer ID Application cert + `notarytool` notarization/stapling required before public distribution.
-2. **Deferred Manual QA (`NOT TESTED`):** Gate 5 Audio Studio DSP listening & CoreAudio device switching/hotplug, live VoiceOver walkthrough, multi-monitor physical move, and Product-Owner final manual QA.
-3. **Deferred Scope:** Native `AVPictureInPictureController` (`RSK-09`, replaced by Floating Mini Player), full-file audio waveform, system-wide global hotkeys (sandbox/Accessibility daemon), and optional game controller remain deferred/not implemented.
+1. **Packaged Bundle & Linkage (`Dist/MacVideoPlayer.app`):**
+   - `codesign --verify --deep --strict --verbose=4 Dist/MacVideoPlayer.app`: **PASS** (signed inside-out with `Apple Development` + Hardened Runtime).
+   - `otool -L`: Links exclusively to `@rpath/*.dylib` (`libmpv v0.41.0`, `FFmpeg n9.1`, `libplacebo v7.387.0`, `libass 0.17.5`, `dav1d 1.5.5`, `harfbuzz`, `fribidi`, `freetype`, `libunibreak`) + macOS system frameworks. Zero GPL components, zero `/opt/homebrew` or workspace RPATH leaks.
+   - `Resources/Assets.car` (`2.1 MB`) & `Resources/AppIcon.icns` (`53 KB`) compiled from `Resources/AppIcon.icon` via Xcode 27.2 `xcrun actool` with `CFBundleIconName = AppIcon` & `CFBundleIconFile = AppIcon`.
+   - Zero-AI scan (`Sources/`): **CLEAN** (no AI SDKs, APIs, models, or auto-transcription).
+2. **Performance & Stability Verification:**
+   - All 9 bottlenecks (`BN-01`–`BN-09`) documented, implemented, and verified with before/after RC7 vs RC8 evidence (`MAXIMUM_PERFORMANCE_REPORT.md`).
+   - 60-minute uninterrupted foreground sustained lecture + study interaction run (`119/119` visible intervals, `107,965` rendered frames, `1` dropped frame, `thermal=nominal`, flat RSS `191.39 MB` at end, SQLite integrity `ok`).
+3. **Honest External / Manual Prerequisites (Not Claimed Passed):**
+   - Apple Developer ID Application signing & notarization (`BLOCKED` — no Developer ID cert/notary credentials on host).
+   - Gate 5 audible DSP quality & CoreAudio physical device hotplug (`NOT TESTED`).
+   - Live VoiceOver walkthrough & physical multi-monitor fullscreen (`NOT TESTED`).
+   - Live synthetic `osascript` keystrokes (`BLOCKED` by macOS Accessibility TCC 1002).
+   - 120-minute sustained run (`NOT TESTED` / deferred after 60-minute run).
+   - 3 of 12 Nano Banana 3 icon concepts (`HTTP 429` quota limit after 9 concepts; `concept_04_knowledge_motion` selected and vector-reconstructed).
+   - Product-Owner final release acceptance (`NOT TESTED` — awaiting owner review of `v1.0.0-rc8`).

@@ -21,13 +21,12 @@ extension PlayerViewModel {
         let gen = generation ?? activeLoadGeneration
         guard gen == activeLoadGeneration, !isShutDown else { return }
 
-        if let presets = try? database?.fetchVideoPresets(), !presets.isEmpty {
-            videoPresets = presets
-        } else {
-            videoPresets = VideoPreset.builtInPresets
-        }
-        if let policy = try? database?.loadZoomPersistencePolicy() {
-            zoomPersistencePolicy = policy
+        if videoPresets.isEmpty {
+            if let presets = try? database?.fetchVideoPresets(), !presets.isEmpty {
+                videoPresets = presets
+            } else {
+                videoPresets = VideoPreset.builtInPresets
+            }
         }
 
         let profile = (try? database?.loadProfileVideoStudioState()) ?? ("builtin.video.standard", VideoStudioState())

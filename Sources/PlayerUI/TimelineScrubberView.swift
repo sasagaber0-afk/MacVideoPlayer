@@ -11,6 +11,7 @@ public struct TimelineScrubberView: View {
     public let abLoopB: TimeInterval?
     public let markers: [StudyTimelineMarker]
     public let zoomWindow: TimelineZoomWindow?
+    public let hoverPreview: HoverPreviewModel?
     public let hoverThumbnail: NSImage?
     public let isHoverThumbnailLoading: Bool
     public let showHoverThumbnails: Bool
@@ -34,6 +35,7 @@ public struct TimelineScrubberView: View {
         abLoopB: TimeInterval?,
         markers: [StudyTimelineMarker] = [],
         zoomWindow: TimelineZoomWindow? = nil,
+        hoverPreview: HoverPreviewModel? = nil,
         hoverThumbnail: NSImage? = nil,
         isHoverThumbnailLoading: Bool = false,
         showHoverThumbnails: Bool = true,
@@ -50,6 +52,7 @@ public struct TimelineScrubberView: View {
         self.abLoopB = abLoopB
         self.markers = markers
         self.zoomWindow = zoomWindow
+        self.hoverPreview = hoverPreview
         self.hoverThumbnail = hoverThumbnail
         self.isHoverThumbnailLoading = isHoverThumbnailLoading
         self.showHoverThumbnails = showHoverThumbnails
@@ -261,6 +264,106 @@ public struct TimelineScrubberView: View {
         ratio: Double,
         nearestMarker: StudyTimelineMarker?
     ) -> some View {
+        if let hoverPreview {
+            ObservedHoverPreviewBubble(
+                hoverPreview: hoverPreview,
+                previewSec: previewSec,
+                width: width,
+                ratio: ratio,
+                nearestMarker: nearestMarker,
+                showHoverThumbnails: showHoverThumbnails,
+                activeWindow: activeWindow,
+                markerColor: markerColor(for:)
+            )
+        } else {
+            StaticHoverPreviewBubble(
+                hoverThumbnail: hoverThumbnail,
+                isHoverThumbnailLoading: isHoverThumbnailLoading,
+                previewSec: previewSec,
+                width: width,
+                ratio: ratio,
+                nearestMarker: nearestMarker,
+                showHoverThumbnails: showHoverThumbnails,
+                activeWindow: activeWindow,
+                markerColor: markerColor(for:)
+            )
+        }
+    }
+
+    private func nearestMarker(to timestamp: TimeInterval, trackWidth: Double) -> StudyTimelineMarker? {
+        let span = max(0.1, activeWindow.visibleEndSec - activeWindow.visibleStartSec)
+        let thresholdSec = span * (12.0 / max(1, trackWidth))
+        return markers
+            .filter { abs($0.timestampSec - timestamp) <= thresholdSec }
+            .min { abs($0.timestampSec - timestamp) < abs($1.timestampSec - timestamp) }
+    }
+
+    private func markerColor(for kind: StudyMarkerKind) -> Color {
+        switch kind {
+        case .chapter: .cyan
+        case .bookmark: .yellow
+        case .note: .mint
+        case .question: .purple
+        case .review: .orange
+        case .important: .red
+        }
+    }
+
+    private func clusterHelpText(_ cluster: TimelineMarkerCluster) -> String {
+        if cluster.isCluster {
+            let names = cluster.markers.prefix(3).map { "\($0.kind.displayTitle): \($0.title)" }.joined(separator: " • ")
+            return "\(cluster.count) markers near \(TimecodeFormatter.format(cluster.representativeTimestampSec)) — \(names)"
+        }
+        let m = cluster.markers[0]
+        return "\(m.kind.displayTitle) at \(TimecodeFormatter.format(m.timestampSec)): \(m.title)"
+    }
+
+    private func clusterAccessibilityLabel(_ cluster: TimelineMarkerCluster) -> String {
+        if cluster.isCluster {
+            return "\(cluster.count) timeline markers at \(TimecodeFormatter.format(cluster.representativeTimestampSec))"
+        }
+        let m = cluster.markers[0]
+        return "\(m.kind.displayTitle) marker: \(m.title) at \(TimecodeFormatter.format(m.timestampSec))"
+    }
+}
+
+private struct ObservedHoverPreviewBubble: View {
+    @ObservedObject var hoverPreview: HoverPreviewModel
+    let previewSec: TimeInterval
+    let width: CGFloat
+    let ratio: Double
+    let nearestMarker: StudyTimelineMarker?
+    let showHoverThumbnails: Bool
+    let activeWindow: TimelineZoomWindow
+    let markerColor: (StudyMarkerKind) -> Color
+
+    var body: some View {
+        StaticHoverPreviewBubble(
+            hoverThumbnail: hoverPreview.thumbnail,
+            isHoverThumbnailLoading: hoverPreview.isLoading,
+            previewSec: previewSec,
+            width: width,
+            ratio: ratio,
+            nearestMarker: nearestMarker,
+            showHoverThumbnails: showHoverThumbnails,
+            activeWindow: activeWindow,
+            markerColor: markerColor
+        )
+    }
+}
+
+private struct StaticHoverPreviewBubble: View {
+    let hoverThumbnail: NSImage?
+    let isHoverThumbnailLoading: Bool
+    let previewSec: TimeInterval
+    let width: CGFloat
+    let ratio: Double
+    let nearestMarker: StudyTimelineMarker?
+    let showHoverThumbnails: Bool
+    let activeWindow: TimelineZoomWindow
+    let markerColor: (StudyMarkerKind) -> Color
+
+    var body: some View {
         let hasThumb = showHoverThumbnails && hoverThumbnail != nil
         let showLoadingThumb = showHoverThumbnails && !hasThumb && isHoverThumbnailLoading
         let hasVisualCard = hasThumb || showLoadingThumb
@@ -300,7 +403,7 @@ public struct TimelineScrubberView: View {
                 HStack(spacing: 3) {
                     Image(systemName: nearestMarker.kind.systemImage)
                         .font(.system(size: 9))
-                        .foregroundStyle(markerColor(for: nearestMarker.kind))
+                        .foregroundStyle(markerColor(nearestMarker.kind))
                     Text(nearestMarker.title)
                         .font(.caption2)
                         .lineLimit(1)
@@ -314,41 +417,5 @@ public struct TimelineScrubberView: View {
         .fixedSize()
         .position(x: pillX, y: yOffset)
         .allowsHitTesting(false)
-    }
-
-    private func nearestMarker(to timestamp: TimeInterval, trackWidth: Double) -> StudyTimelineMarker? {
-        let span = max(0.1, activeWindow.visibleEndSec - activeWindow.visibleStartSec)
-        let thresholdSec = span * (12.0 / max(1, trackWidth))
-        return markers
-            .filter { abs($0.timestampSec - timestamp) <= thresholdSec }
-            .min { abs($0.timestampSec - timestamp) < abs($1.timestampSec - timestamp) }
-    }
-
-    private func markerColor(for kind: StudyMarkerKind) -> Color {
-        switch kind {
-        case .chapter: .cyan
-        case .bookmark: .yellow
-        case .note: .mint
-        case .question: .purple
-        case .review: .orange
-        case .important: .red
-        }
-    }
-
-    private func clusterHelpText(_ cluster: TimelineMarkerCluster) -> String {
-        if cluster.isCluster {
-            let names = cluster.markers.prefix(3).map { "\($0.kind.displayTitle): \($0.title)" }.joined(separator: " • ")
-            return "\(cluster.count) markers near \(TimecodeFormatter.format(cluster.representativeTimestampSec)) — \(names)"
-        }
-        let m = cluster.markers[0]
-        return "\(m.kind.displayTitle) at \(TimecodeFormatter.format(m.timestampSec)): \(m.title)"
-    }
-
-    private func clusterAccessibilityLabel(_ cluster: TimelineMarkerCluster) -> String {
-        if cluster.isCluster {
-            return "\(cluster.count) timeline markers at \(TimecodeFormatter.format(cluster.representativeTimestampSec))"
-        }
-        let m = cluster.markers[0]
-        return "\(m.kind.displayTitle) marker: \(m.title) at \(TimecodeFormatter.format(m.timestampSec))"
     }
 }

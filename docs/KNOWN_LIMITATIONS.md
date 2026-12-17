@@ -109,7 +109,16 @@ All limitations observed in Phases 0–4 are recorded honestly without concealme
    - **CoreAudio Device Switching & Hotplug:** `NOT TESTED` manually.
    - **Live Interactive VoiceOver Walkthrough:** `NOT TESTED` manually.
    - **Physical Multi-Monitor Fullscreen Move:** `NOT TESTED` (single display).
-   - **Product-Owner Final Release Acceptance:** `NOT TESTED` (pending owner review of RC7).
+   - **Product-Owner Final Release Acceptance:** `NOT TESTED` (pending owner review of RC8).
+
+---
+
+## 10. RC8 Performance & App Icon Limitations
+
+1. **Rendering Backend (`CAOpenGLLayer` Preserved):** `libmpv v0.41.0` (`Vendor/libmpv/include/mpv/render.h`) exposes only `MPV_RENDER_API_TYPE_OPENGL` and `MPV_RENDER_API_TYPE_SW`, and `libplacebo v7.387.0` is built with `-Dvulkan=disabled` (zero MoltenVK). `CAOpenGLLayer` + `videotoolbox-gl` is preserved and optimized (`MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME = 0`, `mpv_render_context_update`, `mpv_render_context_report_swap`, event-driven `waitForRenderContextReady`).
+2. **App Icon Concept Generation Quota (`9/12` Concepts):** Antigravity's `image-generator` (`gemini-nano-banana-3`) generated 9 distinct concepts before hitting the server's quota limit (`HTTP 429 ResourceExhausted`, reset after `4h57m51s`) on `concept_06`. No older image model was substituted. The selected winner (`concept_04_knowledge_motion`) was reconstructed into 3 clean SVG vector layers and compiled natively into `Assets.car` + `AppIcon.icns` via Xcode 27.2 `xcrun actool`.
+3. **120-Minute Sustained Playback Workload:** Deferred/not run in this session; the uninterrupted 60-minute sustained playback + study interaction workload is executed and verified instead.
+4. **Live Synthetic Keystrokes:** `osascript` / `System Events` synthetic keystrokes remain blocked by macOS Accessibility TCC (`error 1002`) in this environment.
 
 ---
 

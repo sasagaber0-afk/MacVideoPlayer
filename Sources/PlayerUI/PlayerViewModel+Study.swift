@@ -63,24 +63,29 @@ extension PlayerViewModel {
             return
         }
         do {
-            studyBookmarks = try database.fetchBookmarks(mediaItemID: mediaID)
-            studyNotes = try database.fetchNotes(mediaItemID: mediaID)
-            userChapters = try database.fetchUserChapters(mediaItemID: mediaID)
-            questionMarkers = try database.fetchQuestionMarkers(mediaItemID: mediaID)
-            flashcards = try database.fetchFlashcards(mediaItemID: mediaID)
-            reviewQueueItems = try database.fetchReviewQueue(mediaItemID: mediaID)
-            watchedIntervals = try database.fetchWatchedIntervals(mediaItemID: mediaID)
-            watchedTracker.reset(mediaItemID: mediaID, intervals: watchedIntervals)
-            studySessions = try database.fetchStudySessions(mediaItemID: mediaID)
-            savedABLoops = try database.fetchABLoopPresets(mediaItemID: mediaID)
-            stagedABLoop = savedABLoops.first
-            loadTranscriptState(for: mediaID)
-            loadMediaSkipRange(for: mediaID)
-            resetTimelineForMediaSwitch()
-            persistenceWarningBanner = nil
+            let bundle = try database.loadStudyMediaBundle(mediaItemID: mediaID)
+            applyStudyMediaBundle(bundle, mediaID: mediaID)
         } catch {
             persistenceWarningBanner = "Failed to load study records: \(error.localizedDescription)"
         }
+    }
+
+    func applyStudyMediaBundle(_ bundle: AppDatabase.StudyMediaBundle, mediaID: UUID) {
+        studyBookmarks = bundle.bookmarks
+        studyNotes = bundle.notes
+        userChapters = bundle.userChapters
+        questionMarkers = bundle.questionMarkers
+        flashcards = bundle.flashcards
+        reviewQueueItems = bundle.reviewQueueItems
+        watchedIntervals = bundle.watchedIntervals
+        watchedTracker.reset(mediaItemID: mediaID, intervals: watchedIntervals)
+        studySessions = bundle.studySessions
+        savedABLoops = bundle.savedABLoops
+        stagedABLoop = savedABLoops.first
+        loadTranscriptState(for: mediaID)
+        loadMediaSkipRange(for: mediaID)
+        resetTimelineForMediaSwitch()
+        persistenceWarningBanner = nil
     }
 
     func clearStudyCollections() {

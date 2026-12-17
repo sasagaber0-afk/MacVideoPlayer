@@ -8,12 +8,14 @@ OUT_DIR="${OUT_DIR:-$PROJECT_ROOT/Dist}"
 APP_BUNDLE="$OUT_DIR/MacVideoPlayer.app"
 SIGN_IDENTITY="${SIGN_IDENTITY:-Apple Development: sasa.gaber0@gmail.com (78L5834Z6K)}"
 
-echo "=== [1/5] Building Release arm64 MacVideoPlayer binary ==="
+echo "=== [1/6] Building Release arm64 MacVideoPlayer binary (WMO + dead_strip) ==="
 swift build \
   --package-path "$PROJECT_ROOT" \
   --scratch-path "$SCRATCH_PATH" \
   -c release \
   --arch arm64 \
+  -Xswiftc -whole-module-optimization \
+  -Xlinker -dead_strip \
   --product MacVideoPlayer
 
 BIN_DIR="$(swift build --package-path "$PROJECT_ROOT" --scratch-path "$SCRATCH_PATH" -c release --arch arm64 --show-bin-path)"
@@ -23,14 +25,18 @@ if [[ ! -x "$BIN_PATH" ]]; then
   exit 1
 fi
 
-echo "=== [2/5] Assembling MacVideoPlayer.app bundle ==="
+echo "=== [2/6] Assembling MacVideoPlayer.app bundle ==="
 rm -rf "$APP_BUNDLE"
 mkdir -p \
   "$APP_BUNDLE/Contents/MacOS" \
   "$APP_BUNDLE/Contents/Frameworks" \
-  "$APP_BUNDLE/Contents/Resources"
+  "$APP_BUNDLE/Contents/Resources" \
+  "$OUT_DIR/Symbols"
 
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/MacVideoPlayer"
+dsymutil "$BIN_PATH" -o "$OUT_DIR/Symbols/MacVideoPlayer.dSYM" 2>/dev/null || true
+chmod u+w "$APP_BUNDLE/Contents/MacOS/MacVideoPlayer"
+strip -x "$APP_BUNDLE/Contents/MacOS/MacVideoPlayer"
 cp -a "$PROJECT_ROOT/Vendor/libmpv/lib/"*.dylib "$APP_BUNDLE/Contents/Frameworks/"
 # Hardened Runtime dyld requires each @rpath leaf filename to match its Mach-O LC_ID_DYLIB leaf.
 # Normalize FFmpeg major-SONAME symlinks (e.g. libavcodec.63.dylib -> libavcodec.63.24.100.dylib)
@@ -61,6 +67,27 @@ cp "$PROJECT_ROOT/THIRD_PARTY_NOTICES.md" "$APP_BUNDLE/Contents/Resources/"
 cp "$PROJECT_ROOT/LGPL_SOURCE_OFFER.md" "$APP_BUNDLE/Contents/Resources/"
 cp "$PROJECT_ROOT/Vendor/libmpv/BUILD_PROVENANCE.md" "$APP_BUNDLE/Contents/Resources/"
 
+if [[ -d "$PROJECT_ROOT/Resources/AppIcon.icon" ]]; then
+  echo "=== [3/6] Compiling Native Liquid Glass AppIcon.icon via actool ==="
+  ICON_TMP="/tmp/mvp_actool_$$"
+  rm -rf "$ICON_TMP"
+  mkdir -p "$ICON_TMP"
+  xcrun actool "$PROJECT_ROOT/Resources/AppIcon.icon" \
+    --compile "$APP_BUNDLE/Contents/Resources" \
+    --output-format human-readable-text \
+    --notices \
+    --warnings \
+    --output-partial-info-plist "$ICON_TMP/partial.plist" \
+    --app-icon AppIcon \
+    --include-all-app-icons \
+    --enable-on-demand-resources NO \
+    --development-region en \
+    --target-device mac \
+    --minimum-deployment-target 26.0 \
+    --platform macosx
+  rm -rf "$ICON_TMP"
+fi
+
 cat > "$APP_BUNDLE/Contents/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -70,6 +97,10 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << 'EOF'
     <string>en</string>
     <key>CFBundleExecutable</key>
     <string>MacVideoPlayer</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleIconName</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.macvideoplayer.app</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -79,9 +110,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0-rc7</string>
+    <string>1.0.0-rc8</string>
     <key>CFBundleVersion</key>
-    <string>19</string>
+    <string>20</string>
     <key>LSMinimumSystemVersion</key>
     <string>26.0</string>
     <key>LSApplicationCategoryType</key>
@@ -112,12 +143,12 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << 'EOF'
 </plist>
 EOF
 
-echo "=== [3/5] Sanitizing executable RPATHs (remove developer workspace path) ==="
+echo "=== [4/6] Sanitizing executable RPATHs (remove developer workspace path) ==="
 chmod u+w "$APP_BUNDLE/Contents/MacOS/MacVideoPlayer"
 DEV_VENDOR_RPATH="$PROJECT_ROOT/Vendor/libmpv/lib"
 install_name_tool -delete_rpath "$DEV_VENDOR_RPATH" "$APP_BUNDLE/Contents/MacOS/MacVideoPlayer" 2>/dev/null || true
 
-echo "=== [4/5] Verifying standalone bundle linkage & arm64-only slices ==="
+echo "=== [5/6] Verifying standalone bundle linkage & arm64-only slices ==="
 otool -L "$APP_BUNDLE/Contents/MacOS/MacVideoPlayer"
 NON_SELF_EXEC=$(otool -L "$APP_BUNDLE/Contents/MacOS/MacVideoPlayer" | tail -n +2 | awk '{print $1}' | grep -vE '^(@rpath/|/System/Library/Frameworks/|/usr/lib/)' || true)
 if [[ -n "$NON_SELF_EXEC" ]]; then
@@ -155,7 +186,7 @@ for d in "$APP_BUNDLE/Contents/Frameworks/"*.dylib; do
   done
 done
 
-echo "=== [5/5] Code signing embedded dylibs inside-out + Hardened Runtime app ==="
+echo "=== [6/6] Code signing embedded dylibs inside-out + Hardened Runtime app ==="
 for d in "$APP_BUNDLE/Contents/Frameworks/"*.dylib; do
   if [[ -L "$d" ]]; then continue; fi
   codesign --force --sign "$SIGN_IDENTITY" --timestamp=none "$d"

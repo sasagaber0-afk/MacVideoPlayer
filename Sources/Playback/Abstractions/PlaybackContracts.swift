@@ -7,9 +7,38 @@ public protocol VideoRenderHost: AnyObject {
     var hostView: NSView { get }
 }
 
+public struct InitialPlaybackConfig: Sendable, Equatable {
+    public var playbackRate: Double
+    public var isPitchPreserved: Bool
+    public var volume: Double?
+
+    public init(playbackRate: Double = 1.0, isPitchPreserved: Bool = true, volume: Double? = nil) {
+        self.playbackRate = playbackRate
+        self.isPitchPreserved = isPitchPreserved
+        self.volume = volume
+    }
+}
+
 public protocol PlaybackEngine: Sendable {
     var engineIdentifier: String { get }
     func makeSession() async throws -> any PlaybackSession
+    func makeSession(initialConfig: InitialPlaybackConfig) async throws -> any PlaybackSession
+}
+
+public extension PlaybackEngine {
+    func makeSession(initialConfig: InitialPlaybackConfig) async throws -> any PlaybackSession {
+        let session = try await makeSession()
+        if initialConfig.playbackRate != 1.0 {
+            try? await session.setPlaybackRate(initialConfig.playbackRate)
+        }
+        if !initialConfig.isPitchPreserved {
+            try? await session.setPitchPreservation(initialConfig.isPitchPreserved)
+        }
+        if let vol = initialConfig.volume {
+            try? await session.setVolume(vol)
+        }
+        return session
+    }
 }
 
 public protocol PlaybackSession: AnyObject, Sendable {
