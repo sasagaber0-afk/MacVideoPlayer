@@ -8,7 +8,194 @@ public enum VideoStudioTab: String, CaseIterable, Identifiable {
     case image = "Image"
     case presets = "Presets"
 
+    public var compactTitle: String {
+        switch self {
+        case .zoomPan: "Zoom"
+        case .transform: "Transform"
+        case .image: "Image"
+        case .presets: "Presets"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .zoomPan: "magnifyingglass"
+        case .transform: "crop.rotate"
+        case .image: "slider.horizontal.3"
+        case .presets: "sparkles.rectangle.stack"
+        }
+    }
+
     public var id: String { rawValue }
+}
+
+private struct VideoStudioZoomPanTabView: View {
+    @ObservedObject var viewModel: PlayerViewModel
+    @ObservedObject var transformDisplay: VideoTransformDisplayModel
+
+    var body: some View {
+        let zoom = transformDisplay.zoom
+        let pan = transformDisplay.pan
+        let canPan = zoom.scale > 1.001 || zoom.mode == .fill || zoom.mode == .original || zoom.mode == .fitToWidth || zoom.mode == .fitToHeight
+
+        VStack(alignment: .leading, spacing: MVPDesignTokens.Spacing.md) {
+            VStack(alignment: .leading, spacing: MVPDesignTokens.Spacing.sm) {
+                HStack {
+                    Text("Zoom")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(zoom.percentageLabel)
+                        .font(.callout.monospacedDigit().weight(.semibold))
+                        .accessibilityIdentifier("videoStudio.zoomPercentage")
+                }
+
+                HStack(spacing: 8) {
+                    Button {
+                        viewModel.zoomOut()
+                    } label: {
+                        Image(systemName: "minus.magnifyingglass")
+                    }
+                    .controlSize(.small)
+                    .disabled(zoom.scale <= ZoomState.minScale + 0.005)
+                    .accessibilityIdentifier("videoStudio.zoomOutButton")
+                    .accessibilityLabel("Zoom Out")
+
+                    Slider(
+                        value: Binding(
+                            get: { zoom.scale },
+                            set: { viewModel.setInteractiveZoomScale($0) }
+                        ),
+                        in: ZoomState.minScale...ZoomState.maxScale,
+                        step: 0.05,
+                        onEditingChanged: { editing in
+                            if !editing {
+                                viewModel.endInteractiveVideoTransformGesture()
+                            }
+                        }
+                    )
+                    .accessibilityIdentifier("videoStudio.zoomSlider")
+                    .accessibilityLabel("Zoom Scale")
+
+                    Button {
+                        viewModel.zoomIn()
+                    } label: {
+                        Image(systemName: "plus.magnifyingglass")
+                    }
+                    .controlSize(.small)
+                    .disabled(zoom.scale >= ZoomState.maxScale - 0.005)
+                    .accessibilityIdentifier("videoStudio.zoomInButton")
+                    .accessibilityLabel("Zoom In")
+                }
+
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                    zoomModeButton(.fit, label: "Fit", id: "videoStudio.zoomFit")
+                    zoomModeButton(.fill, label: "Fill", id: "videoStudio.zoomFill")
+                    zoomModeButton(.original, label: "100%", id: "videoStudio.zoomOriginal")
+                    zoomModeButton(.fitToWidth, label: "Fit W", id: "videoStudio.zoomFitWidth")
+                    zoomModeButton(.fitToHeight, label: "Fit H", id: "videoStudio.zoomFitHeight")
+                    Button {
+                        viewModel.resetZoomAndPan()
+                    } label: {
+                        Text("Reset")
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help(viewModel.shortcutTooltip("Reset Zoom & Pan", for: .resetZoomAndPan))
+                    .accessibilityIdentifier("videoStudio.resetZoomButton")
+                }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: MVPDesignTokens.Spacing.sm) {
+                HStack {
+                    Text("Pan Position")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Center") {
+                        viewModel.resetPan()
+                    }
+                    .font(.caption)
+                    .buttonStyle(.link)
+                    .disabled(pan.isCentered)
+                    .accessibilityIdentifier("videoStudio.resetPanButton")
+                }
+
+                let panBound = max(0.05, ZoomPanGeometry.maxPan(forScale: zoom.scale, mode: zoom.mode))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text(String(format: "Horizontal: %+.2f", pan.x))
+                            .font(.caption.monospacedDigit())
+                        Spacer()
+                        Button("Reset") { viewModel.setPan(PanState(x: 0, y: pan.y)) }
+                            .font(.caption2)
+                            .buttonStyle(.link)
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { pan.x },
+                            set: { viewModel.setInteractivePan(PanState(x: $0, y: pan.y)) }
+                        ),
+                        in: -panBound...panBound,
+                        step: 0.01,
+                        onEditingChanged: { editing in
+                            if !editing { viewModel.endInteractiveVideoTransformGesture() }
+                        }
+                    )
+                }
+                .disabled(!canPan)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text(String(format: "Vertical: %+.2f", pan.y))
+                            .font(.caption.monospacedDigit())
+                        Spacer()
+                        Button("Reset") { viewModel.setPan(PanState(x: pan.x, y: 0)) }
+                            .font(.caption2)
+                            .buttonStyle(.link)
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { pan.y },
+                            set: { viewModel.setInteractivePan(PanState(x: pan.x, y: $0)) }
+                        ),
+                        in: -panBound...panBound,
+                        step: 0.01,
+                        onEditingChanged: { editing in
+                            if !editing { viewModel.endInteractiveVideoTransformGesture() }
+                        }
+                    )
+                }
+                .disabled(!canPan)
+
+                Text(canPan ? "Two-finger scroll or drag on the video canvas to pan; pinch to zoom." : "Zoom in above 100% or choose Fill / 100% to pan.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func zoomModeButton(_ mode: ZoomPresetMode, label: String, id: String) -> some View {
+        let isActive = transformDisplay.zoom.mode == mode
+        return Button {
+            viewModel.setZoomMode(mode)
+        } label: {
+            Text(label)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(isActive ? .accentColor : .secondary.opacity(0.25))
+        .controlSize(.small)
+        .accessibilityIdentifier(id)
+    }
 }
 
 public struct VideoStudioView: View {
@@ -32,36 +219,44 @@ public struct VideoStudioView: View {
 
     public var body: some View {
         let selectedTab = selectedTabBinding.wrappedValue
+        let tabItems = VideoStudioTab.allCases.map { tab in
+            NativePanelTabItem(
+                tab: tab,
+                title: tab.rawValue,
+                compactTitle: tab.compactTitle,
+                systemImage: tab.systemImage,
+                accessibilityID: "videoStudio.tab.\(tab.id)"
+            )
+        }
         VStack(spacing: 0) {
             header
             Divider()
-            Picker("", selection: selectedTabBinding) {
-                ForEach(VideoStudioTab.allCases) { tab in
-                    Text(tab.rawValue).tag(tab)
-                }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, MVPDesignTokens.Spacing.md)
-            .padding(.vertical, MVPDesignTokens.Spacing.sm)
-            .accessibilityIdentifier("videoStudio.tabPicker")
+            NativePanelTabBar(items: tabItems, selection: selectedTabBinding, panelWidth: 344)
+                .padding(.horizontal, MVPDesignTokens.Spacing.md)
+                .padding(.vertical, MVPDesignTokens.Spacing.sm)
+                .accessibilityIdentifier("videoStudio.tabPicker")
 
             ScrollView {
                 VStack(alignment: .leading, spacing: MVPDesignTokens.Spacing.md) {
                     switch selectedTab {
-                    case .zoomPan: zoomPanTab
+                    case .zoomPan:
+                        VideoStudioZoomPanTabView(viewModel: viewModel, transformDisplay: viewModel.videoTransformDisplay)
                     case .transform: transformTab
                     case .image: imageTab
                     case .presets: presetsTab
                     }
                 }
                 .padding(MVPDesignTokens.Spacing.md)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             Divider()
             footer
         }
-        .frame(width: 340)
+        .frame(width: 344)
+        .frame(maxHeight: .infinity)
         .background(.regularMaterial)
+        .clipped()
         .accessibilityIdentifier("player.videoStudio")
     }
 
@@ -93,141 +288,6 @@ public struct VideoStudioView: View {
         }
         .padding(.horizontal, MVPDesignTokens.Spacing.md)
         .padding(.vertical, MVPDesignTokens.Spacing.sm + 2)
-    }
-
-    // MARK: - Zoom & Pan
-
-    private var zoomPanTab: some View {
-        let zoom = viewModel.videoStudioState.transform.zoom
-        let pan = viewModel.videoStudioState.transform.pan
-        let canPan = zoom.scale > 1.001 || zoom.mode == .fill || zoom.mode == .original || zoom.mode == .fitToWidth || zoom.mode == .fitToHeight
-
-        return VStack(alignment: .leading, spacing: MVPDesignTokens.Spacing.md) {
-            // Live Zoom Controls
-            VStack(alignment: .leading, spacing: MVPDesignTokens.Spacing.sm) {
-                HStack {
-                    Text("Zoom")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text(zoom.percentageLabel)
-                        .font(.callout.monospacedDigit().weight(.semibold))
-                        .accessibilityIdentifier("videoStudio.zoomPercentage")
-                }
-
-                HStack(spacing: 8) {
-                    Button {
-                        viewModel.zoomOut()
-                    } label: {
-                        Image(systemName: "minus.magnifyingglass")
-                    }
-                    .controlSize(.small)
-                    .disabled(zoom.scale <= ZoomState.minScale + 0.005)
-                    .accessibilityIdentifier("videoStudio.zoomOutButton")
-                    .accessibilityLabel("Zoom Out")
-
-                    Slider(
-                        value: Binding(
-                            get: { zoom.scale },
-                            set: { viewModel.setZoomScale($0) }
-                        ),
-                        in: ZoomState.minScale...ZoomState.maxScale,
-                        step: 0.05
-                    )
-                    .accessibilityIdentifier("videoStudio.zoomSlider")
-                    .accessibilityLabel("Zoom Scale")
-
-                    Button {
-                        viewModel.zoomIn()
-                    } label: {
-                        Image(systemName: "plus.magnifyingglass")
-                    }
-                    .controlSize(.small)
-                    .disabled(zoom.scale >= ZoomState.maxScale - 0.005)
-                    .accessibilityIdentifier("videoStudio.zoomInButton")
-                    .accessibilityLabel("Zoom In")
-                }
-
-                // Quick Zoom Mode Presets
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
-                    zoomModeButton(.fit, label: "Fit", id: "videoStudio.zoomFit")
-                    zoomModeButton(.fill, label: "Fill", id: "videoStudio.zoomFill")
-                    zoomModeButton(.original, label: "100%", id: "videoStudio.zoomOriginal")
-                    zoomModeButton(.fitToWidth, label: "Fit Width", id: "videoStudio.zoomFitWidth")
-                    zoomModeButton(.fitToHeight, label: "Fit Height", id: "videoStudio.zoomFitHeight")
-                    Button("Reset") {
-                        viewModel.resetZoomAndPan()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .accessibilityIdentifier("videoStudio.resetZoomButton")
-                }
-            }
-
-            Divider()
-
-            // Pan Controls
-            VStack(alignment: .leading, spacing: MVPDesignTokens.Spacing.sm) {
-                HStack {
-                    Text("Pan Position")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Center") {
-                        viewModel.resetPan()
-                    }
-                    .font(.caption)
-                    .buttonStyle(.link)
-                    .disabled(pan.isCentered)
-                    .accessibilityIdentifier("videoStudio.resetPanButton")
-                }
-
-                let panBound = max(0.05, ZoomPanGeometry.maxPan(forScale: zoom.scale, mode: zoom.mode))
-
-                sliderRow(
-                    label: String(format: "Horizontal: %+.2f", pan.x),
-                    value: Binding(
-                        get: { pan.x },
-                        set: { viewModel.setPan(PanState(x: $0, y: pan.y)) }
-                    ),
-                    range: -panBound...panBound,
-                    step: 0.01,
-                    onReset: { viewModel.setPan(PanState(x: 0, y: pan.y)) }
-                )
-                .disabled(!canPan)
-
-                sliderRow(
-                    label: String(format: "Vertical: %+.2f", pan.y),
-                    value: Binding(
-                        get: { pan.y },
-                        set: { viewModel.setPan(PanState(x: pan.x, y: $0)) }
-                    ),
-                    range: -panBound...panBound,
-                    step: 0.01,
-                    onReset: { viewModel.setPan(PanState(x: pan.x, y: 0)) }
-                )
-                .disabled(!canPan)
-
-                Text(canPan ? "Drag directly on the video canvas or pinch to zoom & pan." : "Zoom in above 100% or choose Fill / 100% Original to pan.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private func zoomModeButton(_ mode: ZoomPresetMode, label: String, id: String) -> some View {
-        let isActive = viewModel.videoStudioState.transform.zoom.mode == mode
-        return Button {
-            viewModel.setZoomMode(mode)
-        } label: {
-            Text(label)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.borderedProminent)
-        .tint(isActive ? .accentColor : .secondary.opacity(0.25))
-        .controlSize(.small)
-        .accessibilityIdentifier(id)
     }
 
     // MARK: - Transform (Aspect Ratio, Crop, Rotation, Flip)

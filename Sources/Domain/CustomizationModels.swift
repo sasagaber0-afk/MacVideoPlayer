@@ -164,72 +164,418 @@ public struct PlaybackProfileRecord: Identifiable, Codable, Sendable, Equatable,
     ]
 }
 
-public enum ShortcutAction: String, Codable, Sendable, CaseIterable, Identifiable {
-    case playPause
-    case seekBackward
-    case seekForward
-    case toggleMute
-    case toggleFullscreen
-    case toggleStudyMode
-    case toggleLibrary
-    case toggleMiniPlayer
-    case openNetworkStream
-    case skipIntroOutro
+public enum ShortcutCategory: String, Codable, Sendable, CaseIterable, Identifiable {
+    case playback = "Playback"
+    case study = "Study"
+    case timeline = "Timeline"
+    case video = "Video"
+    case audio = "Audio"
+    case subtitles = "Subtitles"
+    case library = "Library"
+    case window = "Window"
+
+    public var id: String { rawValue }
+    public var displayTitle: String { rawValue }
+
+    public var systemImage: String {
+        switch self {
+        case .playback: "play.circle"
+        case .study: "books.vertical"
+        case .timeline: "timeline.selection"
+        case .video: "slider.horizontal.3"
+        case .audio: "waveform"
+        case .subtitles: "captions.bubble"
+        case .library: "film.stack"
+        case .window: "macwindow"
+        }
+    }
+}
+
+public enum TrackpadGestureMode: String, Codable, Sendable, CaseIterable, Identifiable {
+    case directManipulation
+    case scrollToZoom
 
     public var id: String { rawValue }
 
     public var displayTitle: String {
         switch self {
+        case .directManipulation: "Direct Manipulation (Scroll Pans, Pinch Zooms)"
+        case .scrollToZoom: "Scroll to Zoom (Vertical Scroll Zooms, Horizontal Pans)"
+        }
+    }
+
+    public var summaryDescription: String {
+        switch self {
+        case .directManipulation:
+            "Two-finger scroll pans zoomed video in both axes; pinch zooms continuously."
+        case .scrollToZoom:
+            "Two-finger vertical scroll zooms continuously, horizontal scroll pans, and Option+scroll or drag pans vertically."
+        }
+    }
+}
+
+public struct FloatingToolboxLayout: Codable, Sendable, Equatable {
+    public static let defaultWidth: Double = 740
+    public static let minWidth: Double = 340
+    public static let maxWidth: Double = 980
+    public static let `default` = FloatingToolboxLayout()
+
+    public var normalizedCenterX: Double
+    public var normalizedCenterY: Double
+    public var width: Double
+    public var isDocked: Bool
+    public var isLocked: Bool
+
+    public init(
+        normalizedCenterX: Double = 0.5,
+        normalizedCenterY: Double = 0.90,
+        width: Double = FloatingToolboxLayout.defaultWidth,
+        isDocked: Bool = true,
+        isLocked: Bool = false
+    ) {
+        self.normalizedCenterX = Self.clampNormalized(normalizedCenterX, fallback: 0.5)
+        self.normalizedCenterY = Self.clampNormalized(normalizedCenterY, fallback: 0.90)
+        self.width = Self.clampWidth(width)
+        self.isDocked = isDocked
+        self.isLocked = isLocked
+    }
+
+    public static func clampNormalized(_ value: Double, fallback: Double = 0.5) -> Double {
+        guard value.isFinite else { return fallback }
+        return max(0.05, min(0.95, value))
+    }
+
+    public static func clampWidth(_ value: Double) -> Double {
+        guard value.isFinite else { return defaultWidth }
+        return max(minWidth, min(maxWidth, value))
+    }
+
+    public static func clampedCenter(
+        for layout: FloatingToolboxLayout,
+        toolboxSize: CGSize,
+        in canvasSize: CGSize,
+        safeInset: CGFloat = 14
+    ) -> CGPoint {
+        let w = max(1, canvasSize.width)
+        let h = max(1, canvasSize.height)
+        let halfW = min(w * 0.5 - safeInset, toolboxSize.width * 0.5)
+        let halfH = min(h * 0.5 - safeInset, toolboxSize.height * 0.5)
+        let minX = max(safeInset + halfW, safeInset)
+        let maxX = max(minX, w - safeInset - halfW)
+        let minY = max(safeInset + halfH, safeInset)
+        let maxY = max(minY, h - safeInset - halfH)
+        let rawX = layout.isDocked ? w * 0.5 : CGFloat(layout.normalizedCenterX) * w
+        let rawY = layout.isDocked ? (h - safeInset - halfH) : CGFloat(layout.normalizedCenterY) * h
+        return CGPoint(
+            x: max(minX, min(maxX, rawX)),
+            y: max(minY, min(maxY, rawY))
+        )
+    }
+}
+
+public enum ShortcutAction: String, Codable, Sendable, CaseIterable, Identifiable {
+    // Playback (preserve all existing RC6 rawValues!)
+    case playPause
+    case stopPlayback
+    case seekBackward
+    case seekForward
+    case seekBackwardLong
+    case seekForwardLong
+    case previousMedia
+    case nextMedia
+    case stepFrameBackward
+    case stepFrameForward
+    case volumeUp
+    case volumeDown
+    case toggleMute
+    case speedIncrease
+    case speedDecrease
+    case speedReset
+    case cycleABLoop
+    case clearABLoop
+    case skipIntroOutro
+
+    // Study
+    case toggleStudyMode
+    case showStudyNotes
+    case showStudyTranscript
+    case showStudyBookmarks
+    case showStudyChapters
+    case showStudyQuestionsCards
+    case showStudyReviewQueue
+    case quickBookmark
+    case newTimestampedNote
+    case addUserChapter
+    case addQuestionMarker
+    case createFlashcard
+    case repeatTranscriptSegment
+    case openBlindReview
+    case toggleStudyTimer
+    case importTranscript
+
+    // Timeline
+    case previousTimelineMarker
+    case nextTimelineMarker
+    case timelineZoomIn
+    case timelineZoomOut
+    case resetTimelineZoom
+
+    // Video
+    case zoomIn
+    case zoomOut
+    case panLeft
+    case panRight
+    case panUp
+    case panDown
+    case resetZoomAndPan
+    case fitToWindow
+    case toggleFillWindow
+    case zoomOriginal100
+    case rotateClockwise
+    case toggleVideoStudio
+    case captureScreenshot
+
+    // Audio
+    case toggleAudioStudio
+
+    // Subtitles
+    case toggleSubtitles
+    case toggleSubtitleStudio
+    case loadExternalSubtitle
+
+    // Library
+    case toggleLibrary
+    case openNetworkStream
+    case toggleQueue
+
+    // Window & Navigation
+    case toggleTheaterMode
+    case toggleMinimalMode
+    case toggleSidebarInspector
+    case restoreStandardLayout
+    case toggleFullscreen
+    case toggleMiniPlayer
+    case toggleControlsVisibility
+    case resetToolboxPosition
+    case toggleShortcutsGuide
+
+    public var id: String { rawValue }
+
+    public var category: ShortcutCategory {
+        switch self {
+        case .playPause, .stopPlayback, .seekBackward, .seekForward, .seekBackwardLong, .seekForwardLong,
+             .previousMedia, .nextMedia, .stepFrameBackward, .stepFrameForward, .volumeUp, .volumeDown,
+             .toggleMute, .speedIncrease, .speedDecrease, .speedReset, .cycleABLoop, .clearABLoop, .skipIntroOutro:
+            return .playback
+        case .toggleStudyMode, .showStudyNotes, .showStudyTranscript, .showStudyBookmarks, .showStudyChapters,
+             .showStudyQuestionsCards, .showStudyReviewQueue, .quickBookmark, .newTimestampedNote, .addUserChapter,
+             .addQuestionMarker, .createFlashcard, .repeatTranscriptSegment, .openBlindReview, .toggleStudyTimer,
+             .importTranscript:
+            return .study
+        case .previousTimelineMarker, .nextTimelineMarker, .timelineZoomIn, .timelineZoomOut, .resetTimelineZoom:
+            return .timeline
+        case .zoomIn, .zoomOut, .panLeft, .panRight, .panUp, .panDown, .resetZoomAndPan, .fitToWindow,
+             .toggleFillWindow, .zoomOriginal100, .rotateClockwise, .toggleVideoStudio, .captureScreenshot:
+            return .video
+        case .toggleAudioStudio:
+            return .audio
+        case .toggleSubtitles, .toggleSubtitleStudio, .loadExternalSubtitle:
+            return .subtitles
+        case .toggleLibrary, .openNetworkStream, .toggleQueue:
+            return .library
+        case .toggleTheaterMode, .toggleMinimalMode, .toggleSidebarInspector, .restoreStandardLayout,
+             .toggleFullscreen, .toggleMiniPlayer, .toggleControlsVisibility, .resetToolboxPosition, .toggleShortcutsGuide:
+            return .window
+        }
+    }
+
+    public var displayTitle: String {
+        switch self {
         case .playPause: "Play / Pause"
+        case .stopPlayback: "Stop Playback"
         case .seekBackward: "Seek Backward"
         case .seekForward: "Seek Forward"
+        case .seekBackwardLong: "Seek Backward (Long)"
+        case .seekForwardLong: "Seek Forward (Long)"
+        case .previousMedia: "Previous Media"
+        case .nextMedia: "Next Media"
+        case .stepFrameBackward: "Previous Frame"
+        case .stepFrameForward: "Next Frame"
+        case .volumeUp: "Volume Up"
+        case .volumeDown: "Volume Down"
         case .toggleMute: "Mute / Unmute"
-        case .toggleFullscreen: "Toggle Fullscreen"
-        case .toggleStudyMode: "Toggle Study Mode"
-        case .toggleLibrary: "Open Media Library"
-        case .toggleMiniPlayer: "Mini Player"
-        case .openNetworkStream: "Open Network Stream"
+        case .speedIncrease: "Increase Speed (+0.05×)"
+        case .speedDecrease: "Decrease Speed (−0.05×)"
+        case .speedReset: "Reset Speed (1.0×)"
+        case .cycleABLoop: "Cycle A–B Loop"
+        case .clearABLoop: "Clear A–B Loop"
         case .skipIntroOutro: "Skip Intro / Outro"
+        case .toggleStudyMode: "Toggle Study Workspace"
+        case .showStudyNotes: "Show Study Notes"
+        case .showStudyTranscript: "Show Transcript"
+        case .showStudyBookmarks: "Show Bookmarks"
+        case .showStudyChapters: "Show Chapters"
+        case .showStudyQuestionsCards: "Show Questions & Cards"
+        case .showStudyReviewQueue: "Show Review Queue"
+        case .quickBookmark: "Quick Bookmark"
+        case .newTimestampedNote: "New Timestamped Note"
+        case .addUserChapter: "Add User Chapter"
+        case .addQuestionMarker: "Add Question Marker"
+        case .createFlashcard: "Create Manual Flashcard"
+        case .repeatTranscriptSegment: "Repeat Selected Transcript Segment"
+        case .openBlindReview: "Open Blind Review"
+        case .toggleStudyTimer: "Start / Pause Study Timer"
+        case .importTranscript: "Import Transcript…"
+        case .previousTimelineMarker: "Previous Timeline Marker"
+        case .nextTimelineMarker: "Next Timeline Marker"
+        case .timelineZoomIn: "Timeline Zoom In"
+        case .timelineZoomOut: "Timeline Zoom Out"
+        case .resetTimelineZoom: "Reset Timeline Zoom"
+        case .zoomIn: "Zoom In"
+        case .zoomOut: "Zoom Out"
+        case .panLeft: "Pan Left"
+        case .panRight: "Pan Right"
+        case .panUp: "Pan Up"
+        case .panDown: "Pan Down"
+        case .resetZoomAndPan: "Reset Zoom & Pan"
+        case .fitToWindow: "Fit to Window"
+        case .toggleFillWindow: "Fill Window"
+        case .zoomOriginal100: "100% Original Size"
+        case .rotateClockwise: "Rotate 90° Clockwise"
+        case .toggleVideoStudio: "Toggle Video Studio"
+        case .captureScreenshot: "Capture Screenshot"
+        case .toggleAudioStudio: "Toggle Audio Studio"
+        case .toggleSubtitles: "Toggle Subtitles"
+        case .toggleSubtitleStudio: "Toggle Subtitle Studio"
+        case .loadExternalSubtitle: "Load External Subtitle…"
+        case .toggleLibrary: "Open Media Library"
+        case .openNetworkStream: "Open Network Stream…"
+        case .toggleQueue: "Toggle Up Next Queue"
+        case .toggleTheaterMode: "Toggle Theater Mode"
+        case .toggleMinimalMode: "Toggle Minimal Mode"
+        case .toggleSidebarInspector: "Toggle Sidebar / Inspector"
+        case .restoreStandardLayout: "Restore Standard Layout"
+        case .toggleFullscreen: "Toggle Fullscreen"
+        case .toggleMiniPlayer: "Mini Player"
+        case .toggleControlsVisibility: "Show / Hide Playback Controls"
+        case .resetToolboxPosition: "Reset Floating Toolbox Position"
+        case .toggleShortcutsGuide: "Show / Hide Shortcuts Guide"
         }
     }
 
     public var defaultBinding: CustomShortcutBinding {
         switch self {
         case .playPause: CustomShortcutBinding(key: "Space", modifiers: [])
+        case .stopPlayback: CustomShortcutBinding(key: ".", modifiers: ["command"])
         case .seekBackward: CustomShortcutBinding(key: "Left", modifiers: [])
         case .seekForward: CustomShortcutBinding(key: "Right", modifiers: [])
+        case .seekBackwardLong: CustomShortcutBinding(key: "Left", modifiers: ["shift"])
+        case .seekForwardLong: CustomShortcutBinding(key: "Right", modifiers: ["shift"])
+        case .previousMedia: CustomShortcutBinding(key: "Left", modifiers: ["option", "command"])
+        case .nextMedia: CustomShortcutBinding(key: "Right", modifiers: ["option", "command"])
+        case .stepFrameBackward: CustomShortcutBinding(key: ",", modifiers: [])
+        case .stepFrameForward: CustomShortcutBinding(key: ".", modifiers: [])
+        case .volumeUp: CustomShortcutBinding(key: "Up", modifiers: [])
+        case .volumeDown: CustomShortcutBinding(key: "Down", modifiers: [])
         case .toggleMute: CustomShortcutBinding(key: "m", modifiers: [])
-        case .toggleFullscreen: CustomShortcutBinding(key: "f", modifiers: [])
-        case .toggleStudyMode: CustomShortcutBinding(key: "k", modifiers: ["option", "command"])
-        case .toggleLibrary: CustomShortcutBinding(key: "l", modifiers: ["command"])
-        case .toggleMiniPlayer: CustomShortcutBinding(key: "m", modifiers: ["control", "command"])
-        case .openNetworkStream: CustomShortcutBinding(key: "u", modifiers: ["command"])
+        case .speedIncrease: CustomShortcutBinding(key: "]", modifiers: [])
+        case .speedDecrease: CustomShortcutBinding(key: "[", modifiers: [])
+        case .speedReset: CustomShortcutBinding(key: "\\", modifiers: [])
+        case .cycleABLoop: CustomShortcutBinding(key: "l", modifiers: [])
+        case .clearABLoop: CustomShortcutBinding(key: "l", modifiers: ["shift"])
         case .skipIntroOutro: CustomShortcutBinding(key: "i", modifiers: ["option"])
+        case .toggleStudyMode: CustomShortcutBinding(key: "k", modifiers: ["option", "command"])
+        case .showStudyNotes: CustomShortcutBinding(key: "1", modifiers: ["control"])
+        case .showStudyTranscript: CustomShortcutBinding(key: "2", modifiers: ["control"])
+        case .showStudyBookmarks: CustomShortcutBinding(key: "3", modifiers: ["control"])
+        case .showStudyChapters: CustomShortcutBinding(key: "4", modifiers: ["control"])
+        case .showStudyQuestionsCards: CustomShortcutBinding(key: "5", modifiers: ["control"])
+        case .showStudyReviewQueue: CustomShortcutBinding(key: "6", modifiers: ["control"])
+        case .quickBookmark: CustomShortcutBinding(key: "b", modifiers: ["command"])
+        case .newTimestampedNote: CustomShortcutBinding(key: "n", modifiers: ["option", "command"])
+        case .addUserChapter: CustomShortcutBinding(key: "c", modifiers: ["option", "command"])
+        case .addQuestionMarker: CustomShortcutBinding(key: "j", modifiers: ["option", "command"])
+        case .createFlashcard: CustomShortcutBinding(key: "f", modifiers: ["option", "command"])
+        case .repeatTranscriptSegment: CustomShortcutBinding(key: "r", modifiers: ["option"])
+        case .openBlindReview: CustomShortcutBinding(key: "b", modifiers: ["option", "command"])
+        case .toggleStudyTimer: CustomShortcutBinding(key: "p", modifiers: ["option", "command"])
+        case .importTranscript: CustomShortcutBinding(key: "t", modifiers: ["shift", "option", "command"])
+        case .previousTimelineMarker: CustomShortcutBinding(key: "[", modifiers: ["option"])
+        case .nextTimelineMarker: CustomShortcutBinding(key: "]", modifiers: ["option"])
+        case .timelineZoomIn: CustomShortcutBinding(key: "=", modifiers: ["shift"])
+        case .timelineZoomOut: CustomShortcutBinding(key: "-", modifiers: ["shift"])
+        case .resetTimelineZoom: CustomShortcutBinding(key: "0", modifiers: ["shift"])
+        case .zoomIn: CustomShortcutBinding(key: "=", modifiers: ["command"])
+        case .zoomOut: CustomShortcutBinding(key: "-", modifiers: ["command"])
+        case .panLeft: CustomShortcutBinding(key: "Left", modifiers: ["control", "option"])
+        case .panRight: CustomShortcutBinding(key: "Right", modifiers: ["control", "option"])
+        case .panUp: CustomShortcutBinding(key: "Up", modifiers: ["control", "option"])
+        case .panDown: CustomShortcutBinding(key: "Down", modifiers: ["control", "option"])
+        case .resetZoomAndPan: CustomShortcutBinding(key: "0", modifiers: ["command"])
+        case .fitToWindow: CustomShortcutBinding(key: "1", modifiers: ["option", "command"])
+        case .toggleFillWindow: CustomShortcutBinding(key: "2", modifiers: ["option", "command"])
+        case .zoomOriginal100: CustomShortcutBinding(key: "3", modifiers: ["option", "command"])
+        case .rotateClockwise: CustomShortcutBinding(key: "r", modifiers: ["option", "command"])
+        case .toggleVideoStudio: CustomShortcutBinding(key: "v", modifiers: ["option", "command"])
+        case .captureScreenshot: CustomShortcutBinding(key: "s", modifiers: ["shift", "command"])
+        case .toggleAudioStudio: CustomShortcutBinding(key: "a", modifiers: ["option", "command"])
+        case .toggleSubtitles: CustomShortcutBinding(key: "s", modifiers: [])
+        case .toggleSubtitleStudio: CustomShortcutBinding(key: "s", modifiers: ["option", "command"])
+        case .loadExternalSubtitle: CustomShortcutBinding(key: "o", modifiers: ["option", "command"])
+        case .toggleLibrary: CustomShortcutBinding(key: "l", modifiers: ["command"])
+        case .openNetworkStream: CustomShortcutBinding(key: "u", modifiers: ["command"])
+        case .toggleQueue: CustomShortcutBinding(key: "q", modifiers: ["option", "command"])
+        case .toggleTheaterMode: CustomShortcutBinding(key: "t", modifiers: ["option", "command"])
+        case .toggleMinimalMode: CustomShortcutBinding(key: "m", modifiers: ["option", "command"])
+        case .toggleSidebarInspector: CustomShortcutBinding(key: "i", modifiers: ["option", "command"])
+        case .restoreStandardLayout: CustomShortcutBinding(key: "0", modifiers: ["shift", "option", "command"])
+        case .toggleFullscreen: CustomShortcutBinding(key: "f", modifiers: [])
+        case .toggleMiniPlayer: CustomShortcutBinding(key: "m", modifiers: ["control", "command"])
+        case .toggleControlsVisibility: CustomShortcutBinding(key: "h", modifiers: [])
+        case .resetToolboxPosition: CustomShortcutBinding(key: "0", modifiers: ["option", "command"])
+        case .toggleShortcutsGuide: CustomShortcutBinding(key: "/", modifiers: ["command"])
         }
     }
 }
 
 public struct CustomShortcutBinding: Codable, Sendable, Equatable, Hashable {
+    public static let unassigned = CustomShortcutBinding(key: "", modifiers: [])
+
     public var key: String
     public var modifiers: [String]
 
     public init(key: String, modifiers: [String] = []) {
         self.key = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.modifiers = modifiers.map { $0.lowercased() }.sorted()
+        self.modifiers = Array(Set(modifiers.map { $0.lowercased() })).sorted()
+    }
+
+    public var isUnassigned: Bool {
+        key.isEmpty
     }
 
     public var normalizedSignature: String {
+        guard !key.isEmpty else { return "" }
         let mods = modifiers.joined(separator: "+")
         return "\(mods):\(key.lowercased())"
     }
 
     public var displayLabel: String {
+        guard !key.isEmpty else { return "Unassigned" }
         var prefix = ""
         if modifiers.contains("control") { prefix += "⌃" }
         if modifiers.contains("option") { prefix += "⌥" }
         if modifiers.contains("shift") { prefix += "⇧" }
         if modifiers.contains("command") { prefix += "⌘" }
-        return "\(prefix)\(key.uppercased())"
+        let keyLabel: String
+        switch key.lowercased() {
+        case "space": keyLabel = "Space"
+        case "left": keyLabel = "←"
+        case "right": keyLabel = "→"
+        case "up": keyLabel = "↑"
+        case "down": keyLabel = "↓"
+        default: keyLabel = key.uppercased()
+        }
+        return "\(prefix)\(keyLabel)"
     }
 }
 

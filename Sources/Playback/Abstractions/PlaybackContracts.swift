@@ -96,6 +96,9 @@ public protocol PlaybackSession: AnyObject, Sendable {
     func applySubtitleStyle(_ style: SubtitleStyle, generation: UInt64) async throws
     func setSecondarySubtitlePosition(_ percent: Int, generation: UInt64) async throws
     func applyVideoTransform(_ transform: VideoTransformState, canvasAspectRatio: Double?, generation: UInt64) async throws
+    func applyVideoTransform(_ transform: VideoTransformState, canvasAspectRatio: Double?, generation: UInt64, forceApply: Bool) async throws
+    func submitInteractiveVideoTransform(_ transform: VideoTransformState, canvasAspectRatio: Double?, generation: UInt64)
+    func cancelPendingInteractiveTransform()
     func applyVideoAdjustments(_ adjustments: VideoAdjustmentState, generation: UInt64) async throws
     func applyAudioProcessing(_ processing: AudioProcessingState, generation: UInt64) async throws
     func setAudioOutputDevice(_ deviceID: String, generation: UInt64) async throws
@@ -135,6 +138,16 @@ public extension PlaybackSession {
     func applyVideoTransform(_ transform: VideoTransformState, canvasAspectRatio: Double?, generation: UInt64) async throws {
         try await applyVideoTransform(transform, canvasAspectRatio: canvasAspectRatio)
     }
+    func applyVideoTransform(_ transform: VideoTransformState, canvasAspectRatio: Double?, generation: UInt64, forceApply: Bool) async throws {
+        try await applyVideoTransform(transform, canvasAspectRatio: canvasAspectRatio, generation: generation)
+    }
+    func submitInteractiveVideoTransform(_ transform: VideoTransformState, canvasAspectRatio: Double?, generation: UInt64) {
+        let copy = transform
+        Task { [weak self] in
+            try? await self?.applyVideoTransform(copy, canvasAspectRatio: canvasAspectRatio, generation: generation)
+        }
+    }
+    func cancelPendingInteractiveTransform() {}
     func applyVideoAdjustments(_ adjustments: VideoAdjustmentState, generation: UInt64) async throws {
         try await applyVideoAdjustments(adjustments)
     }

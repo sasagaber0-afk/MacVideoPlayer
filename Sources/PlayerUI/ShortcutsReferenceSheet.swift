@@ -1,3 +1,4 @@
+import AppKit
 import DesignSystem
 import Domain
 import SwiftUI
@@ -15,125 +16,242 @@ public struct ShortcutGroup: Identifiable, Sendable {
 }
 
 public enum Phase2ShortcutCatalog {
-    public static let groups: [ShortcutGroup] = [
-        ShortcutGroup(
-            title: "Transport & Navigation",
-            items: [
-                ShortcutItem(key: "Space", description: "Play / Pause"),
-                ShortcutItem(key: "⌘ .", description: "Stop Playback"),
-                ShortcutItem(key: "← / →", description: "Seek Backward / Forward (Short Interval)"),
-                ShortcutItem(key: "⇧ ← / ⇧ →", description: "Seek Backward / Forward (Long Interval)"),
-                ShortcutItem(key: ", / .", description: "Step Backward / Forward One Frame"),
-                ShortcutItem(key: "⌥⌘ ← / ⌥⌘ →", description: "Previous / Next Queue Item")
-            ]
-        ),
-        ShortcutGroup(
-            title: "Speed, Audio & Subtitles",
-            items: [
-                ShortcutItem(key: "[ / ]", description: "Decrease / Increase Speed (±0.05×)"),
-                ShortcutItem(key: "\\", description: "Reset Speed to 1.0×"),
-                ShortcutItem(key: "↑ / ↓", description: "Volume Up / Down"),
-                ShortcutItem(key: "M", description: "Mute / Unmute"),
-                ShortcutItem(key: "S", description: "Toggle Subtitles Visibility"),
-                ShortcutItem(key: "⌥⌘ O", description: "Load External Subtitle…")
-            ]
-        ),
-        ShortcutGroup(
-            title: "A–B Loop, Window & Tools",
-            items: [
-                ShortcutItem(key: "L", description: "Cycle A–B Loop (Set A → Set B → Clear)"),
-                ShortcutItem(key: "F  or  ⌃⌘ F", description: "Toggle Fullscreen"),
-                ShortcutItem(key: "⌥⌘ T", description: "Toggle Theater Mode"),
-                ShortcutItem(key: "⌥⌘ M", description: "Toggle Minimal Mode"),
-                ShortcutItem(key: "H", description: "Show / Hide Playback Controls"),
-                ShortcutItem(key: "⌥⌘ Q", description: "Toggle Up Next Queue"),
-                ShortcutItem(key: "⌥⌘ S", description: "Toggle Subtitle Studio"),
-                ShortcutItem(key: "⌥⌘ V", description: "Toggle Video Studio"),
-                ShortcutItem(key: "⌥⌘ A", description: "Toggle Audio Studio"),
-                ShortcutItem(key: "⌥⌘ K", description: "Toggle Study Mode"),
-                ShortcutItem(key: "⌘ = / ⌘ −", description: "Zoom In / Zoom Out"),
-                ShortcutItem(key: "⌘ 0", description: "Reset Zoom & Pan"),
-                ShortcutItem(key: "⌥⌘ 1 / ⌥⌘ 2", description: "Fit to Window / Fill Window"),
-                ShortcutItem(key: "⌥⌘ R", description: "Rotate Video 90° Clockwise"),
-                ShortcutItem(key: "⇧⌘ S", description: "Capture Video Screenshot"),
-                ShortcutItem(key: "Esc", description: "Exit Fullscreen / Overlay Mode")
-            ]
-        ),
-        ShortcutGroup(
-            title: "Study Mode & Active Recall",
-            items: [
-                ShortcutItem(key: "⌘ B", description: "Quick Bookmark at Current Time"),
-                ShortcutItem(key: "⌥⌘ N", description: "New Timestamped Note"),
-                ShortcutItem(key: "⌥⌘ C", description: "Add User Chapter"),
-                ShortcutItem(key: "⌥⌘ B", description: "Open Blind Review"),
-                ShortcutItem(key: "⌥⌘ P", description: "Start / Pause Study Timer")
-            ]
-        )
-    ]
+    public static var groups: [ShortcutGroup] {
+        var result = ShortcutCategory.allCases.compactMap { category -> ShortcutGroup? in
+            let actions = ShortcutAction.allCases.filter { $0.category == category }
+            guard !actions.isEmpty else { return nil }
+            var items = actions.map {
+                ShortcutItem(key: $0.defaultBinding.displayLabel, description: $0.displayTitle)
+            }
+            if category == .window {
+                items.append(ShortcutItem(key: "Esc", description: "Exit Fullscreen / Overlay Mode"))
+            }
+            return ShortcutGroup(title: category.displayTitle, items: items)
+        }
+        return result
+    }
 }
 
 public struct ShortcutsReferenceListView: View {
     public let customShortcuts: [ShortcutAction: CustomShortcutBinding]
+    @State private var searchQuery: String = ""
+    @State private var selectedCategory: ShortcutCategory?
 
     public init(customShortcuts: [ShortcutAction: CustomShortcutBinding] = [:]) {
         self.customShortcuts = customShortcuts
     }
 
+    private var filteredActions: [ShortcutAction] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return ShortcutAction.allCases.filter { action in
+            if let selectedCategory, action.category != selectedCategory {
+                return false
+            }
+            guard !q.isEmpty else { return true }
+            let binding = (customShortcuts[action] ?? action.defaultBinding).displayLabel.lowercased()
+            return action.displayTitle.lowercased().contains(q)
+                || action.category.displayTitle.lowercased().contains(q)
+                || binding.contains(q)
+        }
+    }
+
+    private var groupedActions: [(category: ShortcutCategory, actions: [ShortcutAction])] {
+        let list = filteredActions
+        return ShortcutCategory.allCases.compactMap { cat in
+            let matches = list.filter { $0.category == cat }
+            return matches.isEmpty ? nil : (cat, matches)
+        }
+    }
+
     public var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: MVPDesignTokens.Spacing.lg) {
-                if !customShortcuts.isEmpty {
-                    VStack(alignment: .leading, spacing: MVPDesignTokens.Spacing.sm) {
-                        Text("Custom Shortcuts")
-                            .font(MVPDesignTokens.Typography.section)
+        VStack(alignment: .leading, spacing: MVPDesignTokens.Spacing.sm) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                TextField("Search commands or keys…", text: $searchQuery)
+                    .textFieldStyle(.plain)
+                    .accessibilityIdentifier("shortcuts.searchField")
+                if !searchQuery.isEmpty {
+                    Button {
+                        searchQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
-                        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
-                            ForEach(ShortcutAction.allCases) { action in
-                                if let binding = customShortcuts[action] {
-                                    GridRow {
-                                        Text(binding.displayLabel)
-                                            .font(.caption.monospaced().weight(.semibold))
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 3)
-                                            .background(Color.accentColor.opacity(0.18), in: RoundedRectangle(cornerRadius: 6))
-                                            .gridColumnAlignment(.leading)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    categoryChip(title: "All", category: nil)
+                    ForEach(ShortcutCategory.allCases) { cat in
+                        categoryChip(title: cat.displayTitle, category: cat)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
 
-                                        Text(action.displayTitle)
-                                            .font(.callout)
-                                            .foregroundStyle(.secondary)
+            if groupedActions.isEmpty {
+                ContentUnavailableView {
+                    Label("No Matching Commands", systemImage: "keyboard")
+                } description: {
+                    Text("Try another search term or category filter.")
+                }
+                .frame(maxWidth: .infinity, minHeight: 180)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: MVPDesignTokens.Spacing.md) {
+                        ForEach(groupedActions, id: \.category.id) { group in
+                            VStack(alignment: .leading, spacing: 6) {
+                                Label(group.category.displayTitle, systemImage: group.category.systemImage)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+
+                                VStack(spacing: 4) {
+                                    ForEach(group.actions) { action in
+                                        let binding = customShortcuts[action] ?? action.defaultBinding
+                                        let isCustom = customShortcuts[action] != nil
+                                        HStack(spacing: 10) {
+                                            Text(action.displayTitle)
+                                                .font(.callout)
+                                                .lineLimit(1)
+                                            Spacer(minLength: 8)
+                                            Text(binding.displayLabel)
+                                                .font(.caption.monospaced().weight(.semibold))
+                                                .foregroundStyle(binding.isUnassigned ? .secondary : (isCustom ? Color.accentColor : .primary))
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 3)
+                                                .background(
+                                                    binding.isUnassigned
+                                                        ? Color.primary.opacity(0.04)
+                                                        : (isCustom ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.09)),
+                                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                )
+                                        }
+                                        .padding(.vertical, 2)
                                     }
                                 }
                             }
                         }
                     }
-                }
-
-                ForEach(Phase2ShortcutCatalog.groups) { group in
-                    VStack(alignment: .leading, spacing: MVPDesignTokens.Spacing.sm) {
-                        Text(group.title)
-                            .font(MVPDesignTokens.Typography.section)
-
-                        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
-                            ForEach(group.items) { item in
-                                GridRow {
-                                    Text(item.key)
-                                        .font(.caption.monospaced().weight(.semibold))
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3)
-                                        .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
-                                        .gridColumnAlignment(.leading)
-
-                                    Text(item.description)
-                                        .font(.callout)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 4)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private func categoryChip(title: String, category: ShortcutCategory?) -> some View {
+        let selected = selectedCategory == category
+        return Button {
+            selectedCategory = category
+        } label: {
+            Text(title)
+                .font(.caption.weight(selected ? .semibold : .regular))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(selected ? Color.accentColor.opacity(0.20) : Color.primary.opacity(0.06), in: Capsule())
+                .foregroundStyle(selected ? Color.accentColor : .primary)
+        }
+        .buttonStyle(.plain)
+    }
+
+    public static func formattedMarkdownTable(customShortcuts: [ShortcutAction: CustomShortcutBinding]) -> String {
+        var lines = ["# MacVideoPlayer Keyboard Shortcuts", ""]
+        for cat in ShortcutCategory.allCases {
+            let items = ShortcutAction.allCases.filter { $0.category == cat }
+            guard !items.isEmpty else { continue }
+            lines.append("## \(cat.displayTitle)")
+            for action in items {
+                let binding = customShortcuts[action] ?? action.defaultBinding
+                lines.append("- \(action.displayTitle): \(binding.displayLabel)")
+            }
+            lines.append("")
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+/// Non-blocking floating Keyboard Shortcuts Guide overlay that stays accessible during study without interrupting playback.
+public struct ShortcutsGuideOverlayView: View {
+    @ObservedObject public var viewModel: PlayerViewModel
+
+    public init(viewModel: PlayerViewModel) {
+        self.viewModel = viewModel
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: MVPDesignTokens.Spacing.sm) {
+            HStack(spacing: 8) {
+                Label("Keyboard Shortcuts", systemImage: "keyboard")
+                    .font(MVPDesignTokens.Typography.section)
+                Spacer()
+                Button {
+                    let text = ShortcutsReferenceListView.formattedMarkdownTable(customShortcuts: viewModel.preferences.customShortcuts)
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                    viewModel.showHUD(symbol: "doc.on.doc", text: "Copied Shortcuts Guide")
+                } label: {
+                    Label("Copy", systemImage: "doc.on.doc")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Copy all shortcuts to clipboard")
+                .accessibilityIdentifier("shortcuts.copyButton")
+
+                Button {
+                    NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+                } label: {
+                    Label("Customize…", systemImage: "slider.horizontal.3")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .accessibilityIdentifier("shortcuts.customizeButton")
+
+                Button {
+                    viewModel.isShortcutsPresented = false
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Close Shortcuts Guide (⌘/)")
+                .accessibilityIdentifier("shortcuts.closeButton")
+            }
+
+            Divider()
+
+            ShortcutsReferenceListView(customShortcuts: viewModel.preferences.customShortcuts)
+
+            Divider()
+
+            HStack {
+                Toggle(
+                    "Show shortcut hints in tooltips",
+                    isOn: Binding(
+                        get: { viewModel.preferences.showShortcutHintsInTooltips },
+                        set: { val in viewModel.updatePreferences { $0.showShortcutHintsInTooltips = val } }
+                    )
+                )
+                .font(.caption)
+                .accessibilityIdentifier("shortcuts.tooltipHintsToggle")
+                Spacer()
+                Text("Press ⌘/ or Esc to close")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(MVPDesignTokens.Spacing.lg)
+        .frame(width: 480, height: 460)
+        .mvpGlassSurface(in: RoundedRectangle(cornerRadius: MVPDesignTokens.Radius.lg, style: .continuous), interactive: false)
+        .shadow(color: .black.opacity(0.28), radius: 22, y: 10)
+        .accessibilityIdentifier("player.shortcutsGuide")
     }
 }
 
@@ -157,6 +275,6 @@ public struct ShortcutsReferenceSheet: View {
             ShortcutsReferenceListView(customShortcuts: customShortcuts)
         }
         .padding(MVPDesignTokens.Spacing.xl)
-        .frame(width: 500, height: 480)
+        .frame(width: 520, height: 500)
     }
 }

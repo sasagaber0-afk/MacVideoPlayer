@@ -6,8 +6,27 @@ import SwiftUI
 private enum SubtitleStudioTab: String, CaseIterable, Identifiable {
     case presets = "Presets"
     case typography = "Text"
-    case effects = "Outline & Bg"
-    case layout = "Layout & Dual"
+    case effects = "Style"
+    case layout = "Timing & Layout"
+
+    var compactTitle: String {
+        switch self {
+        case .presets: "Presets"
+        case .typography: "Text"
+        case .effects: "Style"
+        case .layout: "Layout"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .presets: "sparkles.rectangle.stack"
+        case .typography: "textformat"
+        case .effects: "shadow"
+        case .layout: "slider.vertical.3"
+        }
+    }
+
     var id: String { rawValue }
 }
 
@@ -32,17 +51,22 @@ public struct SubtitleStudioView: View {
     }
 
     public var body: some View {
+        let tabItems = SubtitleStudioTab.allCases.map { tab in
+            NativePanelTabItem(
+                tab: tab,
+                title: tab.rawValue,
+                compactTitle: tab.compactTitle,
+                systemImage: tab.systemImage,
+                accessibilityID: "subtitleStudio.tab.\(tab.id)"
+            )
+        }
         VStack(spacing: 0) {
             header
             Divider()
-            Picker("", selection: $selectedTab) {
-                ForEach(SubtitleStudioTab.allCases) { tab in
-                    Text(tab.rawValue).tag(tab)
-                }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, MVPDesignTokens.Spacing.md)
-            .padding(.vertical, MVPDesignTokens.Spacing.sm)
+            NativePanelTabBar(items: tabItems, selection: $selectedTab, panelWidth: 344)
+                .padding(.horizontal, MVPDesignTokens.Spacing.md)
+                .padding(.vertical, MVPDesignTokens.Spacing.sm)
+                .accessibilityIdentifier("subtitleStudio.tabPicker")
 
             ScrollView {
                 VStack(alignment: .leading, spacing: MVPDesignTokens.Spacing.md) {
@@ -54,13 +78,16 @@ public struct SubtitleStudioView: View {
                     }
                 }
                 .padding(MVPDesignTokens.Spacing.md)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             Divider()
             footer
         }
-        .frame(width: 340)
+        .frame(width: 344)
+        .frame(maxHeight: .infinity)
         .background(.regularMaterial)
+        .clipped()
         .accessibilityIdentifier("player.subtitleStudio")
     }
 
@@ -346,14 +373,41 @@ public struct SubtitleStudioView: View {
 
             Divider()
 
-            HStack {
-                Text("Sync Delay: \(SyncDelay.format(viewModel.state.subtitleDelay))")
-                    .font(.caption.monospacedDigit())
-                Spacer()
-                Button("Open Sync Delay…") {
-                    viewModel.isDelayPopoverPresented = true
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Subtitle Timing & Delay")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(SyncDelay.format(viewModel.state.subtitleDelay))
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .accessibilityIdentifier("subtitleStudio.delayValue")
                 }
-                .controlSize(.small)
+
+                HStack(spacing: 6) {
+                    Button("−100ms") {
+                        Task { await viewModel.adjustSubtitleDelay(by: -SyncDelay.coarseStep) }
+                    }
+                    .controlSize(.small)
+                    Button("−10ms") {
+                        Task { await viewModel.adjustSubtitleDelay(by: -SyncDelay.fineStep) }
+                    }
+                    .controlSize(.small)
+                    Button("+10ms") {
+                        Task { await viewModel.adjustSubtitleDelay(by: SyncDelay.fineStep) }
+                    }
+                    .controlSize(.small)
+                    Button("+100ms") {
+                        Task { await viewModel.adjustSubtitleDelay(by: SyncDelay.coarseStep) }
+                    }
+                    .controlSize(.small)
+                    Spacer(minLength: 0)
+                    Button("Reset") {
+                        Task { await viewModel.resetSubtitleDelay() }
+                    }
+                    .controlSize(.small)
+                    .disabled(viewModel.state.subtitleDelay == 0)
+                }
             }
         }
     }

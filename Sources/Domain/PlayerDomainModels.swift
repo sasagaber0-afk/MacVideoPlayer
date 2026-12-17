@@ -278,6 +278,9 @@ public struct PlayerPreferences: Codable, Sendable, Equatable {
     public var autoSkipManualIntroOutro: Bool
     public var activeProfileID: String?
     public var customShortcuts: [ShortcutAction: CustomShortcutBinding]
+    public var trackpadGestureMode: TrackpadGestureMode
+    public var floatingToolboxLayout: FloatingToolboxLayout
+    public var showShortcutHintsInTooltips: Bool
 
     public init(
         preferredPlaybackSpeed: Double = 1.0,
@@ -299,7 +302,10 @@ public struct PlayerPreferences: Codable, Sendable, Equatable {
         globalShortcutsOptIn: Bool = false,
         autoSkipManualIntroOutro: Bool = false,
         activeProfileID: String? = nil,
-        customShortcuts: [ShortcutAction: CustomShortcutBinding] = [:]
+        customShortcuts: [ShortcutAction: CustomShortcutBinding] = [:],
+        trackpadGestureMode: TrackpadGestureMode = .directManipulation,
+        floatingToolboxLayout: FloatingToolboxLayout = .default,
+        showShortcutHintsInTooltips: Bool = true
     ) {
         self.preferredPlaybackSpeed = PlaybackSpeedPreset.clamp(preferredPlaybackSpeed)
         self.preservePitch = preservePitch
@@ -321,6 +327,9 @@ public struct PlayerPreferences: Codable, Sendable, Equatable {
         self.autoSkipManualIntroOutro = autoSkipManualIntroOutro
         self.activeProfileID = activeProfileID
         self.customShortcuts = customShortcuts
+        self.trackpadGestureMode = trackpadGestureMode
+        self.floatingToolboxLayout = floatingToolboxLayout
+        self.showShortcutHintsInTooltips = showShortcutHintsInTooltips
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -344,6 +353,9 @@ public struct PlayerPreferences: Codable, Sendable, Equatable {
         case autoSkipManualIntroOutro
         case activeProfileID
         case customShortcuts
+        case trackpadGestureMode
+        case floatingToolboxLayout
+        case showShortcutHintsInTooltips
     }
 
     public init(from decoder: Decoder) throws {
@@ -368,7 +380,10 @@ public struct PlayerPreferences: Codable, Sendable, Equatable {
             globalShortcutsOptIn: try c.decodeIfPresent(Bool.self, forKey: .globalShortcutsOptIn) ?? false,
             autoSkipManualIntroOutro: try c.decodeIfPresent(Bool.self, forKey: .autoSkipManualIntroOutro) ?? false,
             activeProfileID: try c.decodeIfPresent(String.self, forKey: .activeProfileID),
-            customShortcuts: try c.decodeIfPresent([ShortcutAction: CustomShortcutBinding].self, forKey: .customShortcuts) ?? [:]
+            customShortcuts: try c.decodeIfPresent([ShortcutAction: CustomShortcutBinding].self, forKey: .customShortcuts) ?? [:],
+            trackpadGestureMode: try c.decodeIfPresent(TrackpadGestureMode.self, forKey: .trackpadGestureMode) ?? .directManipulation,
+            floatingToolboxLayout: try c.decodeIfPresent(FloatingToolboxLayout.self, forKey: .floatingToolboxLayout) ?? .default,
+            showShortcutHintsInTooltips: try c.decodeIfPresent(Bool.self, forKey: .showShortcutHintsInTooltips) ?? true
         )
     }
 }

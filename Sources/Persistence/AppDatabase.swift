@@ -90,11 +90,14 @@ public final class AppDatabase: @unchecked Sendable {
         let pool = try DatabasePool(path: url.path, configuration: config)
         var backupURL: URL?
         if existedBefore && createPreMigrationBackup && target == nil {
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime]
-            let stamp = formatter.string(from: Date()).replacingOccurrences(of: ":", with: "-")
-            let backupsDir = url.deletingLastPathComponent().appendingPathComponent("Backups", isDirectory: true)
-            backupURL = backupsDir.appendingPathComponent("pre-migration-\(stamp)-\(UUID().uuidString.prefix(6)).sqlite")
+            let needsMigration = (try? pool.read { db in !(try Self.migrator.hasCompletedMigrations(db)) }) ?? false
+            if needsMigration {
+                let formatter = ISO8601DateFormatter()
+                formatter.formatOptions = [.withInternetDateTime]
+                let stamp = formatter.string(from: Date()).replacingOccurrences(of: ":", with: "-")
+                let backupsDir = url.deletingLastPathComponent().appendingPathComponent("Backups", isDirectory: true)
+                backupURL = backupsDir.appendingPathComponent("pre-migration-\(stamp)-\(UUID().uuidString.prefix(6)).sqlite")
+            }
         }
         return try AppDatabase(
             pool,

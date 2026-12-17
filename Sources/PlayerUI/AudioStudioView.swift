@@ -8,6 +8,24 @@ public enum AudioStudioTab: String, CaseIterable, Identifiable {
     case presets = "Presets"
     case output = "Output"
 
+    public var compactTitle: String {
+        switch self {
+        case .equalizer: "EQ"
+        case .dsp: "DSP"
+        case .presets: "Presets"
+        case .output: "Output"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .equalizer: "slider.vertical.3"
+        case .dsp: "waveform.path.ecg"
+        case .presets: "sparkles.rectangle.stack"
+        case .output: "hifispeaker"
+        }
+    }
+
     public var id: String { rawValue }
 }
 
@@ -30,18 +48,22 @@ public struct AudioStudioView: View {
 
     public var body: some View {
         let selectedTab = selectedTabBinding.wrappedValue
+        let tabItems = AudioStudioTab.allCases.map { tab in
+            NativePanelTabItem(
+                tab: tab,
+                title: tab.rawValue,
+                compactTitle: tab.compactTitle,
+                systemImage: tab.systemImage,
+                accessibilityID: "audioStudio.tab.\(tab.id)"
+            )
+        }
         VStack(spacing: 0) {
             header
             Divider()
-            Picker("", selection: selectedTabBinding) {
-                ForEach(AudioStudioTab.allCases) { tab in
-                    Text(tab.rawValue).tag(tab)
-                }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, MVPDesignTokens.Spacing.md)
-            .padding(.vertical, MVPDesignTokens.Spacing.sm)
-            .accessibilityIdentifier("audioStudio.tabPicker")
+            NativePanelTabBar(items: tabItems, selection: selectedTabBinding, panelWidth: 344)
+                .padding(.horizontal, MVPDesignTokens.Spacing.md)
+                .padding(.vertical, MVPDesignTokens.Spacing.sm)
+                .accessibilityIdentifier("audioStudio.tabPicker")
 
             ScrollView {
                 VStack(alignment: .leading, spacing: MVPDesignTokens.Spacing.md) {
@@ -53,13 +75,16 @@ public struct AudioStudioView: View {
                     }
                 }
                 .padding(MVPDesignTokens.Spacing.md)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             Divider()
             footer
         }
-        .frame(width: 340)
+        .frame(width: 344)
+        .frame(maxHeight: .infinity)
         .background(.regularMaterial)
+        .clipped()
         .accessibilityIdentifier("player.audioStudio")
     }
 

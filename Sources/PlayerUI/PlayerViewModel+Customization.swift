@@ -238,9 +238,27 @@ public extension PlayerViewModel {
         showHUD(symbol: "forward.end.fill", text: target.label)
     }
 
+    func effectiveBinding(for action: ShortcutAction) -> CustomShortcutBinding {
+        preferences.customShortcuts[action] ?? action.defaultBinding
+    }
+
+    func shortcutTooltip(_ base: String, for action: ShortcutAction) -> String {
+        guard preferences.showShortcutHintsInTooltips else { return base }
+        let binding = effectiveBinding(for: action)
+        guard !binding.isUnassigned else { return base }
+        return "\(base) (\(binding.displayLabel))"
+    }
+
     func updateCustomShortcut(action: ShortcutAction, binding: CustomShortcutBinding) {
         updatePreferences { prefs in
             prefs.customShortcuts[action] = binding
+        }
+        shortcutConflicts = ShortcutConflictDetector.conflicts(in: preferences.customShortcuts)
+    }
+
+    func clearCustomShortcut(action: ShortcutAction) {
+        updatePreferences { prefs in
+            prefs.customShortcuts[action] = .unassigned
         }
         shortcutConflicts = ShortcutConflictDetector.conflicts(in: preferences.customShortcuts)
     }
@@ -260,40 +278,236 @@ public extension PlayerViewModel {
         showHUD(symbol: "keyboard", text: "Shortcuts reset to defaults")
     }
 
+    func toggleShortcutsGuide() {
+        isShortcutsPresented.toggle()
+    }
+
+    func setFloatingToolboxLayout(_ layout: FloatingToolboxLayout) {
+        updatePreferences { prefs in
+            prefs.floatingToolboxLayout = layout
+        }
+    }
+
+    func resetFloatingToolboxLayout() {
+        updatePreferences { prefs in
+            prefs.floatingToolboxLayout = .default
+        }
+        showHUD(symbol: "dock.rectangle", text: "Playback Controls Docked & Reset")
+    }
+
+    func dockFloatingToolboxToBottom() {
+        updatePreferences { prefs in
+            prefs.floatingToolboxLayout.isDocked = true
+            prefs.floatingToolboxLayout.normalizedCenterX = 0.5
+            prefs.floatingToolboxLayout.normalizedCenterY = 0.90
+        }
+        showHUD(symbol: "dock.arrow.down.rectangle", text: "Controls Docked to Bottom")
+    }
+
+    func toggleFloatingToolboxLock() {
+        let nextLocked = !preferences.floatingToolboxLayout.isLocked
+        updatePreferences { prefs in
+            prefs.floatingToolboxLayout.isLocked = nextLocked
+        }
+        showHUD(symbol: nextLocked ? "lock.fill" : "lock.open", text: nextLocked ? "Controls Position Locked" : "Controls Position Unlocked")
+    }
+
+    func resolveShortcutAction(key: String, modifiers: [String] = []) -> ShortcutAction? {
+        let incoming = CustomShortcutBinding(key: key, modifiers: modifiers).normalizedSignature
+        guard !incoming.isEmpty else { return nil }
+        let effective = ShortcutConflictDetector.effectiveBindings(custom: preferences.customShortcuts)
+        return ShortcutAction.allCases.first { effective[$0]?.normalizedSignature == incoming }
+    }
+
     @discardableResult
     func handleCustomShortcut(key: String, modifiers: [String] = []) async -> Bool {
-        guard !isTextEditingFocused else { return false }
-        let incoming = CustomShortcutBinding(key: key, modifiers: modifiers).normalizedSignature
-        let effective = ShortcutConflictDetector.effectiveBindings(custom: preferences.customShortcuts)
-
-        guard let matchedAction = ShortcutAction.allCases.first(where: {
-            effective[$0]?.normalizedSignature == incoming
-        }) else {
+        guard !isTextEditingFocused, !isRecordingShortcut else { return false }
+        guard let matchedAction = resolveShortcutAction(key: key, modifiers: modifiers) else {
             return false
         }
+        return await executeShortcutAction(matchedAction)
+    }
 
+    @discardableResult
+    func executeShortcutAction(
+        _ matchedAction: ShortcutAction,
+        toggleFullscreen: (() -> Void)? = nil,
+        onImportTranscript: (() -> Void)? = nil,
+        onLoadExternalSubtitle: (() -> Void)? = nil
+    ) async -> Bool {
         switch matchedAction {
         case .playPause:
             await togglePlayPause()
+        case .stopPlayback:
+            await stopPlayback()
         case .seekBackward:
-            await seekBy(delta: -preferences.shortSeekInterval)
+            await seekShort(forward: false)
         case .seekForward:
-            await seekBy(delta: preferences.shortSeekInterval)
+            await seekShort(forward: true)
+        case .seekBackwardLong:
+            await seekLong(forward: false)
+        case .seekForwardLong:
+            await seekLong(forward: true)
+        case .previousMedia:
+            await previousItem()
+        case .nextMedia:
+            await nextItem(manual: true)
+        case .stepFrameBackward:
+            await stepFrameBackward()
+        case .stepFrameForward:
+            await stepFrameForward()
+        case .volumeUp:
+            await adjustVolume(delta: 0.05)
+        case .volumeDown:
+            await adjustVolume(delta: -0.05)
         case .toggleMute:
             await toggleMute()
-        case .toggleFullscreen:
-            // Handled via NSWindow fullscreen action when attached, fallback HUD if headless
-            showHUD(symbol: "arrow.up.left.and.arrow.down.right", text: "Toggle Fullscreen")
-        case .toggleStudyMode:
-            toggleStudyMode()
-        case .toggleLibrary:
-            toggleLibrary()
-        case .toggleMiniPlayer:
-            toggleMiniPlayer()
-        case .openNetworkStream:
-            isOpenURLSheetPresented = true
+        case .speedIncrease:
+            await stepPlaybackRate(delta: PlaybackSpeedPreset.fineStep)
+        case .speedDecrease:
+            await stepPlaybackRate(delta: -PlaybackSpeedPreset.fineStep)
+        case .speedReset:
+            await setPlaybackRate(1.0)
+        case .cycleABLoop:
+            await cycleABLoop()
+        case .clearABLoop:
+            await clearABLoop()
         case .skipIntroOutro:
             await skipActiveIntroOrOutro()
+        case .toggleStudyMode:
+            toggleStudyMode()
+        case .showStudyNotes:
+            if !isStudyModePresented { toggleInspector(.study) }
+            setStudyWorkspacePreferences { $0.selectedTabRaw = "Notes" }
+        case .showStudyTranscript:
+            if !isStudyModePresented { toggleInspector(.study) }
+            setStudyWorkspacePreferences { $0.selectedTabRaw = "Transcript" }
+        case .showStudyBookmarks:
+            if !isStudyModePresented { toggleInspector(.study) }
+            setStudyWorkspacePreferences { $0.selectedTabRaw = "Bookmarks" }
+        case .showStudyChapters:
+            if !isStudyModePresented { toggleInspector(.study) }
+            setStudyWorkspacePreferences { $0.selectedTabRaw = "Chapters" }
+        case .showStudyQuestionsCards:
+            if !isStudyModePresented { toggleInspector(.study) }
+            setStudyWorkspacePreferences { $0.selectedTabRaw = "Q & Cards" }
+        case .showStudyReviewQueue:
+            if !isStudyModePresented { toggleInspector(.study) }
+            setStudyWorkspacePreferences { $0.selectedTabRaw = "Review" }
+        case .quickBookmark:
+            _ = addQuickBookmark()
+            if !isStudyModePresented { toggleInspector(.study) }
+            setStudyWorkspacePreferences { $0.selectedTabRaw = "Bookmarks" }
+        case .newTimestampedNote:
+            prepareQuickNoteDraft()
+            if !isStudyModePresented { toggleInspector(.study) }
+            setStudyWorkspacePreferences { $0.selectedTabRaw = "Notes" }
+        case .addUserChapter:
+            _ = addUserChapter(title: "")
+            if !isStudyModePresented { toggleInspector(.study) }
+            setStudyWorkspacePreferences { $0.selectedTabRaw = "Chapters" }
+        case .addQuestionMarker:
+            _ = addQuestionMarker(
+                promptText: "Question @ \(TimecodeFormatter.format(state.currentTime))",
+                answerText: "",
+                kind: .question
+            )
+            if !isStudyModePresented { toggleInspector(.study) }
+            setStudyWorkspacePreferences { $0.selectedTabRaw = "Q & Cards" }
+        case .createFlashcard:
+            _ = addFlashcard(
+                frontText: "Flashcard @ \(TimecodeFormatter.format(state.currentTime))",
+                backText: ""
+            )
+            if !isStudyModePresented { toggleInspector(.study) }
+            setStudyWorkspacePreferences { $0.selectedTabRaw = "Q & Cards" }
+        case .repeatTranscriptSegment:
+            if let segID = selectedTranscriptSegmentID ?? activeTranscriptSegmentID,
+               let seg = transcriptSegments.first(where: { $0.id == segID }) {
+                await toggleRepeatTranscriptSegment(seg)
+            }
+        case .openBlindReview:
+            openBlindReview()
+        case .toggleStudyTimer:
+            if isStudyTimerRunning {
+                pauseStudySession()
+            } else {
+                startOrResumeStudySession()
+            }
+        case .importTranscript:
+            onImportTranscript?()
+        case .previousTimelineMarker:
+            await jumpToPreviousTimelineMarker()
+        case .nextTimelineMarker:
+            await jumpToNextTimelineMarker()
+        case .timelineZoomIn:
+            zoomTimelineIn()
+        case .timelineZoomOut:
+            zoomTimelineOut()
+        case .resetTimelineZoom:
+            resetTimelineZoom()
+        case .zoomIn:
+            zoomIn()
+        case .zoomOut:
+            zoomOut()
+        case .panLeft:
+            panBy(deltaNormalized: (-0.06, 0))
+        case .panRight:
+            panBy(deltaNormalized: (0.06, 0))
+        case .panUp:
+            panBy(deltaNormalized: (0, -0.06))
+        case .panDown:
+            panBy(deltaNormalized: (0, 0.06))
+        case .resetZoomAndPan:
+            resetZoomAndPan()
+        case .fitToWindow:
+            setZoomMode(.fit)
+        case .toggleFillWindow:
+            setZoomMode(videoStudioState.transform.zoom.mode == .fill ? .fit : .fill)
+        case .zoomOriginal100:
+            setZoomMode(.original)
+        case .rotateClockwise:
+            rotateClockwise()
+        case .toggleVideoStudio:
+            toggleInspector(.video)
+        case .captureScreenshot:
+            _ = await captureUserScreenshot()
+        case .toggleAudioStudio:
+            toggleInspector(.audio)
+        case .toggleSubtitles:
+            await toggleSubtitlesVisible()
+        case .toggleSubtitleStudio:
+            toggleInspector(.subtitle)
+        case .loadExternalSubtitle:
+            onLoadExternalSubtitle?()
+        case .toggleLibrary:
+            toggleLibrary()
+        case .openNetworkStream:
+            isOpenURLSheetPresented = true
+        case .toggleQueue:
+            toggleInspector(.queue)
+        case .toggleTheaterMode:
+            toggleTheaterMode()
+        case .toggleMinimalMode:
+            toggleMinimalMode()
+        case .toggleSidebarInspector:
+            toggleSidebarInspector()
+        case .restoreStandardLayout:
+            restoreStandardLayout()
+        case .toggleFullscreen:
+            if let toggleFullscreen {
+                toggleFullscreen()
+            } else {
+                showHUD(symbol: "arrow.up.left.and.arrow.down.right", text: "Toggle Fullscreen")
+            }
+        case .toggleMiniPlayer:
+            toggleMiniPlayer()
+        case .toggleControlsVisibility:
+            toggleControlsVisibility()
+        case .resetToolboxPosition:
+            resetFloatingToolboxLayout()
+        case .toggleShortcutsGuide:
+            toggleShortcutsGuide()
         }
         return true
     }

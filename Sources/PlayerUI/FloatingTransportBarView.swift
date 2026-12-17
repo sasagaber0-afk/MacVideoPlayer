@@ -9,11 +9,26 @@ public enum TransportBarDensity: String, Sendable, Equatable {
 }
 
 private struct MVPTransportIconButtonStyle: ButtonStyle {
+    var isProminent: Bool = false
+    var isActive: Bool = false
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .background {
+                if isProminent {
+                    Circle()
+                        .fill(Color.primary.opacity(configuration.isPressed ? 0.24 : 0.14))
+                } else if isActive {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color.accentColor.opacity(configuration.isPressed ? 0.28 : 0.18))
+                } else if configuration.isPressed {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color.primary.opacity(0.12))
+                }
+            }
             .contentShape(Rectangle())
-            .opacity(configuration.isPressed ? 0.65 : 1.0)
-            .scaleEffect(configuration.isPressed ? 0.92 : 1.0)
+            .opacity(configuration.isPressed ? 0.78 : 1.0)
+            .scaleEffect(configuration.isPressed ? 0.94 : 1.0)
     }
 }
 
@@ -28,7 +43,7 @@ private struct TransportTimelineRow: View {
             Text(TimecodeFormatter.format(clock.currentTime))
                 .font(density == .ultraCompact ? .caption2.monospacedDigit() : MVPDesignTokens.Typography.timecode)
                 .foregroundStyle(.primary)
-                .frame(minWidth: density == .ultraCompact ? 40 : 50, alignment: .trailing)
+                .frame(minWidth: density == .ultraCompact ? 40 : 48, alignment: .trailing)
                 .accessibilityIdentifier("player.elapsedTime")
 
             TimelineScrubberView(
@@ -40,6 +55,7 @@ private struct TransportTimelineRow: View {
                 markers: viewModel.timelineMarkers,
                 zoomWindow: viewModel.timelineZoomWindow,
                 hoverThumbnail: viewModel.hoverPreviewThumbnail,
+                isHoverThumbnailLoading: viewModel.isHoverThumbnailLoading,
                 showHoverThumbnails: viewModel.timelineFilter.showHoverThumbnails,
                 onScrubbingChanged: { viewModel.setScrubbing($0) },
                 onSeek: { target in
@@ -65,7 +81,7 @@ private struct TransportTimelineRow: View {
                 Text(text)
                     .font(density == .ultraCompact ? .caption2.monospacedDigit() : MVPDesignTokens.Typography.timecode)
                     .foregroundStyle(.secondary)
-                    .frame(minWidth: density == .ultraCompact ? 44 : 58, alignment: .leading)
+                    .frame(minWidth: density == .ultraCompact ? 44 : 54, alignment: .leading)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -79,28 +95,42 @@ private struct TransportTimelineRow: View {
 public struct FloatingTransportBarView: View {
     @ObservedObject public var viewModel: PlayerViewModel
     public let availableWidth: CGFloat?
+    public let canvasSize: CGSize
     public let onOpenSubtitlePanel: () -> Void
     public let onToggleFullscreen: () -> Void
+    public let onDragChanged: ((CGSize) -> Void)?
+    public let onDragEnded: ((CGSize) -> Void)?
+    public let onResizeChanged: ((CGFloat) -> Void)?
+    public let onResizeEnded: ((CGFloat) -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
 
     public init(
         viewModel: PlayerViewModel,
         availableWidth: CGFloat? = nil,
+        canvasSize: CGSize = CGSize(width: 1280, height: 720),
         onOpenSubtitlePanel: @escaping () -> Void,
-        onToggleFullscreen: @escaping () -> Void
+        onToggleFullscreen: @escaping () -> Void,
+        onDragChanged: ((CGSize) -> Void)? = nil,
+        onDragEnded: ((CGSize) -> Void)? = nil,
+        onResizeChanged: ((CGFloat) -> Void)? = nil,
+        onResizeEnded: ((CGFloat) -> Void)? = nil
     ) {
         self.viewModel = viewModel
         self.availableWidth = availableWidth
+        self.canvasSize = canvasSize
         self.onOpenSubtitlePanel = onOpenSubtitlePanel
         self.onToggleFullscreen = onToggleFullscreen
+        self.onDragChanged = onDragChanged
+        self.onDragEnded = onDragEnded
+        self.onResizeChanged = onResizeChanged
+        self.onResizeEnded = onResizeEnded
     }
 
     public static func density(forCanvasWidth width: CGFloat) -> TransportBarDensity {
-        if width <= 0 || width >= 640 {
+        if width <= 0 || width >= 620 {
             return .regular
-        } else if width >= 380 {
+        } else if width >= 410 {
             return .compact
         } else {
             return .ultraCompact
@@ -124,96 +154,57 @@ public struct FloatingTransportBarView: View {
         let resolvedWidth = availableWidth ?? viewModel.canvasSize.width
         let density = Self.density(forCanvasWidth: resolvedWidth)
         let buttonSize: CGFloat = density == .ultraCompact ? 24 : MVPDesignTokens.HitTarget.secondaryButtonSize
-        let playSize: CGFloat = density == .ultraCompact ? 30 : MVPDesignTokens.HitTarget.playPauseSize
+        let playSize: CGFloat = density == .ultraCompact ? 32 : 38
         let horizontalPad: CGFloat = density == .regular
             ? MVPDesignTokens.Spacing.lg
             : (density == .compact ? MVPDesignTokens.Spacing.md : MVPDesignTokens.Spacing.sm)
-        let verticalPad: CGFloat = density == .ultraCompact ? MVPDesignTokens.Spacing.sm : MVPDesignTokens.Spacing.md
-        let rowSpacing: CGFloat = density == .ultraCompact ? MVPDesignTokens.Spacing.xs : MVPDesignTokens.Spacing.sm
+        let verticalPad: CGFloat = density == .ultraCompact ? 6 : 10
+        let toolboxLayout = viewModel.preferences.floatingToolboxLayout
 
-        let content = VStack(spacing: density == .ultraCompact ? MVPDesignTokens.Spacing.xs : MVPDesignTokens.Spacing.sm) {
+        let innerContent = VStack(spacing: density == .ultraCompact ? 4 : 7) {
+            // Dedicated drag handle strip — dragging here moves the floating toolbox without touching video pan or scrubber.
+            HStack(spacing: 6) {
+                Spacer(minLength: 0)
+                Capsule(style: .continuous)
+                    .fill(Color.primary.opacity(toolboxLayout.isLocked ? 0.14 : 0.28))
+                    .frame(width: 34, height: 3.5)
+                if toolboxLayout.isLocked {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 8))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(height: 10)
+            .contentShape(Rectangle())
+            .help(toolboxLayout.isLocked ? "Toolbox Position Locked (Right-click to unlock)" : "Drag to Move Playback Controls")
+            .gesture(
+                DragGesture(minimumDistance: 3)
+                    .onChanged { value in
+                        guard !toolboxLayout.isLocked else { return }
+                        onDragChanged?(value.translation)
+                    }
+                    .onEnded { value in
+                        guard !toolboxLayout.isLocked else { return }
+                        onDragEnded?(value.translation)
+                    }
+            )
+            .accessibilityIdentifier("player.toolboxDragHandle")
+
             TransportTimelineRow(clock: viewModel.playbackClock, viewModel: viewModel, density: density)
 
-            HStack(spacing: rowSpacing) {
-                // Primary Transport Group
-                HStack(spacing: density == .ultraCompact ? 2 : MVPDesignTokens.Spacing.xs) {
-                    if density == .regular {
-                        Button {
-                            Task { await viewModel.previousItem() }
-                        } label: {
-                            Image(systemName: "backward.end.fill")
-                                .frame(width: buttonSize, height: buttonSize)
-                        }
-                        .buttonStyle(MVPTransportIconButtonStyle())
-                        .disabled(!viewModel.queue.hasPrevious)
-                        .help("Previous Item")
-                        .accessibilityIdentifier("player.previousButton")
-                        .accessibilityLabel("Previous Item")
-                    }
-
-                    Button {
-                        Task { await viewModel.seekShort(forward: false) }
-                    } label: {
-                        Image(systemName: seekSymbolName(interval: shortInterval, forward: false))
-                            .frame(width: buttonSize, height: buttonSize)
-                    }
-                    .buttonStyle(MVPTransportIconButtonStyle())
-                    .help("Seek Backward \(Int(shortInterval)) Seconds (←)")
-                    .accessibilityIdentifier("player.seekBackwardButton")
-                    .accessibilityLabel("Seek Backward \(Int(shortInterval)) Seconds")
-
-                    Button {
-                        Task { await viewModel.togglePlayPause() }
-                    } label: {
-                        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                            .font(density == .ultraCompact ? .body.weight(.semibold) : .title3.weight(.semibold))
-                            .frame(width: playSize, height: playSize)
-                    }
-                    .buttonStyle(MVPTransportIconButtonStyle())
-                    .help(isPlaying ? "Pause (Space)" : "Play (Space)")
-                    .accessibilityIdentifier("player.playPauseButton")
-                    .accessibilityLabel(isPlaying ? "Pause" : "Play")
-
-                    Button {
-                        Task { await viewModel.seekShort(forward: true) }
-                    } label: {
-                        Image(systemName: seekSymbolName(interval: shortInterval, forward: true))
-                            .frame(width: buttonSize, height: buttonSize)
-                    }
-                    .buttonStyle(MVPTransportIconButtonStyle())
-                    .help("Seek Forward \(Int(shortInterval)) Seconds (→)")
-                    .accessibilityIdentifier("player.seekForwardButton")
-                    .accessibilityLabel("Seek Forward \(Int(shortInterval)) Seconds")
-
-                    if density == .regular {
-                        Button {
-                            Task { await viewModel.nextItem(manual: true) }
-                        } label: {
-                            Image(systemName: "forward.end.fill")
-                                .frame(width: buttonSize, height: buttonSize)
-                        }
-                        .buttonStyle(MVPTransportIconButtonStyle())
-                        .disabled(!viewModel.queue.hasNext)
-                        .help("Next Item")
-                        .accessibilityIdentifier("player.nextButton")
-                        .accessibilityLabel("Next Item")
-                    }
-                }
-
-                if density != .ultraCompact {
-                    Divider().frame(height: 16)
-                }
-
-                // Volume Cluster
+            HStack(spacing: density == .ultraCompact ? 4 : MVPDesignTokens.Spacing.sm) {
+                // Zone 1: Leading Audio Cluster
                 HStack(spacing: MVPDesignTokens.Spacing.xs) {
                     Button {
                         Task { await viewModel.toggleMute() }
                     } label: {
                         Image(systemName: state.isMuted || state.volume <= 0.001 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.system(size: 13, weight: .medium))
                             .frame(width: buttonSize, height: buttonSize)
                     }
                     .buttonStyle(MVPTransportIconButtonStyle())
-                    .help(state.isMuted ? "Unmute (M)" : "Mute (M)")
+                    .help(viewModel.shortcutTooltip(state.isMuted ? "Unmute" : "Mute", for: .toggleMute))
                     .accessibilityIdentifier("player.muteButton")
                     .accessibilityLabel(state.isMuted ? "Unmute" : "Mute")
 
@@ -225,40 +216,135 @@ public struct FloatingTransportBarView: View {
                             ),
                             in: 0...1
                         )
-                        .frame(width: 72)
+                        .frame(width: 68)
                         .accessibilityIdentifier("player.volumeSlider")
                         .accessibilityLabel("Volume")
                         .accessibilityValue("\(Int((state.volume * 100).rounded())) percent")
                     }
                 }
 
-                Spacer(minLength: density == .ultraCompact ? 2 : MVPDesignTokens.Spacing.xs)
+                Spacer(minLength: 4)
 
-                // Speed, Tracks, Actions & Fullscreen Cluster (adapts cleanly without clipping or dropping the Delay popover anchor)
-                HStack(spacing: density == .ultraCompact ? 2 : MVPDesignTokens.Spacing.xs) {
+                // Zone 2: Center Hero Transport Cluster
+                HStack(spacing: density == .ultraCompact ? 2 : 6) {
+                    if density == .regular {
+                        Button {
+                            Task { await viewModel.previousItem() }
+                        } label: {
+                            Image(systemName: "backward.end.fill")
+                                .font(.system(size: 12, weight: .medium))
+                                .frame(width: buttonSize, height: buttonSize)
+                        }
+                        .buttonStyle(MVPTransportIconButtonStyle())
+                        .disabled(!viewModel.queue.hasPrevious)
+                        .help(viewModel.shortcutTooltip("Previous Item", for: .previousMedia))
+                        .accessibilityIdentifier("player.previousButton")
+                        .accessibilityLabel("Previous Item")
+                    }
+
+                    Button {
+                        Task { await viewModel.seekShort(forward: false) }
+                    } label: {
+                        Image(systemName: seekSymbolName(interval: shortInterval, forward: false))
+                            .font(.system(size: 14, weight: .medium))
+                            .frame(width: buttonSize, height: buttonSize)
+                    }
+                    .buttonStyle(MVPTransportIconButtonStyle())
+                    .help(viewModel.shortcutTooltip("Seek Backward \(Int(shortInterval))s", for: .seekBackward))
+                    .accessibilityIdentifier("player.seekBackwardButton")
+                    .accessibilityLabel("Seek Backward \(Int(shortInterval)) Seconds")
+
+                    Button {
+                        Task { await viewModel.togglePlayPause() }
+                    } label: {
+                        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                            .font(density == .ultraCompact ? .body.weight(.bold) : .title3.weight(.bold))
+                            .frame(width: playSize, height: playSize)
+                    }
+                    .buttonStyle(MVPTransportIconButtonStyle(isProminent: true))
+                    .help(viewModel.shortcutTooltip(isPlaying ? "Pause" : "Play", for: .playPause))
+                    .accessibilityIdentifier("player.playPauseButton")
+                    .accessibilityLabel(isPlaying ? "Pause" : "Play")
+
+                    Button {
+                        Task { await viewModel.seekShort(forward: true) }
+                    } label: {
+                        Image(systemName: seekSymbolName(interval: shortInterval, forward: true))
+                            .font(.system(size: 14, weight: .medium))
+                            .frame(width: buttonSize, height: buttonSize)
+                    }
+                    .buttonStyle(MVPTransportIconButtonStyle())
+                    .help(viewModel.shortcutTooltip("Seek Forward \(Int(shortInterval))s", for: .seekForward))
+                    .accessibilityIdentifier("player.seekForwardButton")
+                    .accessibilityLabel("Seek Forward \(Int(shortInterval)) Seconds")
+
+                    if density == .regular {
+                        Button {
+                            Task { await viewModel.nextItem(manual: true) }
+                        } label: {
+                            Image(systemName: "forward.end.fill")
+                                .font(.system(size: 12, weight: .medium))
+                                .frame(width: buttonSize, height: buttonSize)
+                        }
+                        .buttonStyle(MVPTransportIconButtonStyle())
+                        .disabled(!viewModel.queue.hasNext)
+                        .help(viewModel.shortcutTooltip("Next Item", for: .nextMedia))
+                        .accessibilityIdentifier("player.nextButton")
+                        .accessibilityLabel("Next Item")
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                // Zone 3: Trailing Speed, Quick Subtitles, Study, Shortcuts & Window
+                HStack(spacing: density == .ultraCompact ? 2 : 5) {
                     if density != .ultraCompact {
                         speedMenuButton
                     }
 
                     if density == .regular {
-                        audioTrackMenu
-                        subtitleToggleButton
-                        subtitleTrackMenu
-                        timelineMenuButton(buttonSize: buttonSize)
+                        AudioTrackMenuView(viewModel: viewModel)
+                        SubtitleTrackMenuView(viewModel: viewModel, onOpenSubtitlePanel: onOpenSubtitlePanel)
+
+                        Button {
+                            withAnimation(MVPDesignTokens.Motion.interactiveSpring(reduceMotion: reduceMotion)) {
+                                viewModel.toggleStudyMode()
+                            }
+                        } label: {
+                            Image(systemName: viewModel.isStudyModePresented ? "books.vertical.fill" : "books.vertical")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(viewModel.isStudyModePresented ? Color.accentColor : .primary)
+                                .frame(width: buttonSize, height: buttonSize)
+                        }
+                        .buttonStyle(MVPTransportIconButtonStyle(isActive: viewModel.isStudyModePresented))
+                        .help(viewModel.shortcutTooltip("Study Workspace", for: .toggleStudyMode))
+                        .accessibilityIdentifier("player.studyToggleButton")
                     }
 
                     if density != .ultraCompact {
-                        delayPopoverButton(buttonSize: buttonSize)
+                        Button {
+                            viewModel.toggleShortcutsGuide()
+                        } label: {
+                            Image(systemName: "keyboard")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(viewModel.isShortcutsPresented ? Color.accentColor : .primary)
+                                .frame(width: buttonSize, height: buttonSize)
+                        }
+                        .buttonStyle(MVPTransportIconButtonStyle(isActive: viewModel.isShortcutsPresented))
+                        .help(viewModel.shortcutTooltip("Keyboard Shortcuts Guide", for: .toggleShortcutsGuide))
+                        .accessibilityIdentifier("player.shortcutsGuideButton")
+                        .accessibilityLabel("Keyboard Shortcuts Guide")
                     }
 
                     actionsMenu(density: density, buttonSize: buttonSize)
 
                     Button(action: onToggleFullscreen) {
                         Image(systemName: isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 13, weight: .medium))
                             .frame(width: buttonSize, height: buttonSize)
                     }
                     .buttonStyle(MVPTransportIconButtonStyle())
-                    .help("Toggle Fullscreen (F)")
+                    .help(viewModel.shortcutTooltip("Toggle Fullscreen", for: .toggleFullscreen))
                     .accessibilityIdentifier("player.fullscreenButton")
                     .accessibilityLabel(isFullscreen ? "Exit Fullscreen" : "Enter Fullscreen")
                 }
@@ -279,8 +365,21 @@ public struct FloatingTransportBarView: View {
             }
         }
         .padding(.horizontal, horizontalPad)
-        .padding(.vertical, verticalPad)
-        .frame(maxWidth: 780)
+        .padding(.top, 4)
+        .padding(.bottom, verticalPad)
+        .overlay(alignment: .leading) {
+            if !toolboxLayout.isLocked {
+                resizeEdgeHandle(isLeading: true)
+            }
+        }
+        .overlay(alignment: .trailing) {
+            if !toolboxLayout.isLocked {
+                resizeEdgeHandle(isLeading: false)
+            }
+        }
+        .contextMenu {
+            toolboxLayoutMenuItems
+        }
         .onHover { hovering in
             viewModel.setPointerHoveringControls(hovering)
         }
@@ -290,13 +389,35 @@ public struct FloatingTransportBarView: View {
 
         if #available(macOS 26.0, *) {
             GlassEffectContainer(spacing: 10) {
-                content
+                innerContent
                     .mvpGlassSurface(in: RoundedRectangle(cornerRadius: MVPDesignTokens.Radius.transport, style: .continuous), interactive: false)
             }
         } else {
-            content
+            innerContent
                 .mvpGlassSurface(in: RoundedRectangle(cornerRadius: MVPDesignTokens.Radius.transport, style: .continuous), interactive: false)
         }
+    }
+
+    private func resizeEdgeHandle(isLeading: Bool) -> some View {
+        Rectangle()
+            .fill(Color.clear)
+            .frame(width: 10)
+            .contentShape(Rectangle())
+            .onHover { hovering in
+                if hovering { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 2)
+                    .onChanged { value in
+                        let delta = isLeading ? -value.translation.width * 2 : value.translation.width * 2
+                        onResizeChanged?(delta)
+                    }
+                    .onEnded { value in
+                        let delta = isLeading ? -value.translation.width * 2 : value.translation.width * 2
+                        onResizeEnded?(delta)
+                    }
+            )
+            .accessibilityLabel(isLeading ? "Resize Controls Left Edge" : "Resize Controls Right Edge")
     }
 
     private var speedMenuButton: some View {
@@ -341,44 +462,9 @@ public struct FloatingTransportBarView: View {
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
-        .help("Playback Speed ([ / ] / \\)")
+        .help(viewModel.shortcutTooltip("Playback Speed", for: .speedIncrease))
         .accessibilityIdentifier("player.speedMenu")
         .accessibilityLabel("Playback Speed \(PlaybackSpeedPreset.format(viewModel.state.playbackRate))")
-    }
-
-    private var audioTrackMenu: some View {
-        AudioTrackMenuView(viewModel: viewModel)
-    }
-
-    private var subtitleToggleButton: some View {
-        Button {
-            Task { await viewModel.toggleSubtitlesVisible() }
-        } label: {
-            Image(systemName: viewModel.state.isSubtitlesVisible ? "captions.bubble.fill" : "captions.bubble")
-                .frame(width: MVPDesignTokens.HitTarget.secondaryButtonSize, height: MVPDesignTokens.HitTarget.secondaryButtonSize)
-        }
-        .buttonStyle(MVPTransportIconButtonStyle())
-        .help("Toggle Subtitles (S)")
-        .accessibilityIdentifier("player.subtitleVisibilityToggle")
-        .accessibilityLabel(viewModel.state.isSubtitlesVisible ? "Hide Subtitles" : "Show Subtitles")
-    }
-
-    private var subtitleTrackMenu: some View {
-        SubtitleTrackMenuView(viewModel: viewModel, onOpenSubtitlePanel: onOpenSubtitlePanel)
-    }
-
-    private func delayPopoverButton(buttonSize: CGFloat) -> some View {
-        let hasDelay = viewModel.state.audioDelay != 0 || viewModel.state.subtitleDelay != 0
-        return Button {
-            viewModel.isDelayPopoverPresented.toggle()
-        } label: {
-            Image(systemName: hasDelay ? "timer.circle.fill" : "timer")
-                .frame(width: buttonSize, height: buttonSize)
-        }
-        .buttonStyle(MVPTransportIconButtonStyle())
-        .help("Audio & Subtitle Sync Delay")
-        .accessibilityIdentifier("player.delayButton")
-        .accessibilityLabel("Audio and Subtitle Delay")
     }
 
     private func actionsMenu(density: TransportBarDensity, buttonSize: CGFloat) -> some View {
@@ -397,8 +483,8 @@ public struct FloatingTransportBarView: View {
                             Button("Decrease -0.05× ([)") { Task { await viewModel.stepPlaybackRate(delta: -PlaybackSpeedPreset.fineStep) } }
                             Button("Reset Speed to 1.0× (\\)") { Task { await viewModel.setPlaybackRate(1.0) } }
                         }
-                        Button("Audio & Subtitle Sync Delay…") {
-                            viewModel.isDelayPopoverPresented = true
+                        Button("Keyboard Shortcuts Guide…") {
+                            viewModel.toggleShortcutsGuide()
                         }
                     }
 
@@ -411,13 +497,6 @@ public struct FloatingTransportBarView: View {
                         Task { await viewModel.nextItem(manual: true) }
                     }
                     .disabled(!viewModel.queue.hasNext)
-
-                    Button("Volume Up (+5%)") {
-                        Task { await viewModel.setVolume(min(1.0, viewModel.state.volume + 0.05)) }
-                    }
-                    Button("Volume Down (-5%)") {
-                        Task { await viewModel.setVolume(max(0.0, viewModel.state.volume - 0.05)) }
-                    }
                 }
 
                 Section("Audio & Subtitles") {
@@ -457,12 +536,25 @@ public struct FloatingTransportBarView: View {
                         }
                         Divider()
                         Button("Load Subtitle File…", action: onOpenSubtitlePanel)
-                        Button("Subtitle Studio…") { viewModel.isSubtitleStudioPresented = true }
+                        Button("Subtitle Studio…") { viewModel.toggleInspector(.subtitle) }
                     }
                 }
             }
 
-            Section("Frame Step") {
+            Section("Studios & Sync") {
+                Button("Video Studio (⌥⌘V)") { viewModel.toggleInspector(.video) }
+                Button("Audio Studio (⌥⌘A)") { viewModel.toggleInspector(.audio) }
+                Button("Subtitle Studio (⌥⌘S)") { viewModel.toggleInspector(.subtitle) }
+                Button("Audio & Subtitle Sync Delay…") {
+                    viewModel.isDelayPopoverPresented = true
+                }
+            }
+
+            Menu("Smart Timeline") {
+                smartTimelineMenuItems
+            }
+
+            Section("Frame Step & A–B Loop") {
                 Button("Previous Frame (,)") {
                     Task { await viewModel.stepFrameBackward() }
                 }
@@ -472,38 +564,24 @@ public struct FloatingTransportBarView: View {
                     Task { await viewModel.stepFrameForward() }
                 }
                 .disabled(!viewModel.capabilities.supportsFrameStepForward)
+
+                Divider()
+                Button("Set Point A") { Task { await viewModel.setABLoopA() } }
+                Button("Set Point B") { Task { await viewModel.setABLoopB() } }
+                Button("Clear A–B Loop") { Task { await viewModel.clearABLoop() } }
+                    .disabled(viewModel.state.abLoopA == nil && viewModel.state.abLoopB == nil)
             }
 
-            Section("A–B Loop") {
-                Button("Set Point A") {
-                    Task { await viewModel.setABLoopA() }
-                }
-                Button("Set Point B") {
-                    Task { await viewModel.setABLoopB() }
-                }
-                Button("Clear A–B Loop") {
-                    Task { await viewModel.clearABLoop() }
-                }
-                .disabled(viewModel.state.abLoopA == nil && viewModel.state.abLoopB == nil)
-            }
-
-            Section("Queue & Modes") {
-                Button(viewModel.queue.repeatMode.displayTitle) {
-                    viewModel.cycleRepeatMode()
-                }
-                Toggle(
-                    "Shuffle Queue",
-                    isOn: Binding(
-                        get: { viewModel.queue.isShuffleEnabled },
-                        set: { _ in viewModel.toggleShuffle() }
-                    )
-                )
+            Section("Queue & Layout") {
+                Button(viewModel.queue.repeatMode.displayTitle) { viewModel.cycleRepeatMode() }
+                Toggle("Shuffle Queue", isOn: Binding(
+                    get: { viewModel.queue.isShuffleEnabled },
+                    set: { _ in viewModel.toggleShuffle() }
+                ))
                 Button(viewModel.isQueuePresented ? "Hide Queue" : "Show Queue") {
-                    viewModel.isQueuePresented.toggle()
+                    viewModel.toggleInspector(.queue)
                 }
-            }
-
-            Section("Layout") {
+                Divider()
                 ForEach(WindowLayoutMode.allCases) { mode in
                     Button {
                         viewModel.setLayoutMode(mode)
@@ -517,6 +595,10 @@ public struct FloatingTransportBarView: View {
                 }
             }
 
+            Menu("Floating Toolbox") {
+                toolboxLayoutMenuItems
+            }
+
             Divider()
 
             Button("Capture Screenshot (⇧⌘S)") {
@@ -524,42 +606,38 @@ public struct FloatingTransportBarView: View {
             }
             .disabled(!viewModel.capabilities.supportsScreenshotCapture)
 
-                Button("Playback Diagnostics…") {
+            Button("Playback Diagnostics…") {
                 Task {
                     await viewModel.refreshDiagnostics()
                     viewModel.isDiagnosticsPresented = true
                 }
             }
-
-            if density != .regular {
-                Menu("Smart Timeline") {
-                    smartTimelineMenuItems
-                }
-            }
         } label: {
             Image(systemName: "ellipsis.circle")
+                .font(.system(size: 13, weight: .medium))
                 .frame(width: buttonSize, height: buttonSize)
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
-        .help(density == .regular ? "More Player Actions" : "More Playback, Audio & Subtitle Controls")
+        .help("More Playback, Studio & Toolbox Actions")
         .accessibilityIdentifier("player.actionsMenu")
-        .accessibilityLabel(density == .regular ? "More Player Actions" : "More Player and Track Controls")
+        .accessibilityLabel("More Player Actions")
     }
 
-    private func timelineMenuButton(buttonSize: CGFloat) -> some View {
-        Menu {
-            smartTimelineMenuItems
-        } label: {
-            Image(systemName: viewModel.timelineZoomLevel > 1.01 ? "timeline.selection" : "slider.horizontal.below.rectangle")
-                .foregroundStyle(viewModel.timelineZoomLevel > 1.01 ? Color.accentColor : .primary)
-                .frame(width: buttonSize, height: buttonSize)
+    @ViewBuilder
+    private var toolboxLayoutMenuItems: some View {
+        Button("Dock to Bottom") {
+            viewModel.dockFloatingToolboxToBottom()
         }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .help("Smart Timeline & Markers")
-        .accessibilityIdentifier("player.timelineMenu")
-        .accessibilityLabel("Smart Timeline")
+        .disabled(viewModel.preferences.floatingToolboxLayout.isDocked)
+
+        Button(viewModel.preferences.floatingToolboxLayout.isLocked ? "Unlock Position & Size" : "Lock Position & Size") {
+            viewModel.toggleFloatingToolboxLock()
+        }
+
+        Button("Reset Position & Size (⌥⌘0)") {
+            viewModel.resetFloatingToolboxLayout()
+        }
     }
 
     @ViewBuilder

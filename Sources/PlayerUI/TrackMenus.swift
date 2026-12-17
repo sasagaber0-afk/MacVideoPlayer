@@ -122,29 +122,24 @@ public struct SubtitleTrackMenuView: View {
                 viewModel.isSubtitleStudioPresented = true
             }
             .accessibilityIdentifier("player.openSubtitleStudio")
-            Button("Adjust Subtitle Delay… (\(SyncDelay.format(state.subtitleDelay)))") {
-                viewModel.isDelayPopoverPresented = true
-            }
-            .accessibilityIdentifier("player.subtitleDelayMenu")
             Divider()
-            Button("Reset Audio & Subtitle Settings for This Video") {
+            Button("Reset Subtitle Track Selection") {
                 Task { await viewModel.resetTrackSettingsToDefault() }
             }
         } label: {
-            Image(systemName: "text.bubble")
+            Image(systemName: (state.isSubtitlesVisible && state.activePrimarySubtitleID != nil) ? "captions.bubble.fill" : "captions.bubble")
                 .frame(width: MVPDesignTokens.HitTarget.secondaryButtonSize, height: MVPDesignTokens.HitTarget.secondaryButtonSize)
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
         .help(subtitleMenuHelp)
         .accessibilityIdentifier("player.subtitleTrackMenu")
-        .accessibilityLabel("Subtitle Tracks and Delay")
+        .accessibilityLabel("Subtitles")
     }
 
     private var subtitleMenuHelp: String {
-        var parts = ["Subtitle Track, Files & Delay"]
+        var parts = [viewModel.shortcutTooltip("Subtitles", for: .toggleSubtitles)]
         if let src = viewModel.subtitleSourceDescription { parts.append(src) }
-        if viewModel.state.subtitleDelay != 0 { parts.append("Delay \(SyncDelay.format(viewModel.state.subtitleDelay))") }
         return parts.joined(separator: " · ")
     }
 }

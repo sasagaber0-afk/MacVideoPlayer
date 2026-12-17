@@ -15,6 +15,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let viewModel: PlayerViewModel
     private var launchArgsHandled = false
     private var fallbackWindow: NSWindow?
+    private var attachedWindowID: ObjectIdentifier?
+    private var windowObserverTokens: [NSObjectProtocol] = []
     private var windowModeCancellables: [AnyCancellable] = []
     private var preMiniPlayerFrame: NSRect?
     private var eventMonitors: [Any] = []
@@ -46,7 +48,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        installWindowAttachmentObservers()
+        clearConflictingSystemToolbarShortcut()
+        Task { @MainActor [weak self] in
+            _ = await self?.viewModel.ensureSessionStarted()
+            self?.clearConflictingSystemToolbarShortcut()
+        }
         handleCLIArgumentsIfNeeded()
+    }
+
+    private func installWindowAttachmentObservers() {
+        for token in windowObserverTokens {
+            NotificationCenter.default.removeObserver(token)
+        }
+        windowObserverTokens.removeAll()
+        let center = NotificationCenter.default
+        let t1 = center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] note in
+            guard let win = note.object as? NSWindow else { return }
+            Task { @MainActor [weak self] in
+                self?.attachToMainWindowIfNeeded(win)
+            }
+        }
+        let t2 = center.addObserver(forName: NSWindow.didBecomeMainNotification, object: nil, queue: .main) { [weak self] note in
+            guard let win = note.object as? NSWindow else { return }
+            Task { @MainActor [weak self] in
+                self?.attachToMainWindowIfNeeded(win)
+            }
+        }
+        windowObserverTokens = [t1, t2]
+    }
+
+    private func clearConflictingSystemToolbarShortcut() {
+        guard let mainMenu = NSApp.mainMenu else { return }
+        func stripToolbarKey(in menu: NSMenu) {
+            for item in menu.items {
+                if item.action == #selector(NSWindow.toggleToolbarShown(_:)) {
+                    item.keyEquivalent = ""
+                    item.keyEquivalentModifierMask = []
+                }
+                if let sub = item.submenu {
+                    stripToolbarKey(in: sub)
+                }
+            }
+        }
+        stripToolbarKey(in: mainMenu)
+    }
+
+    @MainActor
+    private func attachToMainWindowIfNeeded(_ win: NSWindow) {
+        guard !(win is NSPanel),
+              win.contentView != nil,
+              win.frame.width >= 300,
+              !win.title.localizedCaseInsensitiveContains("Settings"),
+              attachedWindowID != ObjectIdentifier(win) else {
+            return
+        }
+        attachedWindowID = ObjectIdentifier(win)
+        win.minSize = NSSize(width: 760, height: 480)
+        bindWindowModes(to: win)
+        configureMediaKeyHandlers()
+        installLocalInputMonitors(on: win)
+        clearConflictingSystemToolbarShortcut()
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -61,6 +123,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        for token in windowObserverTokens {
+            NotificationCenter.default.removeObserver(token)
+        }
+        windowObserverTokens.removeAll()
+        for mon in eventMonitors { NSEvent.removeMonitor(mon) }
+        eventMonitors.removeAll()
+
         var shutdownComplete = false
         Task { @MainActor in
             await viewModel.shutdown()
@@ -68,7 +137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let deadline = Date().addingTimeInterval(2.0)
         while !shutdownComplete && Date() < deadline {
-            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.002))
         }
     }
 
@@ -134,7 +203,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         while NSApp.windows.first(where: { $0.contentView != nil && $0.frame.width >= 300 }) == nil && Date() < waitDeadline {
             try? await Task.sleep(for: .milliseconds(25))
         }
-        if let existing = NSApp.windows.first(where: { $0.contentView != nil && $0.frame.width >= 300 }) {
+        if let existing = NSApp.windows.first(where: { $0.contentView != nil && $0.frame.width >= 300 && !($0 is NSPanel) }) {
+            attachToMainWindowIfNeeded(existing)
             if let size {
                 existing.setContentSize(size)
                 existing.layoutIfNeeded()
@@ -155,9 +225,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         win.minSize = NSSize(width: 760, height: 480)
         win.toolbarStyle = .unified
         win.isReleasedWhenClosed = false
-        bindWindowModes(to: win)
-        configureMediaKeyHandlers()
-        installLocalInputMonitors(on: win)
         win.contentViewController = NSHostingController(
             rootView: PlayerWindowView(
                 viewModel: viewModel,
@@ -168,6 +235,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             )
         )
         self.fallbackWindow = win
+        attachToMainWindowIfNeeded(win)
         win.makeKeyAndOrderFront(nil)
         win.orderFrontRegardless()
         NSRunningApplication.current.activate(options: [.activateAllWindows])
@@ -248,9 +316,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let keyMon = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self, weak win] event in
             guard let self, let win,
                   event.window === win,
-                  !self.viewModel.preferences.customShortcuts.isEmpty,
+                  !self.viewModel.isRecordingShortcut,
                   !self.viewModel.isTextEditingFocused,
                   !(win.firstResponder is NSTextView) else {
+                return event
+            }
+            // Let SwiftUI / AppKit handle Escape directly for popover/sheet/fullscreen dismissal
+            if event.keyCode == 53 {
                 return event
             }
             var mods: [String] = []
@@ -263,13 +335,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case 49: key = "Space"
             case 123: key = "Left"
             case 124: key = "Right"
+            case 125: key = "Down"
+            case 126: key = "Up"
             default: key = event.charactersIgnoringModifiers ?? ""
             }
             guard !key.isEmpty else { return event }
-            let incoming = CustomShortcutBinding(key: key, modifiers: mods).normalizedSignature
-            let hasCustomMatch = self.viewModel.preferences.customShortcuts.values.contains { $0.normalizedSignature == incoming }
-            if hasCustomMatch {
-                Task { @MainActor in _ = await self.viewModel.handleCustomShortcut(key: key, modifiers: mods) }
+            if let matchedAction = self.viewModel.resolveShortcutAction(key: key, modifiers: mods) {
+                Task { @MainActor [weak self, weak win] in
+                    guard let self else { return }
+                    _ = await self.viewModel.executeShortcutAction(
+                        matchedAction,
+                        toggleFullscreen: { win?.toggleFullScreen(nil) },
+                        onImportTranscript: { self.presentImportTranscriptPanel() },
+                        onLoadExternalSubtitle: { self.presentOpenSubtitlePanel() }
+                    )
+                }
                 return nil
             }
             return event
@@ -280,15 +360,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let scrollMon = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel, handler: { [weak self, weak win] event in
             guard let self, let win,
                   event.window === win,
-                  self.viewModel.preferences.scrollWheelBehavior != .disabled,
+                  win.attachedSheet == nil,
+                  !self.viewModel.isRecordingShortcut,
                   !self.viewModel.isTextEditingFocused,
                   !(win.firstResponder is NSTextView) else {
                 return event
             }
-            // Only handle scroll over the video canvas (avoid stealing scroll from open right-hand inspector panels)
             let loc = event.locationInWindow
             let canvasWidth = self.viewModel.canvasSize.width > 1 ? self.viewModel.canvasSize.width : win.contentLayoutRect.width
-            if loc.x <= canvasWidth {
+            let canvasHeight = self.viewModel.canvasSize.height > 1 ? self.viewModel.canvasSize.height : win.contentLayoutRect.height
+            guard loc.x >= 0, loc.x <= canvasWidth else { return event }
+            guard !self.viewModel.floatingToolboxWindowRect.contains(loc) else { return event }
+            if let contentView = win.contentView,
+               let hit = contentView.hitTest(contentView.convert(loc, from: nil)),
+               Self.isScrollableControlOrEditor(hit) {
+                return event
+            }
+
+            if event.hasPreciseScrollingDeltas {
+                let transform = self.viewModel.currentInteractiveTransform
+                let canPan = transform.zoom.scale > 1.001 || transform.zoom.mode == .fill || transform.zoom.mode == .original || transform.zoom.mode == .fitToWidth || transform.zoom.mode == .fitToHeight
+                let w = max(200.0, Double(canvasWidth))
+                let h = max(200.0, Double(canvasHeight))
+                let anchor = (
+                    x: max(0.0, min(1.0, Double(loc.x) / w)),
+                    y: max(0.0, min(1.0, 1.0 - (Double(loc.y) / h)))
+                )
+
+                switch self.viewModel.preferences.trackpadGestureMode {
+                case .directManipulation:
+                    if canPan && (abs(event.scrollingDeltaX) > 0.05 || abs(event.scrollingDeltaY) > 0.05) {
+                        let dx = Double(event.scrollingDeltaX) / w
+                        let dy = Double(event.scrollingDeltaY) / h
+                        self.viewModel.panByInteractive(deltaNormalized: (dx, dy))
+                    }
+                case .scrollToZoom:
+                    if event.modifierFlags.contains(.option) {
+                        if canPan && (abs(event.scrollingDeltaX) > 0.05 || abs(event.scrollingDeltaY) > 0.05) {
+                            let dx = Double(event.scrollingDeltaX) / w
+                            let dy = Double(event.scrollingDeltaY) / h
+                            self.viewModel.panByInteractive(deltaNormalized: (dx, dy))
+                        }
+                    } else {
+                        if abs(event.scrollingDeltaY) > 0.05 {
+                            self.viewModel.zoomByInteractiveDelta(deltaY: Double(event.scrollingDeltaY), anchorNormalized: anchor)
+                        }
+                        if canPan && abs(event.scrollingDeltaX) > 0.05 {
+                            let dx = Double(event.scrollingDeltaX) / w
+                            self.viewModel.panByInteractive(deltaNormalized: (dx, 0))
+                        }
+                    }
+                }
+                if event.phase == .ended || event.phase == .cancelled || event.momentumPhase == .ended {
+                    self.viewModel.endInteractiveVideoTransformGesture()
+                }
+                return nil
+            } else {
+                guard self.viewModel.preferences.scrollWheelBehavior != .disabled else { return event }
                 let delta = event.scrollingDeltaY
                 if abs(delta) > 0.1 {
                     Task { @MainActor in await self.viewModel.handleVideoSurfaceScroll(deltaY: delta) }
@@ -298,6 +426,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }) {
             eventMonitors.append(scrollMon)
         }
+
+        if let magMon = NSEvent.addLocalMonitorForEvents(matching: .magnify, handler: { [weak self, weak win] event in
+            guard let self, let win,
+                  event.window === win,
+                  win.attachedSheet == nil,
+                  self.viewModel.state.media != nil else {
+                return event
+            }
+            let loc = event.locationInWindow
+            let canvasWidth = self.viewModel.canvasSize.width > 1 ? self.viewModel.canvasSize.width : win.contentLayoutRect.width
+            let canvasHeight = self.viewModel.canvasSize.height > 1 ? self.viewModel.canvasSize.height : win.contentLayoutRect.height
+            guard loc.x >= 0, loc.x <= canvasWidth else { return event }
+            guard !self.viewModel.floatingToolboxWindowRect.contains(loc) else { return event }
+            if let contentView = win.contentView,
+               let hit = contentView.hitTest(contentView.convert(loc, from: nil)),
+               Self.isScrollableControlOrEditor(hit) {
+                return event
+            }
+            let anchor = (
+                x: max(0.0, min(1.0, Double(loc.x) / max(1.0, Double(canvasWidth)))),
+                y: max(0.0, min(1.0, 1.0 - (Double(loc.y) / max(1.0, Double(canvasHeight)))))
+            )
+            if event.phase == .began {
+                self.viewModel.zoomByInteractiveMagnification(Double(event.magnification), isBegan: true, anchorNormalized: anchor)
+            } else if event.phase == .changed {
+                self.viewModel.zoomByInteractiveMagnification(Double(event.magnification), isBegan: false, anchorNormalized: anchor)
+            } else if event.phase == .ended || event.phase == .cancelled {
+                self.viewModel.endInteractiveVideoTransformGesture()
+            }
+            return nil
+        }) {
+            eventMonitors.append(magMon)
+        }
+    }
+
+    private static func isScrollableControlOrEditor(_ view: NSView) -> Bool {
+        var current: NSView? = view
+        while let v = current {
+            if v is NSScrollView || v is NSTextView || v is NSSlider {
+                return true
+            }
+            current = v.superview
+        }
+        return false
     }
 
     private func handleCLIArgumentsIfNeeded() {
@@ -345,6 +517,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var brightnessArg: Double?
         var contrastArg: Double?
         var showControls = false
+        var openShortcuts = false
+        var toolboxFloatArg: String?
+        var hoverPreviewSecArg: Double?
         var speedArg: Double?
         var exitAfterSec: Double?
         var benchOcclude = false
@@ -439,6 +614,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if idx + 1 < args.count { contrastArg = Double(args[idx + 1]); idx += 2 } else { idx += 1 }
             case "--show-controls":
                 showControls = true; idx += 1
+            case "--open-shortcuts":
+                openShortcuts = true; idx += 1
+            case "--toolbox-float":
+                if idx + 1 < args.count { toolboxFloatArg = args[idx + 1]; idx += 2 } else { idx += 1 }
+            case "--hover-preview-sec":
+                if idx + 1 < args.count { hoverPreviewSecArg = Double(args[idx + 1]); idx += 2 } else { idx += 1 }
             case "--smoke-exit-after":
                 if idx + 1 < args.count { exitAfterSec = Double(args[idx + 1]); idx += 2 } else { idx += 1 }
             case "--bench-occlude":
@@ -677,6 +858,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if showControls {
                 viewModel.notifyUserActivity(showControls: true)
                 viewModel.setPointerHoveringControls(true)
+            }
+            if openShortcuts {
+                viewModel.isShortcutsPresented = true
+            }
+            if let toolboxFloatArg {
+                let parts = toolboxFloatArg.split(separator: ",").compactMap { Double($0) }
+                if parts.count == 3 {
+                    viewModel.setFloatingToolboxLayout(
+                        FloatingToolboxLayout(
+                            normalizedCenterX: parts[0],
+                            normalizedCenterY: parts[1],
+                            width: parts[2],
+                            isDocked: false,
+                            isLocked: false
+                        )
+                    )
+                }
+            }
+            if let hoverPreviewSecArg {
+                viewModel.requestHoverThumbnail(at: hoverPreviewSecArg)
+                let deadline = Date().addingTimeInterval(2.5)
+                while viewModel.hoverPreviewThumbnail == nil && Date() < deadline {
+                    try? await Task.sleep(for: .milliseconds(40))
+                }
             }
             if let screenshotOut {
                 await viewModel.captureRawScreenshot(to: URL(fileURLWithPath: screenshotOut))
@@ -935,7 +1140,7 @@ struct MacVideoPlayerApp: App {
                 Button("Import Transcript (TXT/SRT/VTT)…") {
                     appDelegate.presentImportTranscriptPanel()
                 }
-                .keyboardShortcut("t", modifiers: [.command, .option])
+                .keyboardShortcut("t", modifiers: [.command, .option, .shift])
                 .disabled(appDelegate.viewModel.activeMediaItemID == nil)
 
                 Divider()
@@ -1224,16 +1429,6 @@ struct MacVideoPlayerApp: App {
                 }
                 .disabled(appDelegate.viewModel.state.media == nil)
 
-                if !appDelegate.viewModel.sidecarCandidates.isEmpty {
-                    Menu("Sidecar Subtitles (\(appDelegate.viewModel.sidecarCandidates.count))") {
-                        ForEach(appDelegate.viewModel.sidecarCandidates) { candidate in
-                            Button("Load \(candidate.displayName)") {
-                                Task { await appDelegate.viewModel.loadSidecarCandidate(candidate) }
-                            }
-                        }
-                    }
-                }
-
                 Button("Unload External Subtitle") {
                     Task { await appDelegate.viewModel.unloadExternalSubtitle() }
                 }
@@ -1275,6 +1470,21 @@ struct MacVideoPlayerApp: App {
                     appDelegate.viewModel.toggleMinimalMode()
                 }
                 .keyboardShortcut("m", modifiers: [.command, .option])
+
+                Button("Toggle Sidebar / Inspector") {
+                    appDelegate.viewModel.toggleSidebarInspector()
+                }
+                .keyboardShortcut("i", modifiers: [.command, .option])
+
+                Button("Restore Standard Layout") {
+                    appDelegate.viewModel.restoreStandardLayout()
+                }
+                .keyboardShortcut("0", modifiers: [.command, .option, .shift])
+
+                Button("Reset Floating Toolbox Position") {
+                    appDelegate.viewModel.resetFloatingToolboxLayout()
+                }
+                .keyboardShortcut("0", modifiers: [.command, .option])
 
                 Button("Show / Hide Controls") {
                     appDelegate.viewModel.toggleControlsVisibility()
@@ -1439,8 +1649,8 @@ struct MacVideoPlayerApp: App {
             }
 
             CommandGroup(after: .help) {
-                Button("Keyboard Shortcuts Reference…") {
-                    appDelegate.viewModel.isShortcutsPresented = true
+                Button("Keyboard Shortcuts Guide…") {
+                    appDelegate.viewModel.toggleShortcutsGuide()
                 }
                 .keyboardShortcut("/", modifiers: .command)
             }

@@ -17,8 +17,30 @@ public final class PlaybackClockModel: ObservableObject {
 }
 
 @MainActor
+public final class VideoTransformDisplayModel: ObservableObject {
+    @Published public var zoom: ZoomState = ZoomState()
+    @Published public var pan: PanState = PanState()
+
+    public var isZoomedOrPanned: Bool {
+        abs(zoom.scale - 1.0) >= 0.01 || zoom.mode != .fit || !pan.isCentered
+    }
+
+    public init() {}
+
+    public func sync(from transform: VideoTransformState) {
+        if zoom != transform.zoom {
+            zoom = transform.zoom
+        }
+        if pan != transform.pan {
+            pan = transform.pan
+        }
+    }
+}
+
+@MainActor
 public final class PlayerViewModel: ObservableObject {
     public let playbackClock = PlaybackClockModel()
+    public let videoTransformDisplay = VideoTransformDisplayModel()
     private var _state = PlaybackState()
     public var state: PlaybackState { _state }
 
@@ -66,6 +88,7 @@ public final class PlayerViewModel: ObservableObject {
     @Published public var selectedVideoStudioTabRaw: String = "Zoom & Pan"
     @Published public var selectedAudioStudioTabRaw: String = "Equalizer"
     @Published public var isShortcutsPresented: Bool = false
+    @Published public var isRecordingShortcut: Bool = false
     @Published public var isTextEditingFocused: Bool = false
     @Published public var subtitleStyle: SubtitleStyle = SubtitleStyle()
     @Published public var subtitlePresets: [SubtitlePreset] = SubtitlePreset.builtInPresets
@@ -73,6 +96,12 @@ public final class PlayerViewModel: ObservableObject {
     @Published public var secondarySubtitlePosition: Int = 8
     // Phase 5 Video & Audio Studio state
     @Published public var videoStudioState: VideoStudioState = VideoStudioState()
+    var interactiveVideoTransformDraft: VideoTransformState?
+    var interactiveMagnifyBaseScale: Double?
+    var videoTransformInteractionGeneration: UInt64 = 0
+    public var floatingToolboxWindowRect: CGRect = .zero
+    var preTheaterInspector: InspectorKind?
+    var lastActiveInspector: InspectorKind = .study
     @Published public var videoPresets: [VideoPreset] = VideoPreset.builtInPresets
     @Published public var activeVideoPresetID: String? = "builtin.video.standard"
     @Published public var zoomPersistencePolicy: ZoomPersistencePolicy = .resetOnNewVideo
@@ -154,6 +183,8 @@ public final class PlayerViewModel: ObservableObject {
     @Published public var timelineZoomLevel: Double = 1.0
     @Published public var timelineZoomCenterSec: TimeInterval = 0
     @Published public internal(set) var hoverPreviewThumbnail: NSImage?
+    @Published public internal(set) var hoverPreviewThumbnailTime: TimeInterval?
+    @Published public internal(set) var isHoverThumbnailLoading: Bool = false
     public internal(set) var hoverPreviewTime: TimeInterval?
     @Published public internal(set) var hoverPreviewUnsupportedReason: String?
     @Published public internal(set) var thumbnailCacheStats: ThumbnailCacheStats = .empty
@@ -161,6 +192,8 @@ public final class PlayerViewModel: ObservableObject {
     var hoverThumbnailTask: Task<Void, Never>?
     var hoverThumbnailGeneration: UInt64 = 0
     var lastHoverThumbnailBucketKey: String?
+    var pendingHoverThumbnailRequest: (timestampSec: TimeInterval, bucketKey: String, generation: UInt64)?
+    var inFlightHoverTimestamp: TimeInterval?
     var cachedTimelineMarkers: [StudyTimelineMarker]?
     // Phase 9 Media Library state (logic in PlayerViewModel+Library.swift)
     @Published public var isLibraryPresented: Bool = false
@@ -332,7 +365,6 @@ public final class PlayerViewModel: ObservableObject {
         self.database = database
         self.databaseURL = databaseURL
         self.timelineThumbnailService = TimelineThumbnailService()
-        try? database?.finalizeOrphanedActiveStudySessions()
         self.preferences = (try? database?.loadPreferences()) ?? PlayerPreferences()
         self.timelineFilter.showHoverThumbnails = self.preferences.showHoverThumbnails
         self.recentSessions = (try? database?.fetchRecentSessions(limit: 12)) ?? []
@@ -357,6 +389,11 @@ public final class PlayerViewModel: ObservableObject {
             self.lastErrorBanner = databaseStartupError
         } else if let recovery = database?.interruptedRestoreRecovery {
             self.persistenceWarningBanner = recovery.userMessage
+        }
+        if let db = database {
+            Task.detached(priority: .utility) {
+                try? db.finalizeOrphanedActiveStudySessions()
+            }
         }
     }
 
@@ -1542,9 +1579,25 @@ public final class PlayerViewModel: ObservableObject {
     // MARK: - Window Modes, Auto-Hide Controls & Screenshots
 
     public func setLayoutMode(_ mode: WindowLayoutMode) {
+        let previous = layoutMode
+        if previous != .theater && mode == .theater {
+            preTheaterInspector = activeInspectorKind
+            if preTheaterInspector != nil {
+                toggleInspector(nil)
+            }
+        }
         layoutMode = mode
         if mode == .minimal {
             isQueuePresented = false
+            isSubtitleStudioPresented = false
+            isVideoStudioPresented = false
+            isAudioStudioPresented = false
+            isStudyModePresented = false
+        } else if previous == .theater && mode == .standard {
+            if let restore = preTheaterInspector {
+                preTheaterInspector = nil
+                toggleInspector(restore)
+            }
         }
         showHUD(symbol: mode.systemImage, text: "\(mode.displayTitle) Layout")
         notifyUserActivity(showControls: mode != .minimal)
@@ -1556,6 +1609,41 @@ public final class PlayerViewModel: ObservableObject {
 
     public func toggleMinimalMode() {
         setLayoutMode(layoutMode == .minimal ? .standard : .minimal)
+    }
+
+    public func restoreStandardLayout() {
+        isBorderlessWindow = false
+        isAlwaysOnTop = false
+        let restore = preTheaterInspector
+        preTheaterInspector = nil
+        layoutMode = .standard
+        if let restore {
+            toggleInspector(restore)
+        }
+        isControlsVisible = true
+        notifyUserActivity(showControls: true)
+        showHUD(symbol: "rectangle", text: "Standard Layout Restored")
+    }
+
+    public var activeInspectorKind: InspectorKind? {
+        if isStudyModePresented { return .study }
+        if isVideoStudioPresented { return .video }
+        if isAudioStudioPresented { return .audio }
+        if isSubtitleStudioPresented { return .subtitle }
+        if isQueuePresented { return .queue }
+        return nil
+    }
+
+    public func toggleSidebarInspector() {
+        if let current = activeInspectorKind {
+            lastActiveInspector = current
+            toggleInspector(nil)
+        } else {
+            if layoutMode == .minimal || layoutMode == .miniPlayer {
+                setLayoutMode(.standard)
+            }
+            toggleInspector(lastActiveInspector)
+        }
     }
 
     public func handleEscape(isWindowFullscreen: Bool) {
@@ -1709,6 +1797,17 @@ public final class PlayerViewModel: ObservableObject {
 
         if isStudyModePresented && !nextStudy {
             saveUnsavedNoteDraftIfNeeded()
+        }
+
+        if nextSubtitle { lastActiveInspector = .subtitle }
+        else if nextVideo { lastActiveInspector = .video }
+        else if nextAudio { lastActiveInspector = .audio }
+        else if nextQueue { lastActiveInspector = .queue }
+        else if nextStudy { lastActiveInspector = .study }
+
+        if (nextSubtitle || nextVideo || nextAudio || nextQueue || nextStudy),
+           (layoutMode == .minimal || layoutMode == .miniPlayer) {
+            layoutMode = .standard
         }
 
         isSubtitleStudioPresented = nextSubtitle
@@ -1949,6 +2048,7 @@ public final class PlayerViewModel: ObservableObject {
         volumePrefsPersistTask?.cancel()
         volumePrefsPersistTask = nil
         detachAllPumpsForMediaTransition()
+        timelineThumbnailService.cancelActiveGenerationNonisolated()
         await timelineThumbnailService.cancelPendingExtractions()
         removeSleepObservers()
 

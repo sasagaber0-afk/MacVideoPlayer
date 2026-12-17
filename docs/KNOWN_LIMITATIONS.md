@@ -109,4 +109,10 @@ All limitations observed in Phases 0–4 are recorded honestly without concealme
    - **CoreAudio Device Switching & Hotplug:** `NOT TESTED` manually.
    - **Live Interactive VoiceOver Walkthrough:** `NOT TESTED` manually.
    - **Physical Multi-Monitor Fullscreen Move:** `NOT TESTED` (single display).
-   - **Product-Owner Final Release Acceptance:** `NOT TESTED` (pending owner review of RC6).
+   - **Product-Owner Final Release Acceptance:** `NOT TESTED` (pending owner review of RC7).
+
+---
+
+## 10. RC7 UX & Interaction Verification Notes
+
+1. **Automated Synthetic Keystroke Synthesis (`osascript` Error `1002`):** `System Events` keystroke injection is blocked by macOS Accessibility TCC on this host. Keyboard shortcut routing (`Space`, `⌥⌘T`, `⌘0`, `⌘/`, etc.), conflict resolution, and 120-click Study tab switching are verified deterministically via `RC7UXAndInteractionTests` and live window launch, while physical trackpad pinch/scroll feel and live interactive keyboard feel await manual product-owner testing.

@@ -243,41 +243,27 @@ public struct StudyWorkspaceView: View {
     }
 
     private var tabPicker: some View {
-        let isNarrow = viewModel.studyWorkspacePreferences.panelWidth < 430
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                ForEach(StudyWorkspaceTab.allCases) { tab in
-                    let isSelected = selectedTab == tab
-                    Button {
-                        viewModel.setStudyWorkspacePreferences { $0.selectedTabRaw = tab.rawValue }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: tab.systemImage)
-                                .font(.caption2)
-                            Text(isNarrow ? tab.compactTitle : tab.rawValue)
-                                .font(.caption.weight(isSelected ? .semibold : .regular))
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, isNarrow ? 7 : 9)
-                        .padding(.vertical, 5)
-                        .background(
-                            isSelected ? Color.accentColor.opacity(0.18) : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 6)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6)
-                                .strokeBorder(isSelected ? Color.accentColor.opacity(0.45) : Color.clear, lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(tab.rawValue)
-                    .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-                    .accessibilityIdentifier("study.tab.\(tab.id)")
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+        let items = StudyWorkspaceTab.allCases.map { tab in
+            NativePanelTabItem(
+                tab: tab,
+                title: tab.rawValue,
+                compactTitle: tab.compactTitle,
+                systemImage: tab.systemImage,
+                accessibilityID: "study.tab.\(tab.id)"
+            )
         }
+        return NativePanelTabBar(
+            items: items,
+            selection: Binding(
+                get: { selectedTab },
+                set: { newTab in
+                    viewModel.setStudyWorkspacePreferences { $0.selectedTabRaw = newTab.rawValue }
+                }
+            ),
+            panelWidth: viewModel.studyWorkspacePreferences.panelWidth
+        )
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
         .accessibilityIdentifier("study.tabPicker")
     }
 

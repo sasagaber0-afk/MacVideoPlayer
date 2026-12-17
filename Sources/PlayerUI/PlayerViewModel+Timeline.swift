@@ -125,82 +125,136 @@ public extension PlayerViewModel {
               let media = state.media,
               state.duration > 0 else {
             hoverPreviewThumbnail = nil
+            hoverPreviewThumbnailTime = nil
+            isHoverThumbnailLoading = false
             lastHoverThumbnailBucketKey = nil
             return
         }
 
         let duration = state.duration
         let quantized = ThumbnailCachePolicy.quantize(timestamp: timestampSec, duration: duration)
+        let maxDrift = ThumbnailCachePolicy.maxAcceptableDrift(forDuration: duration)
         let mediaIDKey = activeMediaItem?.id.uuidString ?? media.url.absoluteString
         let bucketKey = "\(mediaIDKey)|\(String(format: "%.3f", quantized))"
+
+        if let shownTime = hoverPreviewThumbnailTime,
+           abs(shownTime - timestampSec) > maxDrift {
+            // Never display an obsolete slide/frame from a different timestamp while loading the new one.
+            hoverPreviewThumbnail = nil
+            hoverPreviewThumbnailTime = nil
+            lastHoverThumbnailBucketKey = nil
+        }
+
         if bucketKey == lastHoverThumbnailBucketKey && hoverPreviewThumbnail != nil {
+            isHoverThumbnailLoading = false
             return
         }
 
-        hoverThumbnailTask?.cancel()
         hoverThumbnailGeneration &+= 1
         let gen = hoverThumbnailGeneration
+        pendingHoverThumbnailRequest = (timestampSec, bucketKey, gen)
+        isHoverThumbnailLoading = true
+
+        if let inFlight = inFlightHoverTimestamp,
+           abs(inFlight - timestampSec) > max(1.5, ThumbnailCachePolicy.bucketStep(forDuration: duration)) {
+            timelineThumbnailService.cancelActiveGenerationNonisolated()
+        }
+
+        guard hoverThumbnailTask == nil else { return }
+
         let fingerprint = activeMediaItem?.contentFingerprint ?? media.url.lastPathComponent
         let fileSize = activeMediaItem?.fileSizeBytes ?? 0
         let url = media.url
         let db = self.database
         let service = self.timelineThumbnailService
+        let loadGen = self.activeLoadGeneration
 
-        hoverThumbnailTask = Task { [weak self] in
-            // Light debounce prevents thrashing AVAssetImageGenerator on rapid pointer sweeps.
-            try? await Task.sleep(for: .milliseconds(55))
-            guard !Task.isCancelled else { return }
+        hoverThumbnailTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                self.hoverThumbnailTask = nil
+                self.inFlightHoverTimestamp = nil
+                if self.pendingHoverThumbnailRequest == nil {
+                    self.isHoverThumbnailLoading = false
+                }
+            }
 
-            let result = await service.thumbnail(
-                for: url,
-                at: timestampSec,
-                duration: duration,
-                mediaIdentityKey: mediaIDKey,
-                contentFingerprint: fingerprint,
-                fileSizeBytes: fileSize,
-                exact: false
-            )
-            guard !Task.isCancelled else { return }
+            while let req = self.pendingHoverThumbnailRequest {
+                self.pendingHoverThumbnailRequest = nil
+                guard !Task.isCancelled,
+                      !self.isShutDown,
+                      self.activeLoadGeneration == loadGen else { return }
 
-            switch result {
-            case let .image(data, actualSec, width, height):
-                let image = NSImage(data: data)
-                let key = TimelineThumbnailService.makeCacheKey(
+                self.inFlightHoverTimestamp = req.timestampSec
+                let result = await service.thumbnail(
+                    for: url,
+                    at: req.timestampSec,
+                    duration: duration,
                     mediaIdentityKey: mediaIDKey,
                     contentFingerprint: fingerprint,
                     fileSizeBytes: fileSize,
-                    quantizedSec: quantized
+                    exact: false
                 )
-                let entry = ThumbnailCacheEntryRecord(
-                    cacheKey: key,
-                    mediaIdentityKey: mediaIDKey,
-                    contentFingerprint: fingerprint,
-                    timestampSec: actualSec,
-                    fileName: "\(key).jpg",
-                    byteSize: Int64(data.count),
-                    width: width,
-                    height: height
-                )
-                Task.detached(priority: .utility) {
-                    try? db?.upsertThumbnailCacheEntry(entry)
+
+                guard !Task.isCancelled,
+                      !self.isShutDown,
+                      self.activeLoadGeneration == loadGen else { return }
+
+                // If the pointer already moved much farther away, drop this stale frame instead of flashing it.
+                if let latestTime = self.hoverPreviewTime,
+                   abs(latestTime - req.timestampSec) > maxDrift {
+                    if self.pendingHoverThumbnailRequest != nil {
+                        try? await Task.sleep(for: .milliseconds(16))
+                    }
+                    continue
                 }
-                await MainActor.run { [weak self] in
-                    guard let self, self.hoverThumbnailGeneration == gen else { return }
-                    self.lastHoverThumbnailBucketKey = bucketKey
-                    self.hoverPreviewThumbnail = image
-                    self.hoverPreviewUnsupportedReason = nil
-                }
-            case let .unsupportedFormat(reason):
-                await MainActor.run { [weak self] in
-                    guard let self, self.hoverThumbnailGeneration == gen else { return }
-                    self.lastHoverThumbnailBucketKey = bucketKey
+
+                switch result {
+                case let .image(data, actualSec, width, height):
+                    let image = NSImage(data: data)
+                    let reqQuantized = ThumbnailCachePolicy.quantize(timestamp: req.timestampSec, duration: duration)
+                    let key = TimelineThumbnailService.makeCacheKey(
+                        mediaIdentityKey: mediaIDKey,
+                        contentFingerprint: fingerprint,
+                        fileSizeBytes: fileSize,
+                        quantizedSec: reqQuantized
+                    )
+                    let entry = ThumbnailCacheEntryRecord(
+                        cacheKey: key,
+                        mediaIdentityKey: mediaIDKey,
+                        contentFingerprint: fingerprint,
+                        timestampSec: actualSec,
+                        fileName: "\(key).jpg",
+                        byteSize: Int64(data.count),
+                        width: width,
+                        height: height
+                    )
+                    Task.detached(priority: .utility) {
+                        try? db?.upsertThumbnailCacheEntry(entry)
+                    }
+                    if self.hoverThumbnailGeneration == req.generation || self.pendingHoverThumbnailRequest == nil {
+                        self.lastHoverThumbnailBucketKey = req.bucketKey
+                        self.hoverPreviewThumbnail = image
+                        self.hoverPreviewThumbnailTime = actualSec
+                        self.hoverPreviewUnsupportedReason = nil
+                        self.isHoverThumbnailLoading = false
+                    }
+                case let .unsupportedFormat(reason):
+                    self.lastHoverThumbnailBucketKey = req.bucketKey
                     self.hoverPreviewThumbnail = nil
+                    self.hoverPreviewThumbnailTime = nil
                     self.hoverPreviewUnsupportedReason = reason
+                    self.isHoverThumbnailLoading = false
+                case .unavailable:
+                    if self.pendingHoverThumbnailRequest == nil {
+                        self.hoverPreviewThumbnail = nil
+                        self.hoverPreviewThumbnailTime = nil
+                        self.isHoverThumbnailLoading = false
+                    }
                 }
-            case .unavailable:
-                await MainActor.run { [weak self] in
-                    guard let self, self.hoverThumbnailGeneration == gen else { return }
-                    self.hoverPreviewThumbnail = nil
+
+                if self.pendingHoverThumbnailRequest != nil {
+                    try? await Task.sleep(for: .milliseconds(16))
                 }
             }
         }
@@ -209,10 +263,15 @@ public extension PlayerViewModel {
     func cancelHoverThumbnail() {
         hoverThumbnailTask?.cancel()
         hoverThumbnailTask = nil
+        pendingHoverThumbnailRequest = nil
+        inFlightHoverTimestamp = nil
         hoverThumbnailGeneration &+= 1
         lastHoverThumbnailBucketKey = nil
         hoverPreviewTime = nil
         hoverPreviewThumbnail = nil
+        hoverPreviewThumbnailTime = nil
+        isHoverThumbnailLoading = false
+        timelineThumbnailService.cancelActiveGenerationNonisolated()
     }
 
     func refreshThumbnailCacheStats() async {

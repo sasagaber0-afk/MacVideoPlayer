@@ -12,6 +12,7 @@ public struct TimelineScrubberView: View {
     public let markers: [StudyTimelineMarker]
     public let zoomWindow: TimelineZoomWindow?
     public let hoverThumbnail: NSImage?
+    public let isHoverThumbnailLoading: Bool
     public let showHoverThumbnails: Bool
     public let onScrubbingChanged: (Bool) -> Void
     public let onSeek: (TimeInterval) -> Void
@@ -34,6 +35,7 @@ public struct TimelineScrubberView: View {
         markers: [StudyTimelineMarker] = [],
         zoomWindow: TimelineZoomWindow? = nil,
         hoverThumbnail: NSImage? = nil,
+        isHoverThumbnailLoading: Bool = false,
         showHoverThumbnails: Bool = true,
         onScrubbingChanged: @escaping (Bool) -> Void,
         onSeek: @escaping (TimeInterval) -> Void,
@@ -49,6 +51,7 @@ public struct TimelineScrubberView: View {
         self.markers = markers
         self.zoomWindow = zoomWindow
         self.hoverThumbnail = hoverThumbnail
+        self.isHoverThumbnailLoading = isHoverThumbnailLoading
         self.showHoverThumbnails = showHoverThumbnails
         self.onScrubbingChanged = onScrubbingChanged
         self.onSeek = onSeek
@@ -259,10 +262,12 @@ public struct TimelineScrubberView: View {
         nearestMarker: StudyTimelineMarker?
     ) -> some View {
         let hasThumb = showHoverThumbnails && hoverThumbnail != nil
-        let cardWidth: CGFloat = hasThumb ? 164 : 80
+        let showLoadingThumb = showHoverThumbnails && !hasThumb && isHoverThumbnailLoading
+        let hasVisualCard = hasThumb || showLoadingThumb
+        let cardWidth: CGFloat = hasVisualCard ? 164 : 80
         let halfCard = cardWidth * 0.5
         let pillX = max(halfCard, min(width - halfCard, width * ratio))
-        let yOffset: CGFloat = hasThumb ? -68 : (nearestMarker != nil ? -22 : -14)
+        let yOffset: CGFloat = hasVisualCard ? -68 : (nearestMarker != nil ? -22 : -14)
 
         VStack(spacing: 4) {
             if hasThumb, let nsImage = hoverThumbnail {
@@ -271,6 +276,14 @@ public struct TimelineScrubberView: View {
                     .aspectRatio(contentMode: .fill)
                     .frame(width: 156, height: 88)
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            } else if showLoadingThumb {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.black.opacity(0.45))
+                    ProgressView()
+                        .controlSize(.small)
+                }
+                .frame(width: 156, height: 88)
             }
 
             HStack(spacing: 4) {
@@ -296,8 +309,8 @@ public struct TimelineScrubberView: View {
             }
         }
         .padding(.horizontal, 7)
-        .padding(.vertical, hasThumb ? 6 : 3)
-        .mvpGlassSurface(in: RoundedRectangle(cornerRadius: hasThumb ? 10 : 12, style: .continuous), interactive: false)
+        .padding(.vertical, hasVisualCard ? 6 : 3)
+        .mvpGlassSurface(in: RoundedRectangle(cornerRadius: hasVisualCard ? 10 : 12, style: .continuous), interactive: false)
         .fixedSize()
         .position(x: pillX, y: yOffset)
         .allowsHitTesting(false)

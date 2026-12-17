@@ -9,6 +9,9 @@ public struct SettingsView: View {
     @State private var pendingRestoreURL: URL?
     @State private var backupStatusMessage: String?
     @State private var newProfileName: String = ""
+    @State private var shortcutSearchQuery: String = ""
+    @State private var shortcutCategoryFilter: ShortcutCategory?
+    @State private var recordingAction: ShortcutAction?
 
     public init(viewModel: PlayerViewModel) {
         self.viewModel = viewModel
@@ -226,8 +229,7 @@ public struct SettingsView: View {
                 Label("Interface", systemImage: "macwindow")
             }
 
-            ShortcutsReferenceListView(customShortcuts: viewModel.preferences.customShortcuts)
-                .padding()
+            shortcutEditorTab
                 .tabItem {
                     Label("Shortcuts", systemImage: "keyboard")
                 }
@@ -283,9 +285,26 @@ public struct SettingsView: View {
                     .font(.caption)
                 }
 
-                Section("Input, Scroll Wheel & Media Keys") {
+                Section("Trackpad, Scroll Wheel & Toolbox") {
                     Picker(
-                        "Scroll Wheel Over Video",
+                        "Trackpad Gestures",
+                        selection: Binding(
+                            get: { viewModel.preferences.trackpadGestureMode },
+                            set: { val in viewModel.updatePreferences { $0.trackpadGestureMode = val } }
+                        )
+                    ) {
+                        ForEach(TrackpadGestureMode.allCases) { mode in
+                            Text(mode.displayTitle).tag(mode)
+                        }
+                    }
+                    .accessibilityIdentifier("settings.trackpadGestureMode")
+
+                    Text(viewModel.preferences.trackpadGestureMode.summaryDescription)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+
+                    Picker(
+                        "Mouse Scroll Wheel Over Video",
                         selection: Binding(
                             get: { viewModel.preferences.scrollWheelBehavior },
                             set: { val in viewModel.updatePreferences { $0.scrollWheelBehavior = val } }
@@ -304,76 +323,23 @@ public struct SettingsView: View {
                         )
                     )
 
+                    HStack {
+                        Text("Floating Playback Toolbox")
+                            .font(.callout)
+                        Spacer()
+                        Button("Dock & Reset Position") {
+                            viewModel.resetFloatingToolboxLayout()
+                        }
+                        .controlSize(.small)
+                        Button(viewModel.preferences.floatingToolboxLayout.isLocked ? "Unlock" : "Lock") {
+                            viewModel.toggleFloatingToolboxLock()
+                        }
+                        .controlSize(.small)
+                    }
+
                     Text("System-wide global shortcuts are deferred (requires an Accessibility hotkey daemon outside the App Sandbox).")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
-                }
-
-                Section("Custom In-App Shortcuts") {
-                    ForEach(ShortcutAction.allCases) { action in
-                        let current = viewModel.preferences.customShortcuts[action] ?? action.defaultBinding
-                        HStack(spacing: 8) {
-                            Text(action.displayTitle)
-                                .font(.caption)
-                            Spacer()
-                            TextField(
-                                "Key",
-                                text: Binding(
-                                    get: { current.key },
-                                    set: { newKey in
-                                        let trimmed = String(newKey.trimmingCharacters(in: .whitespaces).prefix(6))
-                                        if trimmed.isEmpty {
-                                            viewModel.removeCustomShortcut(action: action)
-                                        } else {
-                                            viewModel.updateCustomShortcut(
-                                                action: action,
-                                                binding: CustomShortcutBinding(key: trimmed, modifiers: current.modifiers)
-                                            )
-                                        }
-                                    }
-                                )
-                            )
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 64)
-                            Toggle("⌘", isOn: Binding(
-                                get: { current.modifiers.contains("command") },
-                                set: { on in
-                                    var mods = Set(current.modifiers)
-                                    if on { mods.insert("command") } else { mods.remove("command") }
-                                    viewModel.updateCustomShortcut(action: action, binding: CustomShortcutBinding(key: current.key, modifiers: Array(mods)))
-                                }
-                            ))
-                            .toggleStyle(.button)
-                            .controlSize(.mini)
-                            Toggle("⌥", isOn: Binding(
-                                get: { current.modifiers.contains("option") },
-                                set: { on in
-                                    var mods = Set(current.modifiers)
-                                    if on { mods.insert("option") } else { mods.remove("option") }
-                                    viewModel.updateCustomShortcut(action: action, binding: CustomShortcutBinding(key: current.key, modifiers: Array(mods)))
-                                }
-                            ))
-                            .toggleStyle(.button)
-                            .controlSize(.mini)
-                            if viewModel.preferences.customShortcuts[action] != nil {
-                                Button("Reset") {
-                                    viewModel.removeCustomShortcut(action: action)
-                                }
-                                .controlSize(.mini)
-                            }
-                        }
-                    }
-
-                    if !viewModel.shortcutConflicts.isEmpty {
-                        Text("Shortcut conflict detected: \(viewModel.shortcutConflicts.map(\.displayLabel).joined(separator: ", "))")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                    }
-
-                    Button("Reset All Custom Shortcuts to Defaults") {
-                        viewModel.resetShortcutsToDefaults()
-                    }
-                    .font(.caption)
                 }
             }
             .formStyle(.grouped)
@@ -466,6 +432,214 @@ public struct SettingsView: View {
             }
         } message: {
             Text("Restoring a .mvpbak bundle replaces your current study database (a safety recovery snapshot of your existing database will be saved automatically before replacement). Original video files on disk are never modified.")
+        }
+        .onDisappear {
+            recordingAction = nil
+            viewModel.isRecordingShortcut = false
+        }
+    }
+
+    private var filteredShortcutActions: [ShortcutAction] {
+        let q = shortcutSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return ShortcutAction.allCases.filter { action in
+            if let cat = shortcutCategoryFilter, action.category != cat {
+                return false
+            }
+            guard !q.isEmpty else { return true }
+            let binding = viewModel.effectiveBinding(for: action).displayLabel.lowercased()
+            return action.displayTitle.lowercased().contains(q)
+                || action.category.displayTitle.lowercased().contains(q)
+                || binding.contains(q)
+        }
+    }
+
+    private var shortcutEditorTab: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                TextField("Search commands or shortcuts…", text: $shortcutSearchQuery)
+                    .textFieldStyle(.roundedBorder)
+                Picker("Category", selection: $shortcutCategoryFilter) {
+                    Text("All Categories").tag(ShortcutCategory?.none)
+                    ForEach(ShortcutCategory.allCases) { cat in
+                        Text(cat.displayTitle).tag(ShortcutCategory?.some(cat))
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 140)
+            }
+
+            if !viewModel.shortcutConflicts.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(viewModel.shortcutConflicts) { conflict in
+                        HStack {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                            Text("Conflict (\(conflict.displayLabel)): \(conflict.actions.map(\.displayTitle).joined(separator: " vs "))")
+                                .font(.caption)
+                            Spacer()
+                            if let extra = conflict.actions.dropFirst().first {
+                                Button("Clear \(extra.displayTitle)") {
+                                    viewModel.clearCustomShortcut(action: extra)
+                                }
+                                .controlSize(.mini)
+                            }
+                        }
+                    }
+                }
+                .padding(8)
+                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            List(filteredShortcutActions) { action in
+                let binding = viewModel.effectiveBinding(for: action)
+                let isCustom = viewModel.preferences.customShortcuts[action] != nil
+                let isRecording = recordingAction == action
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(action.displayTitle)
+                            .font(.callout)
+                        Text(action.category.displayTitle)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+
+                    Button {
+                        if isRecording {
+                            recordingAction = nil
+                            viewModel.isRecordingShortcut = false
+                        } else {
+                            recordingAction = action
+                            viewModel.isRecordingShortcut = true
+                        }
+                    } label: {
+                        Text(isRecording ? "Press Key…" : binding.displayLabel)
+                            .font(.caption.monospaced().weight(.semibold))
+                            .frame(minWidth: 88)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(isRecording ? .orange : (isCustom ? .accentColor : .secondary.opacity(0.3)))
+                    .controlSize(.small)
+                    .accessibilityIdentifier("settings.shortcut.record.\(action.rawValue)")
+
+                    Button("Clear") {
+                        recordingAction = nil
+                        viewModel.isRecordingShortcut = false
+                        viewModel.clearCustomShortcut(action: action)
+                    }
+                    .controlSize(.mini)
+                    .disabled(binding.isUnassigned)
+
+                    if isCustom {
+                        Button("Reset") {
+                            recordingAction = nil
+                            viewModel.isRecordingShortcut = false
+                            viewModel.removeCustomShortcut(action: action)
+                        }
+                        .controlSize(.mini)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .background {
+                if let activeAction = recordingAction {
+                    ShortcutKeyCaptureHelper { key, mods in
+                        recordingAction = nil
+                        viewModel.isRecordingShortcut = false
+                        if key == "__CANCEL__" { return }
+                        viewModel.updateCustomShortcut(
+                            action: activeAction,
+                            binding: CustomShortcutBinding(key: key, modifiers: mods)
+                        )
+                    }
+                    .frame(width: 0, height: 0)
+                }
+            }
+
+            HStack {
+                Toggle(
+                    "Show shortcut hints in tooltips",
+                    isOn: Binding(
+                        get: { viewModel.preferences.showShortcutHintsInTooltips },
+                        set: { val in viewModel.updatePreferences { $0.showShortcutHintsInTooltips = val } }
+                    )
+                )
+                .font(.caption)
+                Spacer()
+                Button("Reset All to Defaults") {
+                    recordingAction = nil
+                    viewModel.isRecordingShortcut = false
+                    viewModel.resetShortcutsToDefaults()
+                }
+                .controlSize(.small)
+            }
+        }
+        .padding(14)
+    }
+}
+
+private struct ShortcutKeyCaptureHelper: NSViewRepresentable {
+    let onCapture: (String, [String]) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onCapture: onCapture)
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        context.coordinator.start()
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.onCapture = onCapture
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.stop()
+    }
+
+    final class Coordinator {
+        var onCapture: (String, [String]) -> Void
+        private var monitor: Any?
+
+        init(onCapture: @escaping (String, [String]) -> Void) {
+            self.onCapture = onCapture
+        }
+
+        func start() {
+            stop()
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self else { return event }
+                if event.keyCode == 53 {
+                    self.onCapture("__CANCEL__", [])
+                    return nil
+                }
+                var mods: [String] = []
+                if event.modifierFlags.contains(.command) { mods.append("command") }
+                if event.modifierFlags.contains(.option) { mods.append("option") }
+                if event.modifierFlags.contains(.control) { mods.append("control") }
+                if event.modifierFlags.contains(.shift) { mods.append("shift") }
+                let key: String
+                switch event.keyCode {
+                case 49: key = "Space"
+                case 123: key = "Left"
+                case 124: key = "Right"
+                case 125: key = "Down"
+                case 126: key = "Up"
+                default: key = event.charactersIgnoringModifiers ?? ""
+                }
+                guard !key.isEmpty else { return nil }
+                self.onCapture(key, mods)
+                return nil
+            }
+        }
+
+        func stop() {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
         }
     }
 }

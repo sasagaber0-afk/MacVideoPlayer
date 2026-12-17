@@ -193,20 +193,28 @@ public struct ThumbnailCachePolicy: Sendable, Equatable {
         self.jpegQuality = max(0.3, min(0.95, jpegQuality))
     }
 
-    /// Adaptive quantization bucket to maximize cache hits across 1–3 hour lectures.
+    /// Adaptive quantization bucket to balance crisp slide accuracy and cache hits across 1–3 hour lectures.
+    public static func bucketStep(forDuration duration: TimeInterval) -> TimeInterval {
+        let safeDuration = max(0, duration.isFinite ? duration : 0)
+        if safeDuration < 120 {
+            return 0.5
+        } else if safeDuration < 1200 {
+            return 1.0
+        } else if safeDuration < 3600 {
+            return 1.5
+        } else {
+            return 2.0
+        }
+    }
+
+    public static func maxAcceptableDrift(forDuration duration: TimeInterval) -> TimeInterval {
+        max(2.0, bucketStep(forDuration: duration) * 1.75)
+    }
+
     public static func quantize(timestamp: TimeInterval, duration: TimeInterval) -> TimeInterval {
         let safeTime = max(0, timestamp.isFinite ? timestamp : 0)
         let safeDuration = max(0, duration.isFinite ? duration : 0)
-        let step: TimeInterval
-        if safeDuration < 120 {
-            step = 0.5
-        } else if safeDuration < 1200 {
-            step = 1.0
-        } else if safeDuration < 5400 {
-            step = 2.0
-        } else {
-            step = 5.0
-        }
+        let step = bucketStep(forDuration: safeDuration)
         let quantized = (safeTime / step).rounded() * step
         return safeDuration > 0 ? min(safeDuration, max(0, quantized)) : quantized
     }

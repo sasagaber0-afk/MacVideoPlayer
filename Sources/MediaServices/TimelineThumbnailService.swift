@@ -24,8 +24,17 @@ public actor TimelineThumbnailService {
         var modifiedAt: Date
     }
 
+    private struct SendableGeneratorBox: @unchecked Sendable {
+        let generator: AVAssetImageGenerator
+    }
+
     private var memoryCache: [String: MemoryCacheEntry] = [:]
     private var activeMediaKey: String?
+    private var playableCache: [URL: Bool] = [:]
+    private var cachedGeneratorURL: URL?
+    private var cachedGenerator: SendableGeneratorBox?
+    private let activeGeneratorLock = NSLock()
+    private nonisolated(unsafe) var activeInFlightGenerator: SendableGeneratorBox?
 
     public init(
         cacheDirectory: URL? = nil,
@@ -89,18 +98,23 @@ public actor TimelineThumbnailService {
             return .image(data, timestampSec: quantized, width: w, height: h)
         }
 
-        let asset = AVURLAsset(url: url)
-        do {
-            let playable = try await asset.load(.isPlayable)
-            guard playable else {
-                return .unsupportedFormat("Container/codec not supported by native AVFoundation thumbnailer.")
+        let isPlayable: Bool
+        if let cachedPlayable = playableCache[url] {
+            isPlayable = cachedPlayable
+        } else {
+            let asset = AVURLAsset(url: url)
+            do {
+                let playable = try await asset.load(.isPlayable)
+                let hasVideo = playable ? !(try await asset.loadTracks(withMediaType: .video)).isEmpty : false
+                playableCache[url] = hasVideo
+                isPlayable = hasVideo
+            } catch {
+                playableCache[url] = false
+                isPlayable = false
             }
-            let videoTracks = try await asset.loadTracks(withMediaType: .video)
-            guard !videoTracks.isEmpty else {
-                return .unsupportedFormat("Media has no video track for thumbnail preview.")
-            }
-        } catch {
-            return .unsupportedFormat("Thumbnail preview unavailable for this container.")
+        }
+        guard isPlayable else {
+            return .unsupportedFormat("Container/codec not supported by native AVFoundation thumbnailer.")
         }
 
         try? Task.checkCancellation()
@@ -109,9 +123,21 @@ public actor TimelineThumbnailService {
             activeMediaKey = mediaIdentityKey
         }
 
+        let generatorBox = reusableGenerator(for: url)
+        activeGeneratorLock.withLock {
+            activeInFlightGenerator = generatorBox
+        }
+        defer {
+            activeGeneratorLock.withLock {
+                if activeInFlightGenerator?.generator === generatorBox.generator {
+                    activeInFlightGenerator = nil
+                }
+            }
+        }
+
         do {
             let (cgImage, resolvedSec) = try await Self.extractImageOffActor(
-                assetURL: url,
+                generatorBox: generatorBox,
                 quantizedSec: quantized,
                 maxImageWidth: policy.maxImageWidth,
                 exact: exact
@@ -155,33 +181,71 @@ public actor TimelineThumbnailService {
         )
     }
 
+    public nonisolated func cancelActiveGenerationNonisolated() {
+        let box = activeGeneratorLock.withLock { activeInFlightGenerator }
+        box?.generator.cancelAllCGImageGeneration()
+    }
+
     public func cancelPendingExtractions() {
         activeMediaKey = nil
+        cancelActiveGenerationNonisolated()
+    }
+
+    private func reusableGenerator(for url: URL) -> SendableGeneratorBox {
+        if cachedGeneratorURL == url, let cachedGenerator {
+            return cachedGenerator
+        }
+        let asset = AVURLAsset(url: url)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: policy.maxImageWidth, height: policy.maxImageWidth)
+        let box = SendableGeneratorBox(generator: generator)
+        cachedGeneratorURL = url
+        cachedGenerator = box
+        return box
+    }
+
+    public func cachedMemoryThumbnail(
+        mediaIdentityKey: String,
+        contentFingerprint: String,
+        fileSizeBytes: Int64,
+        at timestampSec: TimeInterval,
+        duration: TimeInterval
+    ) -> TimelineThumbnailResult? {
+        let quantized = ThumbnailCachePolicy.quantize(timestamp: timestampSec, duration: duration)
+        let key = Self.makeCacheKey(
+            mediaIdentityKey: mediaIdentityKey,
+            contentFingerprint: contentFingerprint,
+            fileSizeBytes: fileSizeBytes,
+            quantizedSec: quantized
+        )
+        guard var hit = memoryCache[key] else { return nil }
+        hit.lastAccessed = Date()
+        memoryCache[key] = hit
+        return .image(hit.data, timestampSec: hit.timestampSec, width: hit.width, height: hit.height)
     }
 
     nonisolated private static func extractImageOffActor(
-        assetURL: URL,
+        generatorBox: SendableGeneratorBox,
         quantizedSec: TimeInterval,
         maxImageWidth: Int,
         exact: Bool
     ) async throws -> (CGImage, TimeInterval) {
         try await Task.detached(priority: .utility) {
             try Task.checkCancellation()
-            let asset = AVURLAsset(url: assetURL)
-            let generator = AVAssetImageGenerator(asset: asset)
+            let generator = generatorBox.generator
             generator.appliesPreferredTrackTransform = true
             generator.maximumSize = CGSize(width: maxImageWidth, height: maxImageWidth)
             if exact {
                 generator.requestedTimeToleranceBefore = .zero
                 generator.requestedTimeToleranceAfter = .zero
             } else {
-                let tol = CMTime(seconds: 0.5, preferredTimescale: 600)
+                let tol = CMTime(seconds: 0.25, preferredTimescale: 600)
                 generator.requestedTimeToleranceBefore = tol
                 generator.requestedTimeToleranceAfter = tol
             }
             let targetTime = CMTime(seconds: quantizedSec, preferredTimescale: 600)
-            var actualTime = CMTime.zero
-            let cgImage = try generator.copyCGImage(at: targetTime, actualTime: &actualTime)
+            let (cgImage, actualTime) = try await generator.image(at: targetTime)
             try Task.checkCancellation()
             let actualSec = CMTimeGetSeconds(actualTime)
             let resolvedSec = actualSec.isFinite ? max(0, actualSec) : quantizedSec

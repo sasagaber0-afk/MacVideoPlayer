@@ -51,6 +51,9 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     private var lastAppliedVideoTransform: VideoTransformState?
     private var lastAppliedCanvasAspectRatio: Double?
     private var lastAppliedVideoAdjustments: VideoAdjustmentState?
+    private let interactiveTransformLock = NSLock()
+    private var pendingInteractiveTransform: (transform: VideoTransformState, aspect: Double?, generation: UInt64)?
+    private var interactiveTransformDrainScheduled = false
     private let playbackActivityLock = NSLock()
     private nonisolated(unsafe) var playbackActivityToken: NSObjectProtocol?
     private let generationLock = NSLock()
@@ -151,6 +154,7 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
 
     public func load(media: MediaDescriptor, generation: UInt64) async throws {
         setActiveMediaGeneration(generation)
+        cancelPendingInteractiveTransform()
         let loadSignpost = Self.engineSignposter.beginInterval("MediaOpen")
         defer { Self.engineSignposter.endInterval("MediaOpen", loadSignpost) }
 
@@ -245,6 +249,7 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     }
 
     public func shutdown() async {
+        cancelPendingInteractiveTransform()
         let host = await MainActor.run { self.renderView }
         let layerToDetach = handleLock.withLock { () -> LibmpvCAOpenGLLayer? in
             safeHandle = nil
@@ -554,102 +559,150 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     // MARK: - Phase 5 Video Studio & Audio Studio
 
     public func applyVideoTransform(_ transform: VideoTransformState, canvasAspectRatio: Double?) async throws {
-        try await applyVideoTransform(transform, canvasAspectRatio: canvasAspectRatio, generation: activeMediaGeneration)
+        try await applyVideoTransform(transform, canvasAspectRatio: canvasAspectRatio, generation: activeMediaGeneration, forceApply: false)
     }
 
     public func applyVideoTransform(_ transform: VideoTransformState, canvasAspectRatio: Double?, generation: UInt64) async throws {
-        try await onWorkerForGeneration(generation) {
-            let prev = self.lastAppliedVideoTransform
-            let prevAspect = self.lastAppliedCanvasAspectRatio
+        try await applyVideoTransform(transform, canvasAspectRatio: canvasAspectRatio, generation: generation, forceApply: false)
+    }
 
-            // 1. Flip (libavfilter hflip/vflip only when enabled; empty string restores zero-copy VideoToolbox)
-            let targetVF = transform.mpvFlipVideoFilter
-            if prev?.mpvFlipVideoFilter != targetVF {
-                if (self.getString("vf") ?? "") != targetVF {
-                    try self.setString("vf", targetVF)
-                }
-            }
-            // 2. Rotation (0 / 90 / 180 / 270)
-            if prev?.rotation != transform.rotation {
-                try self.setInt64("video-rotate", Int64(transform.rotation.rawValue))
-            }
-            // 3. Display crop
-            let cropStr = transform.crop.mpvVideoCropString
-            if prev?.crop.mpvVideoCropString != cropStr {
-                if (self.getString("video-crop") ?? "") != cropStr {
-                    try self.setString("video-crop", cropStr)
-                }
-            }
-            // 4. Aspect ratio override
-            let aspectStr = transform.aspectRatio.mpvAspectOverrideString
-            if prev?.aspectRatio.mpvAspectOverrideString != aspectStr {
-                try self.setString("video-aspect-override", aspectStr)
-            }
-
-            // 5. Fit / Fill / Fit Width / Fit Height / 100% Original / Zoom
-            let zoomChanged = prev?.zoom != transform.zoom || prevAspect != canvasAspectRatio
-            if zoomChanged {
-                switch transform.zoom.mode {
-                case .fit:
-                    if prev?.zoom.mode != .fit {
-                        try self.setString("video-unscaled", "no")
-                        try self.setDouble("panscan", 0.0)
-                    }
-                    try self.setDouble("video-zoom", transform.zoom.mpvVideoZoom)
-                case .fill:
-                    if prev?.zoom.mode != .fill {
-                        try self.setString("video-unscaled", "no")
-                        try self.setDouble("panscan", 1.0)
-                    }
-                    try self.setDouble("video-zoom", transform.zoom.mpvVideoZoom)
-                case .original:
-                    if prev?.zoom.mode != .original {
-                        try self.setString("video-unscaled", "yes")
-                        try self.setDouble("panscan", 0.0)
-                    }
-                    try self.setDouble("video-zoom", transform.zoom.mpvVideoZoom)
-                case .fitToWidth, .fitToHeight:
-                    if prev?.zoom.mode != transform.zoom.mode {
-                        try self.setString("video-unscaled", "no")
-                        try self.setDouble("panscan", 0.0)
-                    }
-                    let srcAspect = self.getDouble("video-params/aspect") ?? (16.0 / 9.0)
-                    let canvasAspect = canvasAspectRatio ?? srcAspect
-                    let axisMult = ZoomPanGeometry.effectiveZoomForFitMode(
-                        transform.zoom.mode,
-                        sourceAspect: srcAspect,
-                        canvasAspect: canvasAspect
-                    ) ?? 1.0
-                    let effectiveScale = axisMult * transform.zoom.clampedScale
-                    try self.setDouble("video-zoom", log2(max(0.25, effectiveScale)))
-                case .custom:
-                    if prev?.zoom.mode != .custom {
-                        try self.setString("video-unscaled", "no")
-                        try self.setDouble("panscan", 0.0)
-                    }
-                    try self.setDouble("video-zoom", transform.zoom.mpvVideoZoom)
-                }
-            }
-
-            // 6. Clamped pan
-            let clampedPan = ZoomPanGeometry.clampedPan(
-                transform.pan,
-                forScale: transform.zoom.clampedScale,
-                mode: transform.zoom.mode
-            )
-            let prevClampedPan = prev.map {
-                ZoomPanGeometry.clampedPan($0.pan, forScale: $0.zoom.clampedScale, mode: $0.zoom.mode)
-            }
-            if prevClampedPan?.x != clampedPan.x {
-                try self.setDouble("video-pan-x", clampedPan.x)
-            }
-            if prevClampedPan?.y != clampedPan.y {
-                try self.setDouble("video-pan-y", clampedPan.y)
-            }
-
-            self.lastAppliedVideoTransform = transform
-            self.lastAppliedCanvasAspectRatio = canvasAspectRatio
+    public func applyVideoTransform(_ transform: VideoTransformState, canvasAspectRatio: Double?, generation: UInt64, forceApply: Bool) async throws {
+        if forceApply {
+            cancelPendingInteractiveTransform()
         }
+        try await onWorkerForGeneration(generation) {
+            try self.applyVideoTransformOnWorker(transform, canvasAspectRatio: canvasAspectRatio, forceApply: forceApply)
+        }
+    }
+
+    public func cancelPendingInteractiveTransform() {
+        interactiveTransformLock.withLock {
+            pendingInteractiveTransform = nil
+        }
+    }
+
+    public func submitInteractiveVideoTransform(_ transform: VideoTransformState, canvasAspectRatio: Double?, generation: UInt64) {
+        let shouldSchedule = interactiveTransformLock.withLock { () -> Bool in
+            pendingInteractiveTransform = (transform, canvasAspectRatio, generation)
+            guard !interactiveTransformDrainScheduled else { return false }
+            interactiveTransformDrainScheduled = true
+            return true
+        }
+        guard shouldSchedule else { return }
+        workerQueue.async { [weak self] in
+            self?.drainInteractiveVideoTransformOnWorker()
+        }
+    }
+
+    private func drainInteractiveVideoTransformOnWorker() {
+        while true {
+            let next: (transform: VideoTransformState, aspect: Double?, generation: UInt64)? = interactiveTransformLock.withLock {
+                if let pending = pendingInteractiveTransform {
+                    pendingInteractiveTransform = nil
+                    return pending
+                }
+                interactiveTransformDrainScheduled = false
+                return nil
+            }
+            guard let next else { return }
+            guard !isShutDown, isGenerationCurrent(next.generation) else { continue }
+            try? applyVideoTransformOnWorker(next.transform, canvasAspectRatio: next.aspect, forceApply: false)
+        }
+    }
+
+    private func applyVideoTransformOnWorker(_ transform: VideoTransformState, canvasAspectRatio: Double?, forceApply: Bool) throws {
+        let prev = forceApply ? nil : self.lastAppliedVideoTransform
+        let prevAspect = forceApply ? nil : self.lastAppliedCanvasAspectRatio
+
+        // 1. Flip (libavfilter hflip/vflip only when enabled; empty string restores zero-copy VideoToolbox)
+        let targetVF = transform.mpvFlipVideoFilter
+        if prev?.mpvFlipVideoFilter != targetVF {
+            if (self.getString("vf") ?? "") != targetVF {
+                try self.setString("vf", targetVF)
+            }
+        }
+        // 2. Rotation (0 / 90 / 180 / 270)
+        if prev?.rotation != transform.rotation {
+            try self.setInt64("video-rotate", Int64(transform.rotation.rawValue))
+        }
+        // 3. Display crop
+        let cropStr = transform.crop.mpvVideoCropString
+        if prev?.crop.mpvVideoCropString != cropStr {
+            if (self.getString("video-crop") ?? "") != cropStr {
+                try self.setString("video-crop", cropStr)
+            }
+        }
+        // 4. Aspect ratio override
+        let aspectStr = transform.aspectRatio.mpvAspectOverrideString
+        if prev?.aspectRatio.mpvAspectOverrideString != aspectStr {
+            try self.setString("video-aspect-override", aspectStr)
+        }
+
+        // 5. Fit / Fill / Fit Width / Fit Height / 100% Original / Zoom
+        let zoomChanged = prev?.zoom != transform.zoom || prevAspect != canvasAspectRatio
+        if zoomChanged {
+            switch transform.zoom.mode {
+            case .fit:
+                if prev?.zoom.mode != .fit {
+                    try self.setString("video-unscaled", "no")
+                    try self.setDouble("panscan", 0.0)
+                }
+                try self.setDouble("video-zoom", transform.zoom.mpvVideoZoom)
+            case .fill:
+                if prev?.zoom.mode != .fill {
+                    try self.setString("video-unscaled", "no")
+                    try self.setDouble("panscan", 1.0)
+                }
+                try self.setDouble("video-zoom", transform.zoom.mpvVideoZoom)
+            case .original:
+                if prev?.zoom.mode != .original {
+                    try self.setString("video-unscaled", "yes")
+                    try self.setDouble("panscan", 0.0)
+                }
+                try self.setDouble("video-zoom", transform.zoom.mpvVideoZoom)
+            case .fitToWidth, .fitToHeight:
+                if prev?.zoom.mode != transform.zoom.mode {
+                    try self.setString("video-unscaled", "no")
+                    try self.setDouble("panscan", 0.0)
+                }
+                let srcAspect = self.getDouble("video-params/aspect") ?? (16.0 / 9.0)
+                let canvasAspect = canvasAspectRatio ?? srcAspect
+                let axisMult = ZoomPanGeometry.effectiveZoomForFitMode(
+                    transform.zoom.mode,
+                    sourceAspect: srcAspect,
+                    canvasAspect: canvasAspect
+                ) ?? 1.0
+                let effectiveScale = axisMult * transform.zoom.clampedScale
+                try self.setDouble("video-zoom", log2(max(0.25, effectiveScale)))
+            case .custom:
+                if prev?.zoom.mode != .custom {
+                    try self.setString("video-unscaled", "no")
+                    try self.setDouble("panscan", 0.0)
+                }
+                try self.setDouble("video-zoom", transform.zoom.mpvVideoZoom)
+            }
+        }
+
+        // 6. Clamped pan
+        let clampedPan = ZoomPanGeometry.clampedPan(
+            transform.pan,
+            forScale: transform.zoom.clampedScale,
+            mode: transform.zoom.mode
+        )
+        let prevClampedPan = prev.map {
+            ZoomPanGeometry.clampedPan($0.pan, forScale: $0.zoom.clampedScale, mode: $0.zoom.mode)
+        }
+        if prevClampedPan?.x != clampedPan.x {
+            try self.setDouble("video-pan-x", clampedPan.x)
+        }
+        if prevClampedPan?.y != clampedPan.y {
+            try self.setDouble("video-pan-y", clampedPan.y)
+        }
+
+        self.lastAppliedVideoTransform = transform
+        self.lastAppliedCanvasAspectRatio = canvasAspectRatio
+        let layer = self.handleLock.withLock { self.attachedLayer }
+        layer?.scheduleDisplay()
     }
 
     public func applyVideoAdjustments(_ adjustments: VideoAdjustmentState) async throws {

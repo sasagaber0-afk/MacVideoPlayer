@@ -63,7 +63,10 @@ extension PlayerViewModel {
 
         guard gen == activeLoadGeneration, !isShutDown else { return }
         activeVideoPresetID = resolvedPresetID
+        interactiveVideoTransformDraft = nil
+        interactiveMagnifyBaseScale = nil
         videoStudioState = resolvedState
+        videoTransformDisplay.sync(from: resolvedState.transform)
         isVideoStudioDirty = false
         await applyVideoStudioToEngine(resolvedState, generation: gen)
     }
@@ -177,11 +180,133 @@ extension PlayerViewModel {
     }
 
     public func resetZoomAndPan() {
+        videoTransformInteractionGeneration &+= 1
+        interactiveVideoTransformDraft = nil
+        interactiveMagnifyBaseScale = nil
+        pendingVideoTransform = nil
+        videoTransformPumpTask?.cancel()
+        videoTransformPumpTask = nil
+        isVideoTransformPumpRunning = false
+        activeVideoTransformPumpID = nil
+        session?.cancelPendingInteractiveTransform()
+
         var next = videoStudioState
         next.transform.zoom = ZoomState(mode: .fit, scale: 1.0)
         next.transform.pan = PanState()
-        commitVideoStudioState(next)
+        videoStudioState = next
+        videoTransformDisplay.sync(from: next.transform)
+        schedulePersistVideoStudioState()
+
+        let gen = activeLoadGeneration
+        let aspect = currentCanvasAspectRatio
+        let targetTransform = next.transform
+        Task { @MainActor [weak self] in
+            guard let self, gen == self.activeLoadGeneration, !self.isShutDown else { return }
+            do {
+                try await self.session?.applyVideoTransform(targetTransform, canvasAspectRatio: aspect, generation: gen, forceApply: true)
+            } catch {
+                if gen == self.activeLoadGeneration {
+                    self.lastErrorBanner = error.localizedDescription
+                }
+            }
+        }
         showHUD(symbol: "1.magnifyingglass", text: "Zoom Reset (Fit)")
+    }
+
+    // MARK: - Interactive Gesture Pipeline (60-120 Hz, zero global SwiftUI invalidation)
+
+    public var currentInteractiveTransform: VideoTransformState {
+        interactiveVideoTransformDraft ?? videoStudioState.transform
+    }
+
+    public func setInteractiveZoomScale(
+        _ scale: Double,
+        anchorNormalized: (x: Double, y: Double)? = nil
+    ) {
+        var transform = currentInteractiveTransform
+        let oldScale = transform.zoom.scale
+        let clampedScale = ZoomState.clamp(scale)
+        let anchor = anchorNormalized ?? (0.5, 0.5)
+        let targetMode: ZoomPresetMode = (abs(clampedScale - 1.0) < 0.005 && (transform.zoom.mode == .custom || transform.zoom.mode == .fit))
+            ? .fit
+            : (transform.zoom.mode == .fit && abs(clampedScale - 1.0) >= 0.005 ? .custom : transform.zoom.mode)
+        transform.zoom = ZoomState(mode: targetMode, scale: clampedScale)
+        transform.pan = ZoomPanGeometry.zoomAroundAnchor(
+            currentScale: oldScale,
+            newScale: clampedScale,
+            currentPan: transform.pan,
+            anchorNormalized: anchor,
+            mode: targetMode
+        )
+        applyInteractiveTransformDraft(transform)
+    }
+
+    public func zoomByInteractiveMagnification(
+        _ magnificationDelta: Double,
+        isBegan: Bool,
+        anchorNormalized: (x: Double, y: Double)? = nil
+    ) {
+        if isBegan || interactiveMagnifyBaseScale == nil {
+            interactiveMagnifyBaseScale = currentInteractiveTransform.zoom.scale
+        }
+        let base = interactiveMagnifyBaseScale ?? currentInteractiveTransform.zoom.scale
+        let nextScale = base * (1.0 + magnificationDelta)
+        setInteractiveZoomScale(nextScale, anchorNormalized: anchorNormalized)
+    }
+
+    public func zoomByInteractiveDelta(
+        deltaY: Double,
+        anchorNormalized: (x: Double, y: Double)? = nil
+    ) {
+        let current = currentInteractiveTransform.zoom.scale
+        // Smooth multiplicative zoom response tuned for trackpad scrolling
+        let factor = exp(deltaY * 0.006)
+        setInteractiveZoomScale(current * factor, anchorNormalized: anchorNormalized)
+    }
+
+    public func panByInteractive(deltaNormalized: (x: Double, y: Double)) {
+        var transform = currentInteractiveTransform
+        let raw = PanState(
+            x: transform.pan.x + deltaNormalized.x,
+            y: transform.pan.y + deltaNormalized.y
+        )
+        transform.pan = ZoomPanGeometry.clampedPan(
+            raw,
+            forScale: transform.zoom.scale,
+            mode: transform.zoom.mode
+        )
+        applyInteractiveTransformDraft(transform)
+    }
+
+    public func setInteractivePan(_ pan: PanState) {
+        var transform = currentInteractiveTransform
+        transform.pan = ZoomPanGeometry.clampedPan(
+            pan,
+            forScale: transform.zoom.scale,
+            mode: transform.zoom.mode
+        )
+        applyInteractiveTransformDraft(transform)
+    }
+
+    public func endInteractiveVideoTransformGesture() {
+        interactiveMagnifyBaseScale = nil
+        guard let draft = interactiveVideoTransformDraft else { return }
+        interactiveVideoTransformDraft = nil
+        var next = videoStudioState
+        next.transform = draft
+        videoStudioState = next
+        videoTransformDisplay.sync(from: draft)
+        schedulePersistVideoStudioState()
+    }
+
+    private func applyInteractiveTransformDraft(_ transform: VideoTransformState) {
+        interactiveVideoTransformDraft = transform
+        videoTransformDisplay.sync(from: transform)
+        session?.submitInteractiveVideoTransform(
+            transform,
+            canvasAspectRatio: currentCanvasAspectRatio,
+            generation: activeLoadGeneration
+        )
     }
 
     public func setAspectRatio(_ aspect: AspectRatioMode) {
@@ -255,8 +380,11 @@ extension PlayerViewModel {
             try? database?.deleteVideoStudioPreference(mediaKey: key)
         }
         activeVideoPresetID = "builtin.video.standard"
+        interactiveVideoTransformDraft = nil
+        interactiveMagnifyBaseScale = nil
         let clean = VideoStudioState()
         videoStudioState = clean
+        videoTransformDisplay.sync(from: clean.transform)
         enqueueVideoTransform(clean.transform, aspect: currentCanvasAspectRatio)
         enqueueVideoAdjustments(clean.adjustments)
         if zoomPersistencePolicy == .profile {
@@ -268,7 +396,10 @@ extension PlayerViewModel {
 
     public func applyVideoPreset(_ preset: VideoPreset) {
         activeVideoPresetID = preset.id
+        interactiveVideoTransformDraft = nil
+        interactiveMagnifyBaseScale = nil
         videoStudioState = preset.state
+        videoTransformDisplay.sync(from: preset.state.transform)
         enqueueVideoTransform(preset.state.transform, aspect: currentCanvasAspectRatio)
         enqueueVideoAdjustments(preset.state.adjustments)
         persistCurrentVideoStudioState()
@@ -333,7 +464,9 @@ extension PlayerViewModel {
 
     private func commitVideoStudioState(_ next: VideoStudioState) {
         let old = videoStudioState
+        interactiveVideoTransformDraft = nil
         videoStudioState = next
+        videoTransformDisplay.sync(from: next.transform)
         schedulePersistVideoStudioState()
         let transformChanged = old.transform != next.transform
         let adjustmentsChanged = old.adjustments != next.adjustments

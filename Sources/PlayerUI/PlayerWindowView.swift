@@ -36,7 +36,8 @@ public struct PlayerWindowView: View {
     @Environment(\.colorScheme) private var systemColorScheme
     @State private var isDropTargeted = false
     @State private var dragStartPan: PanState?
-    @State private var magnifyStartScale: Double?
+    @State private var toolboxDragTranslation: CGSize = .zero
+    @State private var toolboxResizeDelta: CGFloat = 0
 
     public init(
         viewModel: PlayerViewModel,
@@ -129,9 +130,6 @@ public struct PlayerWindowView: View {
         }
         .sheet(isPresented: $viewModel.isLibraryPresented) {
             MediaLibraryView(viewModel: viewModel)
-        }
-        .sheet(isPresented: $viewModel.isShortcutsPresented) {
-            ShortcutsReferenceSheet(customShortcuts: viewModel.preferences.customShortcuts)
         }
         .sheet(isPresented: $viewModel.isBlindReviewPresented) {
             BlindReviewSheetView(viewModel: viewModel)
@@ -241,6 +239,14 @@ public struct PlayerWindowView: View {
                 .accessibilityIdentifier("toolbar.layoutMode")
 
                 Button {
+                    viewModel.toggleShortcutsGuide()
+                } label: {
+                    Label("Shortcuts", systemImage: "keyboard")
+                }
+                .help(viewModel.shortcutTooltip("Keyboard Shortcuts Guide", for: .toggleShortcutsGuide))
+                .accessibilityIdentifier("toolbar.shortcuts")
+
+                Button {
                     Task {
                         await viewModel.refreshDiagnostics()
                         viewModel.isDiagnosticsPresented = true
@@ -255,11 +261,6 @@ public struct PlayerWindowView: View {
     }
 
     private var mainCanvasArea: some View {
-        let zoom = viewModel.videoStudioState.transform.zoom
-        let pan = viewModel.videoStudioState.transform.pan
-        let isZoomedOrPanned = abs(zoom.scale - 1.0) >= 0.01 || zoom.mode != .fit || !pan.isCentered
-        let canPanOnCanvas = zoom.scale > 1.001 || zoom.mode == .fill || zoom.mode == .original || zoom.mode == .fitToWidth || zoom.mode == .fitToHeight
-
         return GeometryReader { geo in
             ZStack(alignment: .bottom) {
                 Color.black.ignoresSafeArea()
@@ -286,33 +287,22 @@ public struct PlayerWindowView: View {
                         .gesture(
                             DragGesture(minimumDistance: 6)
                                 .onChanged { value in
-                                    guard canPanOnCanvas else { return }
+                                    let t = viewModel.currentInteractiveTransform
+                                    let canPan = t.zoom.scale > 1.001 || t.zoom.mode == .fill || t.zoom.mode == .original || t.zoom.mode == .fitToWidth || t.zoom.mode == .fitToHeight
+                                    guard canPan else { return }
                                     if dragStartPan == nil {
-                                        dragStartPan = viewModel.videoStudioState.transform.pan
+                                        dragStartPan = t.pan
                                     }
                                     guard let start = dragStartPan else { return }
                                     let w = max(200.0, Double(geo.size.width))
                                     let h = max(200.0, Double(geo.size.height))
-                                    // Moving pointer right reveals left side of zoomed video if mpv pan-x increases cleanly, or moves image with finger:
                                     let dx = Double(value.translation.width) / w
                                     let dy = Double(value.translation.height) / h
-                                    viewModel.setPan(PanState(x: start.x + dx, y: start.y + dy))
+                                    viewModel.setInteractivePan(PanState(x: start.x + dx, y: start.y + dy))
                                 }
                                 .onEnded { _ in
                                     dragStartPan = nil
-                                }
-                        )
-                        .simultaneousGesture(
-                            MagnifyGesture()
-                                .onChanged { value in
-                                    if magnifyStartScale == nil {
-                                        magnifyStartScale = viewModel.videoStudioState.transform.zoom.scale
-                                    }
-                                    guard let base = magnifyStartScale else { return }
-                                    viewModel.setZoomScale(base * value.magnification)
-                                }
-                                .onEnded { _ in
-                                    magnifyStartScale = nil
+                                    viewModel.endInteractiveVideoTransformGesture()
                                 }
                         )
                         .onTapGesture(count: 2) {
@@ -341,16 +331,19 @@ public struct PlayerWindowView: View {
                         .allowsHitTesting(false)
                 }
 
-                if viewModel.state.media != nil && isZoomedOrPanned {
-                    VStack {
-                        HStack {
-                            Spacer()
-                            zoomStatusChip(zoom: zoom)
-                        }
-                        Spacer()
-                    }
-                    .padding(.top, viewModel.layoutMode == .standard ? 54 : 18)
-                    .padding(.trailing, MVPDesignTokens.Spacing.lg)
+                if viewModel.state.media != nil {
+                    ZoomStatusOverlayView(
+                        viewModel: viewModel,
+                        transformDisplay: viewModel.videoTransformDisplay,
+                        topPadding: viewModel.layoutMode == .standard ? 54 : 18
+                    )
+                }
+
+                if viewModel.layoutMode == .theater || viewModel.layoutMode == .minimal {
+                    theaterRecoveryPill
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(.top, 14)
+                        .padding(.leading, 16)
                 }
 
                 if let hud = viewModel.hudMessage {
@@ -484,17 +477,14 @@ public struct PlayerWindowView: View {
                     .mvpGlassSurface(in: Capsule(), interactive: true)
                     .padding(.bottom, 12)
                 } else if viewModel.state.media != nil && (viewModel.isControlsVisible || viewModel.state.status != .playing) {
-                    FloatingTransportBarView(
-                        viewModel: viewModel,
-                        availableWidth: geo.size.width,
-                        onOpenSubtitlePanel: onOpenSubtitlePanel,
-                        onToggleFullscreen: {
-                            NSApp.keyWindow?.toggleFullScreen(nil)
-                        }
-                    )
-                    .padding(.horizontal, geo.size.width < 380 ? MVPDesignTokens.Spacing.xs : MVPDesignTokens.Spacing.lg)
-                    .padding(.bottom, geo.size.width < 380 ? MVPDesignTokens.Spacing.sm : MVPDesignTokens.Spacing.lg)
-                    .transition(.opacity)
+                    floatingToolboxLayer(in: geo.size)
+                        .transition(.opacity)
+                }
+
+                if viewModel.isShortcutsPresented {
+                    ShortcutsGuideOverlayView(viewModel: viewModel)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 }
 
                 if isDropTargeted {
@@ -515,26 +505,89 @@ public struct PlayerWindowView: View {
         }
     }
 
-    private func zoomStatusChip(zoom: ZoomState) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.caption2.weight(.semibold))
-            Text(zoom.mode == .fit ? zoom.percentageLabel : "\(zoom.mode.displayTitle) \(zoom.percentageLabel)")
-                .font(.caption.monospacedDigit().weight(.semibold))
+    private func floatingToolboxLayer(in canvasSize: CGSize) -> some View {
+        let layout = viewModel.preferences.floatingToolboxLayout
+        let maxAllowedWidth = max(FloatingToolboxLayout.minWidth, canvasSize.width - 24)
+        let targetWidth = min(maxAllowedWidth, FloatingToolboxLayout.clampWidth(layout.width + Double(toolboxResizeDelta)))
+        let estHeight: CGFloat = 94
+        let baseCenter = FloatingToolboxLayout.clampedCenter(
+            for: layout,
+            toolboxSize: CGSize(width: targetWidth, height: estHeight),
+            in: canvasSize
+        )
+        let liveCenter = CGPoint(
+            x: max(targetWidth * 0.5 + 12, min(canvasSize.width - targetWidth * 0.5 - 12, baseCenter.x + toolboxDragTranslation.width)),
+            y: max(estHeight * 0.5 + 12, min(canvasSize.height - estHeight * 0.5 - 12, baseCenter.y + toolboxDragTranslation.height))
+        )
+
+        return FloatingTransportBarView(
+            viewModel: viewModel,
+            availableWidth: targetWidth,
+            canvasSize: canvasSize,
+            onOpenSubtitlePanel: onOpenSubtitlePanel,
+            onToggleFullscreen: {
+                NSApp.keyWindow?.toggleFullScreen(nil)
+            },
+            onDragChanged: { translation in
+                toolboxDragTranslation = translation
+            },
+            onDragEnded: { translation in
+                let finalX = max(targetWidth * 0.5 + 12, min(canvasSize.width - targetWidth * 0.5 - 12, baseCenter.x + translation.width))
+                let finalY = max(estHeight * 0.5 + 12, min(canvasSize.height - estHeight * 0.5 - 12, baseCenter.y + translation.height))
+                toolboxDragTranslation = .zero
+                var updated = viewModel.preferences.floatingToolboxLayout
+                updated.isDocked = false
+                updated.normalizedCenterX = FloatingToolboxLayout.clampNormalized(Double(finalX / max(1, canvasSize.width)))
+                updated.normalizedCenterY = FloatingToolboxLayout.clampNormalized(Double(finalY / max(1, canvasSize.height)))
+                viewModel.setFloatingToolboxLayout(updated)
+            },
+            onResizeChanged: { delta in
+                toolboxResizeDelta = delta
+            },
+            onResizeEnded: { delta in
+                let newWidth = FloatingToolboxLayout.clampWidth(layout.width + Double(delta))
+                toolboxResizeDelta = 0
+                var updated = viewModel.preferences.floatingToolboxLayout
+                updated.width = newWidth
+                viewModel.setFloatingToolboxLayout(updated)
+            }
+        )
+        .frame(width: targetWidth)
+        .background(ToolboxWindowFrameReporter(viewModel: viewModel))
+        .position(x: liveCenter.x, y: liveCenter.y)
+    }
+
+    private var theaterRecoveryPill: some View {
+        HStack(spacing: 8) {
             Button {
-                viewModel.resetZoomAndPan()
+                viewModel.restoreStandardLayout()
             } label: {
-                Text("Reset")
-                    .font(.caption2.weight(.semibold))
+                Label(
+                    viewModel.layoutMode == .theater ? "Exit Theater" : "Standard Layout",
+                    systemImage: "rectangle.compress.vertical"
+                )
+                .font(.caption.weight(.medium))
             }
             .buttonStyle(.plain)
-            .foregroundStyle(Color.accentColor)
-            .accessibilityIdentifier("canvas.resetZoomChipButton")
+            .help(viewModel.shortcutTooltip("Exit Theater / Restore Standard Layout", for: .toggleTheaterMode))
+            .accessibilityIdentifier("player.exitTheaterButton")
+
+            Divider().frame(height: 12)
+
+            Button {
+                viewModel.toggleSidebarInspector()
+            } label: {
+                Label("Panels", systemImage: "sidebar.right")
+                    .font(.caption.weight(.medium))
+            }
+            .buttonStyle(.plain)
+            .help(viewModel.shortcutTooltip("Toggle Sidebar / Inspector", for: .toggleSidebarInspector))
+            .accessibilityIdentifier("player.recoveryPanelsButton")
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 6)
         .mvpGlassSurface(in: Capsule(), interactive: true)
-        .accessibilityIdentifier("canvas.zoomBadge")
+        .opacity(viewModel.isControlsVisible || viewModel.state.status != .playing ? 0.96 : 0.25)
     }
 
     @ViewBuilder
@@ -736,6 +789,88 @@ private struct IntroOutroSkipOverlay: View {
                     .padding(.bottom, 92)
                 }
             }
+        }
+    }
+}
+
+private struct ZoomStatusOverlayView: View {
+    @ObservedObject var viewModel: PlayerViewModel
+    @ObservedObject var transformDisplay: VideoTransformDisplayModel
+    let topPadding: CGFloat
+
+    var body: some View {
+        if transformDisplay.isZoomedOrPanned {
+            let zoom = transformDisplay.zoom
+            VStack {
+                HStack {
+                    Spacer()
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.caption2.weight(.semibold))
+                        Text(zoom.mode == .fit ? zoom.percentageLabel : "\(zoom.mode.displayTitle) \(zoom.percentageLabel)")
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                        Button {
+                            viewModel.resetZoomAndPan()
+                        } label: {
+                            Text("Reset")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.accentColor)
+                        .help(viewModel.shortcutTooltip("Reset Zoom & Pan", for: .resetZoomAndPan))
+                        .accessibilityIdentifier("canvas.resetZoomChipButton")
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .mvpGlassSurface(in: Capsule(), interactive: true)
+                    .accessibilityIdentifier("canvas.zoomBadge")
+                }
+                Spacer()
+            }
+            .padding(.top, topPadding)
+            .padding(.trailing, MVPDesignTokens.Spacing.lg)
+        }
+    }
+}
+
+private struct ToolboxWindowFrameReporter: NSViewRepresentable {
+    @ObservedObject var viewModel: PlayerViewModel
+
+    func makeNSView(context: Context) -> ReporterView {
+        let v = ReporterView()
+        v.onRectChange = { rect in
+            Task { @MainActor in
+                viewModel.floatingToolboxWindowRect = rect
+            }
+        }
+        return v
+    }
+
+    func updateNSView(_ nsView: ReporterView, context: Context) {
+        nsView.onRectChange = { rect in
+            Task { @MainActor in
+                viewModel.floatingToolboxWindowRect = rect
+            }
+        }
+        nsView.reportFrame()
+    }
+
+    final class ReporterView: NSView {
+        var onRectChange: ((CGRect) -> Void)?
+
+        override func layout() {
+            super.layout()
+            reportFrame()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            reportFrame()
+        }
+
+        func reportFrame() {
+            let rect = convert(bounds, to: nil)
+            onRectChange?(rect)
         }
     }
 }
