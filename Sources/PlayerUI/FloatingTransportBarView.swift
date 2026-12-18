@@ -91,14 +91,18 @@ private struct TransportTimelineRow: View {
     }
 }
 
+public enum FloatingToolboxCoordinateSpace {
+    public static let name = "videoCanvasSpace"
+}
+
 public struct FloatingTransportBarView: View {
     @ObservedObject public var viewModel: PlayerViewModel
     public let availableWidth: CGFloat?
     public let canvasSize: CGSize
     public let onOpenSubtitlePanel: () -> Void
     public let onToggleFullscreen: () -> Void
-    public let onDragChanged: ((CGSize) -> Void)?
-    public let onDragEnded: ((CGSize) -> Void)?
+    public let onDragChanged: ((CGPoint, CGPoint) -> Void)?
+    public let onDragEnded: ((CGPoint, CGPoint) -> Void)?
     public let onResizeChanged: ((CGFloat) -> Void)?
     public let onResizeEnded: ((CGFloat) -> Void)?
 
@@ -110,8 +114,8 @@ public struct FloatingTransportBarView: View {
         canvasSize: CGSize = CGSize(width: 1280, height: 720),
         onOpenSubtitlePanel: @escaping () -> Void,
         onToggleFullscreen: @escaping () -> Void,
-        onDragChanged: ((CGSize) -> Void)? = nil,
-        onDragEnded: ((CGSize) -> Void)? = nil,
+        onDragChanged: ((CGPoint, CGPoint) -> Void)? = nil,
+        onDragEnded: ((CGPoint, CGPoint) -> Void)? = nil,
         onResizeChanged: ((CGFloat) -> Void)? = nil,
         onResizeEnded: ((CGFloat) -> Void)? = nil
     ) {
@@ -178,14 +182,14 @@ public struct FloatingTransportBarView: View {
             .contentShape(Rectangle())
             .help(toolboxLayout.isLocked ? "Toolbox Position Locked (Right-click to unlock)" : "Drag to Move Playback Controls")
             .gesture(
-                DragGesture(minimumDistance: 3)
+                DragGesture(minimumDistance: 3, coordinateSpace: .named(FloatingToolboxCoordinateSpace.name))
                     .onChanged { value in
                         guard !toolboxLayout.isLocked else { return }
-                        onDragChanged?(value.translation)
+                        onDragChanged?(value.startLocation, value.location)
                     }
                     .onEnded { value in
                         guard !toolboxLayout.isLocked else { return }
-                        onDragEnded?(value.translation)
+                        onDragEnded?(value.startLocation, value.location)
                     }
             )
             .accessibilityIdentifier("player.toolboxDragHandle")
@@ -398,21 +402,27 @@ public struct FloatingTransportBarView: View {
     }
 
     private func resizeEdgeHandle(isLeading: Bool) -> some View {
-        Rectangle()
+        let isLocked = viewModel.preferences.floatingToolboxLayout.isLocked
+        return Rectangle()
             .fill(Color.clear)
             .frame(width: 10)
             .contentShape(Rectangle())
             .onHover { hovering in
+                guard !isLocked else { return }
                 if hovering { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
             }
             .gesture(
-                DragGesture(minimumDistance: 2)
+                DragGesture(minimumDistance: 2, coordinateSpace: .named(FloatingToolboxCoordinateSpace.name))
                     .onChanged { value in
-                        let delta = isLeading ? -value.translation.width * 2 : value.translation.width * 2
+                        guard !isLocked else { return }
+                        let dx = value.location.x - value.startLocation.x
+                        let delta = isLeading ? -dx * 2 : dx * 2
                         onResizeChanged?(delta)
                     }
                     .onEnded { value in
-                        let delta = isLeading ? -value.translation.width * 2 : value.translation.width * 2
+                        guard !isLocked else { return }
+                        let dx = value.location.x - value.startLocation.x
+                        let delta = isLeading ? -dx * 2 : dx * 2
                         onResizeEnded?(delta)
                     }
             )

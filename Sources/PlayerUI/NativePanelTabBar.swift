@@ -47,12 +47,20 @@ private struct NativePanelTabButtonStyle: ButtonStyle {
     }
 }
 
-/// Non-scrolling, full-hit-area adaptive tab bar that avoids SwiftUI ScrollView/onHover tracking lockups
-/// and guarantees zero horizontal overflow or clipped labels across narrow and wide inspector panels.
+public enum NativePanelTabDensity: String, Sendable, Equatable {
+    case full
+    case compact
+    case iconOnly
+}
+
+/// Non-scrolling, full-hit-area adaptive tab bar that measures actual available content width
+/// and guarantees zero horizontal overflow, zero clipped labels, and clean corner radii across all panel widths.
 public struct NativePanelTabBar<Tab: Hashable>: View {
     public let items: [NativePanelTabItem<Tab>]
     @Binding public var selection: Tab
     public let panelWidth: CGFloat
+
+    @State private var measuredWidth: CGFloat?
 
     public init(
         items: [NativePanelTabItem<Tab>],
@@ -64,15 +72,31 @@ public struct NativePanelTabBar<Tab: Hashable>: View {
         self.panelWidth = panelWidth
     }
 
-    private var iconOnly: Bool {
-        items.count >= 5 && panelWidth < 340
+    public static func density(availableWidth: CGFloat, itemCount: Int) -> NativePanelTabDensity {
+        let count = max(1, itemCount)
+        let innerWidth = max(1, availableWidth - 8 - CGFloat(max(0, count - 1)) * 3)
+        let perTab = innerWidth / CGFloat(count)
+        if count >= 5 && perTab < 48 {
+            return .iconOnly
+        }
+        if perTab < 72 {
+            return .compact
+        }
+        return .full
     }
 
-    private var useCompactTitle: Bool {
-        panelWidth < 430
+    private var effectiveWidth: CGFloat {
+        if let measuredWidth, measuredWidth > 1 {
+            return measuredWidth
+        }
+        return max(1, panelWidth - 20)
     }
 
     public var body: some View {
+        let density = Self.density(availableWidth: effectiveWidth, itemCount: items.count)
+        let iconOnly = (density == .iconOnly)
+        let useCompactTitle = (density == .compact)
+
         HStack(spacing: 3) {
             ForEach(items) { item in
                 let isSelected = selection == item.tab
@@ -86,7 +110,7 @@ public struct NativePanelTabBar<Tab: Hashable>: View {
                             Text(useCompactTitle ? item.compactTitle : item.title)
                                 .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.8)
+                                .minimumScaleFactor(0.75)
                         }
                     }
                     .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
@@ -102,6 +126,14 @@ public struct NativePanelTabBar<Tab: Hashable>: View {
             }
         }
         .padding(4)
+        .frame(maxWidth: .infinity)
         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { newWidth in
+            if abs((measuredWidth ?? 0) - newWidth) > 0.5 {
+                measuredWidth = newWidth
+            }
+        }
     }
 }

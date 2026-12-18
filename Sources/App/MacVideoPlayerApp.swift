@@ -244,13 +244,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func bindWindowModes(to win: NSWindow) {
         windowModeCancellables.removeAll()
-        Publishers.CombineLatest3(
+        Publishers.CombineLatest4(
             viewModel.$isAlwaysOnTop,
             viewModel.$isBorderlessWindow,
-            viewModel.$layoutMode
+            viewModel.$layoutMode,
+            viewModel.$controlsVisibilityState
         )
         .receive(on: RunLoop.main)
-        .sink { [weak self, weak win] onTop, borderless, layoutMode in
+        .sink { [weak self, weak win] onTop, borderless, layoutMode, controlsState in
             guard let self, let win else { return }
             let isMini = (layoutMode == .miniPlayer)
             win.level = (onTop || isMini) ? .floating : .normal
@@ -265,6 +266,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             win.isMovableByWindowBackground = wantBorderless
+
+            let hideToolbarChrome = (layoutMode == .theater || layoutMode == .minimal || controlsState == .explicitlyHidden) && !isMini
+            win.title = hideToolbarChrome ? "" : "MacVideoPlayer"
+            win.titleVisibility = hideToolbarChrome ? .hidden : .visible
+            win.titlebarAppearsTransparent = hideToolbarChrome
+            win.toolbar?.isVisible = !hideToolbarChrome
+
+            let hideTrafficLights = (controlsState == .explicitlyHidden || layoutMode == .minimal) && !isMini && !wantBorderless
+            win.standardWindowButton(.closeButton)?.isHidden = hideTrafficLights
+            win.standardWindowButton(.miniaturizeButton)?.isHidden = hideTrafficLights
+            win.standardWindowButton(.zoomButton)?.isHidden = hideTrafficLights
+
             if isMini {
                 if self.preMiniPlayerFrame == nil {
                     self.preMiniPlayerFrame = win.frame
@@ -341,6 +354,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             guard !key.isEmpty else { return event }
             if let matchedAction = self.viewModel.resolveShortcutAction(key: key, modifiers: mods) {
+                if event.isARepeat && Self.isToggleShortcutAction(matchedAction) {
+                    return nil
+                }
                 Task { @MainActor [weak self, weak win] in
                     guard let self else { return }
                     _ = await self.viewModel.executeShortcutAction(
@@ -369,8 +385,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let loc = event.locationInWindow
             let canvasWidth = self.viewModel.canvasSize.width > 1 ? self.viewModel.canvasSize.width : win.contentLayoutRect.width
             let canvasHeight = self.viewModel.canvasSize.height > 1 ? self.viewModel.canvasSize.height : win.contentLayoutRect.height
-            guard loc.x >= 0, loc.x <= canvasWidth else { return event }
-            guard !self.viewModel.floatingToolboxWindowRect.contains(loc) else { return event }
+            let canvasRect = self.viewModel.videoCanvasWindowRect
+            if !canvasRect.isEmpty {
+                guard canvasRect.contains(loc) else { return event }
+            } else {
+                let fallbackRect = CGRect(
+                    x: 0,
+                    y: win.contentLayoutRect.minY,
+                    width: canvasWidth,
+                    height: win.contentLayoutRect.height
+                )
+                guard fallbackRect.contains(loc) else { return event }
+            }
+            guard self.viewModel.floatingToolboxWindowRect.isEmpty || !self.viewModel.floatingToolboxWindowRect.contains(loc) else {
+                return event
+            }
             if let contentView = win.contentView,
                let hit = contentView.hitTest(contentView.convert(loc, from: nil)),
                Self.isScrollableControlOrEditor(hit) {
@@ -437,8 +466,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let loc = event.locationInWindow
             let canvasWidth = self.viewModel.canvasSize.width > 1 ? self.viewModel.canvasSize.width : win.contentLayoutRect.width
             let canvasHeight = self.viewModel.canvasSize.height > 1 ? self.viewModel.canvasSize.height : win.contentLayoutRect.height
-            guard loc.x >= 0, loc.x <= canvasWidth else { return event }
-            guard !self.viewModel.floatingToolboxWindowRect.contains(loc) else { return event }
+            let canvasRect = self.viewModel.videoCanvasWindowRect
+            if !canvasRect.isEmpty {
+                guard canvasRect.contains(loc) else { return event }
+            } else {
+                let fallbackRect = CGRect(
+                    x: 0,
+                    y: win.contentLayoutRect.minY,
+                    width: canvasWidth,
+                    height: win.contentLayoutRect.height
+                )
+                guard fallbackRect.contains(loc) else { return event }
+            }
+            guard self.viewModel.floatingToolboxWindowRect.isEmpty || !self.viewModel.floatingToolboxWindowRect.contains(loc) else {
+                return event
+            }
             if let contentView = win.contentView,
                let hit = contentView.hitTest(contentView.convert(loc, from: nil)),
                Self.isScrollableControlOrEditor(hit) {
@@ -458,6 +500,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return nil
         }) {
             eventMonitors.append(magMon)
+        }
+    }
+
+    private static func isToggleShortcutAction(_ action: ShortcutAction) -> Bool {
+        switch action {
+        case .playPause, .toggleMute, .toggleControlsVisibility, .toggleTheaterMode,
+             .toggleMinimalMode, .toggleMiniPlayer, .toggleStudyMode, .toggleShortcutsGuide,
+             .toggleSubtitles, .toggleStudyTimer, .toggleLibrary,
+             .toggleSidebarInspector, .toggleFullscreen, .toggleFillWindow,
+             .toggleVideoStudio, .toggleAudioStudio, .toggleSubtitleStudio, .toggleQueue:
+            return true
+        default:
+            return false
         }
     }
 
@@ -517,6 +572,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var brightnessArg: Double?
         var contrastArg: Double?
         var showControls = false
+        var hideControlsArg = false
         var openShortcuts = false
         var toolboxFloatArg: String?
         var hoverPreviewSecArg: Double?
@@ -614,6 +670,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if idx + 1 < args.count { contrastArg = Double(args[idx + 1]); idx += 2 } else { idx += 1 }
             case "--show-controls":
                 showControls = true; idx += 1
+            case "--hide-controls":
+                hideControlsArg = true; idx += 1
             case "--open-shortcuts":
                 openShortcuts = true; idx += 1
             case "--toolbox-float":
@@ -858,6 +916,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if showControls {
                 viewModel.notifyUserActivity(showControls: true)
                 viewModel.setPointerHoveringControls(true)
+            } else if hideControlsArg {
+                if viewModel.controlsVisibilityState != .explicitlyHidden {
+                    viewModel.toggleControlsVisibility()
+                }
             }
             if openShortcuts {
                 viewModel.isShortcutsPresented = true

@@ -1,6 +1,6 @@
 # MacVideoPlayer
 
-**MacVideoPlayer** (`v1.0.0-rc8`, Build 20) is a native macOS 26+ Apple Silicon (`arm64`) video player and lecture-study workspace built with **Swift 6**, **SwiftUI + AppKit**, **Native Liquid Glass UI**, **libmpv `v0.41.0` + FFmpeg `n9.1`** (dynamic LGPL) with **VideoToolbox** hardware decoding, and **SQLite + GRDB**.
+**MacVideoPlayer** (`v1.0.0-rc9`, Build 21) is a native macOS 26+ Apple Silicon (`arm64`) video player and lecture-study workspace built with **Swift 6**, **SwiftUI + AppKit**, **Native Liquid Glass UI**, **libmpv `v0.41.0` + FFmpeg `n9.1`** (dynamic LGPL) with **VideoToolbox** hardware decoding, and **SQLite + GRDB**.
 
 It is designed to be **local-first** with **Zero AI** inside the application—focused on smooth playback, Arabic/English bilingual study workflows, and fast native macOS ergonomics.
 
@@ -29,8 +29,8 @@ It is designed to be **local-first** with **Zero AI** inside the application—f
 
 Download the latest release from [GitHub Releases](https://github.com/sasagaber0-afk/MacVideoPlayer/releases/latest):
 
-- **`MacVideoPlayer-1.0.0-rc8-arm64.dmg`** — Drag `MacVideoPlayer.app` into `/Applications`.
-- **`MacVideoPlayer-1.0.0-rc8-arm64.zip`** — Unzip and move `MacVideoPlayer.app` into `/Applications`.
+- **`MacVideoPlayer-1.0.0-rc9-arm64.dmg`** — Drag `MacVideoPlayer.app` into `/Applications`.
+- **`MacVideoPlayer-1.0.0-rc9-arm64.zip`** — Unzip and move `MacVideoPlayer.app` into `/Applications`.
 
 ### Requirements
 - **macOS 26+** on **Apple Silicon (`arm64`)**

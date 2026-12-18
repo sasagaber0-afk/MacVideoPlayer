@@ -87,7 +87,6 @@ public struct SubtitleStudioView: View {
         .frame(width: 344)
         .frame(maxHeight: .infinity)
         .background(.regularMaterial)
-        .clipped()
         .accessibilityIdentifier("player.subtitleStudio")
     }
 

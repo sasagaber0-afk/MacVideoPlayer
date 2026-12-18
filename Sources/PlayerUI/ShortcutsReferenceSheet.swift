@@ -179,13 +179,22 @@ public struct ShortcutsReferenceListView: View {
 /// Non-blocking floating Keyboard Shortcuts Guide overlay that stays accessible during study without interrupting playback.
 public struct ShortcutsGuideOverlayView: View {
     @ObservedObject public var viewModel: PlayerViewModel
+    public let canvasSize: CGSize
 
-    public init(viewModel: PlayerViewModel) {
+    public init(viewModel: PlayerViewModel, canvasSize: CGSize = CGSize(width: 1280, height: 720)) {
         self.viewModel = viewModel
+        self.canvasSize = canvasSize
+    }
+
+    public static func resolvedOverlaySize(for canvasSize: CGSize) -> CGSize {
+        let width = min(480, max(280, canvasSize.width - 32))
+        let height = min(460, max(240, canvasSize.height - 32))
+        return CGSize(width: width, height: height)
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: MVPDesignTokens.Spacing.sm) {
+        let overlaySize = Self.resolvedOverlaySize(for: canvasSize)
+        return VStack(alignment: .leading, spacing: MVPDesignTokens.Spacing.sm) {
             HStack(spacing: 8) {
                 Label("Keyboard Shortcuts", systemImage: "keyboard")
                     .font(MVPDesignTokens.Typography.section)
@@ -248,7 +257,7 @@ public struct ShortcutsGuideOverlayView: View {
             }
         }
         .padding(MVPDesignTokens.Spacing.lg)
-        .frame(width: 480, height: 460)
+        .frame(width: overlaySize.width, height: overlaySize.height)
         .mvpGlassSurface(in: RoundedRectangle(cornerRadius: MVPDesignTokens.Radius.lg, style: .continuous), interactive: false)
         .shadow(color: .black.opacity(0.28), radius: 22, y: 10)
         .accessibilityIdentifier("player.shortcutsGuide")

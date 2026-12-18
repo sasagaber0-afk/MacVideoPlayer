@@ -82,7 +82,6 @@ public struct TimelineScrubberView: View {
             let trackHeight = isActive
                 ? MVPDesignTokens.HitTarget.scrubberTrackHeightActive
                 : MVPDesignTokens.HitTarget.scrubberTrackHeightRest
-            let clusters = TimelineMarkerCluster.cluster(markers, in: activeWindow, trackWidth: Double(width), minSeparationPx: 12)
 
             ZStack(alignment: .leading) {
                 // Base track
@@ -131,12 +130,16 @@ public struct TimelineScrubberView: View {
                     .fill(Color.accentColor)
                     .frame(width: max(0, width * progressRatio), height: trackHeight)
 
-                // Study & Chapter Markers (clustered cleanly to avoid overlap)
-                ForEach(clusters) { cluster in
-                    let markerX = max(4, min(width - 4, width * cluster.normalizedX))
-                    markerTickView(cluster: cluster, isActive: isActive)
-                        .position(x: markerX, y: MVPDesignTokens.HitTarget.scrubberHitHeight * 0.5 - (isActive ? 7 : 5))
-                }
+                // Study & Chapter Markers (equatable layer avoids 15 Hz re-clustering on clock ticks)
+                TimelineMarkersLayer(
+                    markers: markers,
+                    activeWindow: activeWindow,
+                    width: width,
+                    isActive: isActive,
+                    onMarkerSelected: onMarkerSelected,
+                    onSeek: onSeek
+                )
+                .equatable()
 
                 // Scrubber thumb
                 Circle()
@@ -227,37 +230,6 @@ public struct TimelineScrubberView: View {
     }
 
     @ViewBuilder
-    private func markerTickView(cluster: TimelineMarkerCluster, isActive: Bool) -> some View {
-        let color = markerColor(for: cluster.primaryKind)
-        Button {
-            if let first = cluster.markers.first {
-                if let onMarkerSelected {
-                    onMarkerSelected(first)
-                } else {
-                    onSeek(first.timestampSec)
-                }
-            }
-        } label: {
-            HStack(spacing: 2) {
-                RoundedRectangle(cornerRadius: 1.5)
-                    .fill(color)
-                    .frame(width: cluster.isCluster ? 5 : 3, height: isActive ? 10 : 7)
-                if cluster.isCluster {
-                    Text("+\(cluster.count - 1)")
-                        .font(.system(size: 8, weight: .bold).monospacedDigit())
-                        .foregroundStyle(color)
-                }
-            }
-            .padding(.horizontal, 2)
-            .padding(.vertical, 2)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(clusterHelpText(cluster))
-        .accessibilityLabel(clusterAccessibilityLabel(cluster))
-    }
-
-    @ViewBuilder
     private func hoverPreviewOverlay(
         previewSec: TimeInterval,
         width: CGFloat,
@@ -299,6 +271,10 @@ public struct TimelineScrubberView: View {
     }
 
     private func markerColor(for kind: StudyMarkerKind) -> Color {
+        Self.markerColor(for: kind)
+    }
+
+    static func markerColor(for kind: StudyMarkerKind) -> Color {
         switch kind {
         case .chapter: .cyan
         case .bookmark: .yellow
@@ -309,7 +285,7 @@ public struct TimelineScrubberView: View {
         }
     }
 
-    private func clusterHelpText(_ cluster: TimelineMarkerCluster) -> String {
+    static func clusterHelpText(_ cluster: TimelineMarkerCluster) -> String {
         if cluster.isCluster {
             let names = cluster.markers.prefix(3).map { "\($0.kind.displayTitle): \($0.title)" }.joined(separator: " • ")
             return "\(cluster.count) markers near \(TimecodeFormatter.format(cluster.representativeTimestampSec)) — \(names)"
@@ -318,12 +294,70 @@ public struct TimelineScrubberView: View {
         return "\(m.kind.displayTitle) at \(TimecodeFormatter.format(m.timestampSec)): \(m.title)"
     }
 
-    private func clusterAccessibilityLabel(_ cluster: TimelineMarkerCluster) -> String {
+    static func clusterAccessibilityLabel(_ cluster: TimelineMarkerCluster) -> String {
         if cluster.isCluster {
             return "\(cluster.count) timeline markers at \(TimecodeFormatter.format(cluster.representativeTimestampSec))"
         }
         let m = cluster.markers[0]
         return "\(m.kind.displayTitle) marker: \(m.title) at \(TimecodeFormatter.format(m.timestampSec))"
+    }
+}
+
+private struct TimelineMarkersLayer: View, Equatable {
+    let markers: [StudyTimelineMarker]
+    let activeWindow: TimelineZoomWindow
+    let width: CGFloat
+    let isActive: Bool
+    let onMarkerSelected: ((StudyTimelineMarker) -> Void)?
+    let onSeek: (TimeInterval) -> Void
+
+    nonisolated static func == (lhs: TimelineMarkersLayer, rhs: TimelineMarkersLayer) -> Bool {
+        lhs.isActive == rhs.isActive &&
+        abs(lhs.width - rhs.width) < 0.5 &&
+        abs(lhs.activeWindow.visibleStartSec - rhs.activeWindow.visibleStartSec) < 0.001 &&
+        abs(lhs.activeWindow.visibleEndSec - rhs.activeWindow.visibleEndSec) < 0.001 &&
+        lhs.markers == rhs.markers
+    }
+
+    var body: some View {
+        let clusters = TimelineMarkerCluster.cluster(markers, in: activeWindow, trackWidth: Double(width), minSeparationPx: 12)
+        ZStack(alignment: .leading) {
+            ForEach(clusters) { cluster in
+                let markerX = max(4, min(width - 4, width * cluster.normalizedX))
+                markerTickView(cluster: cluster)
+                    .position(x: markerX, y: MVPDesignTokens.HitTarget.scrubberHitHeight * 0.5 - (isActive ? 7 : 5))
+            }
+        }
+    }
+
+    private func markerTickView(cluster: TimelineMarkerCluster) -> some View {
+        let color = TimelineScrubberView.markerColor(for: cluster.primaryKind)
+        return Button {
+            if let first = cluster.markers.first {
+                if let onMarkerSelected {
+                    onMarkerSelected(first)
+                } else {
+                    onSeek(first.timestampSec)
+                }
+            }
+        } label: {
+            HStack(spacing: 2) {
+                RoundedRectangle(cornerRadius: 1.5)
+                    .fill(color)
+                    .frame(width: cluster.isCluster ? 5 : 3, height: isActive ? 10 : 7)
+                if cluster.isCluster {
+                    Text("+\(cluster.count - 1)")
+                        .font(.system(size: 8, weight: .bold).monospacedDigit())
+                        .foregroundStyle(color)
+                }
+            }
+            .padding(.horizontal, 2)
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(TimelineScrubberView.clusterHelpText(cluster))
+        .accessibilityLabel(TimelineScrubberView.clusterAccessibilityLabel(cluster))
     }
 }
 

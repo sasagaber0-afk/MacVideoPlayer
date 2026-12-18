@@ -53,6 +53,12 @@ public final class HoverPreviewModel: ObservableObject {
     public init() {}
 }
 
+public enum ControlsVisibilityState: String, Sendable, Equatable {
+    case visible
+    case autoHidden
+    case explicitlyHidden
+}
+
 @MainActor
 public final class PlayerViewModel: ObservableObject {
     public let playbackClock = PlaybackClockModel()
@@ -93,9 +99,12 @@ public final class PlayerViewModel: ObservableObject {
     @Published public private(set) var queue = PlaybackQueueState()
     @Published public var preferences: PlayerPreferences
     @Published public var layoutMode: WindowLayoutMode = .standard
+    @Published public private(set) var controlsVisibilityState: ControlsVisibilityState = .visible
     @Published public var isControlsVisible: Bool = true
     @Published public var isScrubbing: Bool = false
     @Published public var isPointerHoveringControls: Bool = false
+    @Published public var isDraggingToolbox: Bool = false
+    @Published public var isResizingToolbox: Bool = false
     @Published public var isQueuePresented: Bool = false
     @Published public var isDelayPopoverPresented: Bool = false
     @Published public var isSubtitleStudioPresented: Bool = false
@@ -118,7 +127,9 @@ public final class PlayerViewModel: ObservableObject {
     var interactiveMagnifyBaseScale: Double?
     var videoTransformInteractionGeneration: UInt64 = 0
     public var floatingToolboxWindowRect: CGRect = .zero
+    public var videoCanvasWindowRect: CGRect = .zero
     var preTheaterInspector: InspectorKind?
+    var preMiniPlayerInspector: InspectorKind?
     var lastActiveInspector: InspectorKind = .study
     @Published public var videoPresets: [VideoPreset] = VideoPreset.builtInPresets
     @Published public var activeVideoPresetID: String? = "builtin.video.standard"
@@ -318,6 +329,10 @@ public final class PlayerViewModel: ObservableObject {
 
     // BUG-10 & BUG-25: Serialized off-MainActor sequence-gated progress persistence
     public let progressPersistenceCoordinator = ProgressPersistenceCoordinator()
+    public lazy var studyWorkspacePersistenceCoordinator = StudyWorkspacePersistenceCoordinator(
+        gate: progressPersistenceCoordinator.gate
+    )
+    var studyPrefsSaveGeneration: UInt64 = 0
     var lastAppliedProgressUISequence: UInt64 = 0
     private var activeSessionLoadTask: Task<Void, Never>?
 
@@ -1014,7 +1029,9 @@ public final class PlayerViewModel: ObservableObject {
     func handleAuthoritativeStatusTransition(from prevAuthStatus: PlaybackStatus, to newStatus: PlaybackStatus) {
         if case let .failed(err) = newStatus {
             lastErrorBanner = err.localizedDescription
-            isControlsVisible = true
+            if controlsVisibilityState == .autoHidden {
+                setControlsVisibilityState(.visible)
+            }
             if isStudyTimerRunning && !studyWorkspacePreferences.timerContinuesDuringVideoPause {
                 pauseStudyTimerForVideoPauseIfNeeded()
             }
@@ -1026,7 +1043,9 @@ public final class PlayerViewModel: ObservableObject {
         switch newStatus {
         case .paused, .ended:
             hideControlsTask?.cancel()
-            isControlsVisible = true
+            if controlsVisibilityState == .autoHidden {
+                setControlsVisibilityState(.visible)
+            }
             persistCurrentPositionIfNeeded(force: true)
             if isStudyTimerRunning && !studyWorkspacePreferences.timerContinuesDuringVideoPause {
                 pauseStudyTimerForVideoPauseIfNeeded()
@@ -1034,7 +1053,9 @@ public final class PlayerViewModel: ObservableObject {
         case .idle:
             if prevAuthStatus == .playing || prevAuthStatus == .paused || prevAuthStatus == .buffering {
                 hideControlsTask?.cancel()
-                isControlsVisible = true
+                if controlsVisibilityState == .autoHidden {
+                    setControlsVisibilityState(.visible)
+                }
                 if isStudyTimerRunning && !studyWorkspacePreferences.timerContinuesDuringVideoPause {
                     pauseStudyTimerForVideoPauseIfNeeded()
                 }
@@ -1118,7 +1139,9 @@ public final class PlayerViewModel: ObservableObject {
             optimistic.status = .idle
             optimistic.currentTime = 0
             setState(optimistic)
-            isControlsVisible = true
+            if controlsVisibilityState == .autoHidden {
+                setControlsVisibilityState(.visible)
+            }
             return
         }
         playbackIntentGeneration &+= 1
@@ -1130,7 +1153,9 @@ public final class PlayerViewModel: ObservableObject {
         optimistic.status = .idle
         optimistic.currentTime = 0
         setState(optimistic)
-        isControlsVisible = true
+        if controlsVisibilityState == .autoHidden {
+            setControlsVisibilityState(.visible)
+        }
 
         pendingTransportIntent = (.stop, gen, loadGen, mySeekGen)
         await runTransportPumpIfNeeded()
@@ -1674,6 +1699,9 @@ public final class PlayerViewModel: ObservableObject {
 
     public func setLayoutMode(_ mode: WindowLayoutMode) {
         let previous = layoutMode
+        isDraggingToolbox = false
+        isResizingToolbox = false
+        isPointerHoveringControls = false
         if previous != .theater && mode == .theater {
             preTheaterInspector = activeInspectorKind
             if preTheaterInspector != nil {
@@ -1681,20 +1709,24 @@ public final class PlayerViewModel: ObservableObject {
             }
         }
         layoutMode = mode
-        if mode == .minimal {
+        if mode == .minimal || mode == .miniPlayer {
             isQueuePresented = false
             isSubtitleStudioPresented = false
             isVideoStudioPresented = false
             isAudioStudioPresented = false
             isStudyModePresented = false
-        } else if previous == .theater && mode == .standard {
+        } else if (previous == .theater || previous == .miniPlayer) && mode == .standard {
             if let restore = preTheaterInspector {
                 preTheaterInspector = nil
                 toggleInspector(restore)
             }
         }
         showHUD(symbol: mode.systemImage, text: "\(mode.displayTitle) Layout")
-        notifyUserActivity(showControls: mode != .minimal)
+        if mode == .minimal {
+            notifyUserActivity(showControls: false)
+        } else if controlsVisibilityState != .explicitlyHidden {
+            notifyUserActivity(showControls: true)
+        }
     }
 
     public func toggleTheaterMode() {
@@ -1708,13 +1740,16 @@ public final class PlayerViewModel: ObservableObject {
     public func restoreStandardLayout() {
         isBorderlessWindow = false
         isAlwaysOnTop = false
-        let restore = preTheaterInspector
+        isDraggingToolbox = false
+        isResizingToolbox = false
+        let restore = preTheaterInspector ?? preMiniPlayerInspector
         preTheaterInspector = nil
+        preMiniPlayerInspector = nil
         layoutMode = .standard
         if let restore {
             toggleInspector(restore)
         }
-        isControlsVisible = true
+        setControlsVisibilityState(.visible)
         notifyUserActivity(showControls: true)
         showHUD(symbol: "rectangle", text: "Standard Layout Restored")
     }
@@ -1793,28 +1828,77 @@ public final class PlayerViewModel: ObservableObject {
         toggleControlsVisibility()
     }
 
+    public func setControlsVisibilityState(_ newState: ControlsVisibilityState) {
+        controlsVisibilityState = newState
+        let mirrorVisible = (newState == .visible)
+        if isControlsVisible != mirrorVisible {
+            isControlsVisible = mirrorVisible
+        }
+        if newState != .visible {
+            floatingToolboxWindowRect = .zero
+            isPointerHoveringControls = false
+            isDraggingToolbox = false
+            isResizingToolbox = false
+        }
+    }
+
+    public var shouldShowPlaybackChrome: Bool {
+        switch controlsVisibilityState {
+        case .explicitlyHidden:
+            return false
+        case .visible:
+            return true
+        case .autoHidden:
+            return state.status != .playing
+        }
+    }
+
+    public var canAutoHideControls: Bool {
+        state.media != nil &&
+        state.status == .playing &&
+        controlsVisibilityState == .visible &&
+        !isScrubbing &&
+        !isPointerHoveringControls &&
+        !isDraggingToolbox &&
+        !isResizingToolbox &&
+        !isQueuePresented &&
+        !isDelayPopoverPresented &&
+        !isSubtitleStudioPresented &&
+        !isVideoStudioPresented &&
+        !isAudioStudioPresented &&
+        !isStudyModePresented &&
+        !isBlindReviewPresented &&
+        !isShortcutsPresented &&
+        !isDiagnosticsPresented
+    }
+
     public func toggleControlsVisibility() {
-        isControlsVisible.toggle()
-        if isControlsVisible {
+        if controlsVisibilityState == .explicitlyHidden {
+            setControlsVisibilityState(.visible)
             scheduleControlsAutoHide()
         } else {
             hideControlsTask?.cancel()
             hideControlsTask = nil
+            setControlsVisibilityState(.explicitlyHidden)
         }
     }
 
     public func notifyUserActivity(showControls: Bool = true) {
-        if showControls && !isControlsVisible {
-            isControlsVisible = true
+        if showControls {
+            if controlsVisibilityState != .visible {
+                setControlsVisibilityState(.visible)
+            }
         }
         scheduleControlsAutoHide()
     }
 
     public func notifyUserHoverActivity() {
+        // Explicit Hide Controls (H) must not be undone by minor pointer movement or stale hover callbacks.
+        guard controlsVisibilityState != .explicitlyHidden else { return }
         let now = DispatchTime.now().uptimeNanoseconds
-        if !isControlsVisible {
+        if controlsVisibilityState != .visible {
             lastHoverActivityResetUptime = now
-            isControlsVisible = true
+            setControlsVisibilityState(.visible)
             scheduleControlsAutoHide()
             return
         }
@@ -1825,9 +1909,27 @@ public final class PlayerViewModel: ObservableObject {
     }
 
     public func setPointerHoveringControls(_ hovering: Bool) {
+        guard controlsVisibilityState != .explicitlyHidden else {
+            isPointerHoveringControls = false
+            return
+        }
         isPointerHoveringControls = hovering
         if hovering {
-            isControlsVisible = true
+            setControlsVisibilityState(.visible)
+            hideControlsTask?.cancel()
+            hideControlsTask = nil
+        } else {
+            scheduleControlsAutoHide()
+        }
+    }
+
+    public func setToolboxManipulating(dragging: Bool? = nil, resizing: Bool? = nil) {
+        if let dragging { isDraggingToolbox = dragging }
+        if let resizing { isResizingToolbox = resizing }
+        if isDraggingToolbox || isResizingToolbox {
+            if controlsVisibilityState != .explicitlyHidden {
+                setControlsVisibilityState(.visible)
+            }
             hideControlsTask?.cancel()
             hideControlsTask = nil
         } else {
@@ -1838,7 +1940,9 @@ public final class PlayerViewModel: ObservableObject {
     public func setScrubbing(_ scrubbing: Bool) {
         isScrubbing = scrubbing
         if scrubbing {
-            isControlsVisible = true
+            if controlsVisibilityState != .explicitlyHidden {
+                setControlsVisibilityState(.visible)
+            }
             hideControlsTask?.cancel()
             hideControlsTask = nil
         } else {
@@ -1848,36 +1952,16 @@ public final class PlayerViewModel: ObservableObject {
 
     private func scheduleControlsAutoHide() {
         hideControlsTask?.cancel()
-        guard state.media != nil,
-              state.status == .playing,
-              !isScrubbing,
-              !isPointerHoveringControls,
-              !isQueuePresented,
-              !isDelayPopoverPresented,
-              !isSubtitleStudioPresented,
-              !isVideoStudioPresented,
-              !isAudioStudioPresented,
-              !isStudyModePresented,
-              !isBlindReviewPresented,
-              !isShortcutsPresented,
-              !isDiagnosticsPresented else {
+        hideControlsTask = nil
+        guard canAutoHideControls else {
             return
         }
         let delay = preferences.autoHideControlsDelay
         hideControlsTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, let self else { return }
-            if self.state.status == .playing &&
-                !self.isScrubbing &&
-                !self.isPointerHoveringControls &&
-                !self.isQueuePresented &&
-                !self.isDelayPopoverPresented &&
-                !self.isSubtitleStudioPresented &&
-                !self.isVideoStudioPresented &&
-                !self.isAudioStudioPresented &&
-                !self.isStudyModePresented &&
-                !self.isBlindReviewPresented {
-                self.isControlsVisible = false
+            if self.canAutoHideControls {
+                self.setControlsVisibilityState(.autoHidden)
             }
         }
     }
@@ -1918,7 +2002,7 @@ public final class PlayerViewModel: ObservableObject {
             scheduleControlsAutoHide()
         } else {
             hideControlsTask?.cancel()
-            isControlsVisible = true
+            setControlsVisibilityState(.visible)
         }
 
         scheduleSaveStudyWorkspacePreferences()
@@ -1927,28 +2011,41 @@ public final class PlayerViewModel: ObservableObject {
     func scheduleSaveStudyWorkspacePreferences() {
         isStudyWorkspacePrefsDirty = true
         studyPrefsDirtyVersion &+= 1
+        studyPrefsSaveGeneration &+= 1
         let version = studyPrefsDirtyVersion
+        let saveGen = studyPrefsSaveGeneration
+        let dbGeneration = progressPersistenceCoordinator.gate.currentDatabaseGeneration()
         studyPrefsSaveTask?.cancel()
         let prefsSnapshot = studyWorkspacePreferences
         let db = database
-        studyPrefsSaveTask = Task.detached(priority: .utility) { [weak self] in
+        let coordinator = studyWorkspacePersistenceCoordinator
+        studyPrefsSaveTask = Task(priority: .utility) { [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
+            let coordGen = await coordinator.nextGeneration()
+            let committed: Bool
             let saveError: Error?
             do {
-                guard let db else { throw PersistenceError.recordNotFound("Database unavailable") }
-                try db.saveStudyWorkspacePreferences(prefsSnapshot)
+                committed = try await coordinator.save(
+                    prefsSnapshot,
+                    generation: coordGen,
+                    dbGeneration: dbGeneration,
+                    database: db
+                )
                 saveError = nil
             } catch {
+                committed = false
                 saveError = error
             }
             await MainActor.run { [weak self] in
                 guard let self, self.database === db else { return }
-                self.studyPrefsSaveTask = nil
+                if self.studyPrefsSaveGeneration == saveGen {
+                    self.studyPrefsSaveTask = nil
+                }
                 if let saveError {
                     self.isStudyWorkspacePrefsDirty = true
                     self.persistenceWarningBanner = "Study workspace save failed: \(saveError.localizedDescription)"
-                } else if self.studyPrefsDirtyVersion == version {
+                } else if committed && self.studyPrefsDirtyVersion == version {
                     self.isStudyWorkspacePrefsDirty = false
                 }
             }
@@ -1958,6 +2055,9 @@ public final class PlayerViewModel: ObservableObject {
     @discardableResult
     func persistStudyWorkspacePreferencesSynchronously() -> Bool {
         studyPrefsDirtyVersion &+= 1
+        studyPrefsSaveGeneration &+= 1
+        studyPrefsSaveTask?.cancel()
+        studyPrefsSaveTask = nil
         do {
             guard let database else { throw PersistenceError.recordNotFound("Database unavailable") }
             try database.saveStudyWorkspacePreferences(studyWorkspacePreferences)
@@ -2363,7 +2463,9 @@ public final class PlayerViewModel: ObservableObject {
                     switch event {
                     case let .error(err):
                         self.lastErrorBanner = err.localizedDescription
-                        self.isControlsVisible = true
+                        if self.controlsVisibilityState == .autoHidden {
+                            self.setControlsVisibilityState(.visible)
+                        }
                     case .endOfFile:
                         await self.handleEndOfFile()
                     default:
@@ -2384,7 +2486,9 @@ public final class PlayerViewModel: ObservableObject {
             sleepTimerOption = .off
             sleepTimerRemainingSeconds = nil
             showHUD(symbol: "moon.zzz.fill", text: "Sleep Timer: Paused at end of video")
-            isControlsVisible = true
+            if controlsVisibilityState == .autoHidden {
+                setControlsVisibilityState(.visible)
+            }
             return
         }
 
@@ -2396,6 +2500,8 @@ public final class PlayerViewModel: ObservableObject {
             await loadQueueItem(next, allowResume: false)
             return
         }
-        isControlsVisible = true
+        if controlsVisibilityState == .autoHidden {
+            setControlsVisibilityState(.visible)
+        }
     }
 }

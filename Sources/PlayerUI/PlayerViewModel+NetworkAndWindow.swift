@@ -79,9 +79,15 @@ public extension PlayerViewModel {
                 isAlwaysOnTop = prev
                 preMiniPlayerAlwaysOnTop = nil
             }
+            let restoreInspector = preMiniPlayerInspector
+            preMiniPlayerInspector = nil
             setLayoutMode(.standard)
+            if let restoreInspector {
+                toggleInspector(restoreInspector)
+            }
         } else {
             preMiniPlayerAlwaysOnTop = isAlwaysOnTop
+            preMiniPlayerInspector = activeInspectorKind
             isAlwaysOnTop = true
             setLayoutMode(.miniPlayer)
         }

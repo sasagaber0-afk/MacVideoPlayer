@@ -1,0 +1,393 @@
+import AppKit
+import Domain
+import Foundation
+import Persistence
+import Playback
+@testable import PlayerUI
+import XCTest
+
+final class RC9InteractionAndLayoutTests: XCTestCase {
+
+    // MARK: - BUG-UI-01, BUG-UI-04, BUG-UI-05: Floating Toolbox Coordinate, Adaptive Width & Clamping
+
+    func testFloatingToolboxAdaptiveWidthNeverExceedsCanvas() {
+        let widths: [CGFloat] = [200, 260, 320, 360, 480, 760, 1280, 1920]
+        for canvasWidth in widths {
+            let resolved = FloatingToolboxLayout.resolvedWidth(
+                requested: FloatingToolboxLayout.maxWidth,
+                canvasWidth: canvasWidth
+            )
+            XCTAssertGreaterThan(resolved, 0, "Width must remain positive at canvasWidth=\(canvasWidth)")
+            XCTAssertLessThanOrEqual(
+                resolved,
+                canvasWidth,
+                "Toolbox width \(resolved) exceeded canvas width \(canvasWidth)"
+            )
+        }
+    }
+
+    func testFloatingToolboxLiveAndCommitClampingMatchExactlyWithMeasuredHeight() {
+        let canvas = CGSize(width: 900, height: 540)
+        let measuredSizes = [
+            CGSize(width: 640, height: 84),
+            CGSize(width: 480, height: 112),
+            CGSize(width: 340, height: 128)
+        ]
+
+        for boxSize in measuredSizes {
+            // Simulate dragging near every corner and edge
+            let rawTargets = [
+                CGPoint(x: -100, y: -50),
+                CGPoint(x: 1200, y: -50),
+                CGPoint(x: -100, y: 900),
+                CGPoint(x: 1200, y: 900),
+                CGPoint(x: 450, y: 270)
+            ]
+            for raw in rawTargets {
+                let liveClamped = FloatingToolboxLayout.clampedPoint(raw, toolboxSize: boxSize, in: canvas)
+                var committed = FloatingToolboxLayout.default
+                committed.isDocked = false
+                committed.width = Double(boxSize.width)
+                committed.normalizedCenterX = FloatingToolboxLayout.clampNormalized(Double(liveClamped.x / canvas.width))
+                committed.normalizedCenterY = FloatingToolboxLayout.clampNormalized(Double(liveClamped.y / canvas.height))
+
+                let recomputed = FloatingToolboxLayout.clampedCenter(for: committed, toolboxSize: boxSize, in: canvas)
+                // Only normalized [0.05, 0.95] clamping can differ if near extreme edge; inside [0.05, 0.95] they must match identically.
+                if liveClamped.x >= canvas.width * 0.05 && liveClamped.x <= canvas.width * 0.95 {
+                    XCTAssertEqual(liveClamped.x, recomputed.x, accuracy: 0.5)
+                }
+                if liveClamped.y >= canvas.height * 0.05 && liveClamped.y <= canvas.height * 0.95 {
+                    XCTAssertEqual(liveClamped.y, recomputed.y, accuracy: 0.5)
+                }
+
+                // Toolbox bounds must never exceed canvas
+                XCTAssertGreaterThanOrEqual(recomputed.x - boxSize.width * 0.5, 0)
+                XCTAssertLessThanOrEqual(recomputed.x + boxSize.width * 0.5, canvas.width)
+                XCTAssertGreaterThanOrEqual(recomputed.y - boxSize.height * 0.5, 0)
+                XCTAssertLessThanOrEqual(recomputed.y + boxSize.height * 0.5, canvas.height)
+            }
+        }
+    }
+
+    // MARK: - BUG-UI-02, BUG-UI-06, BUG-UI-07, BUG-UI-08, BUG-UI-10, BUG-UI-14: Visibility Policy
+
+    private func makeState(status: PlaybackStatus, media: MediaDescriptor, duration: TimeInterval) -> PlaybackState {
+        var s = PlaybackState()
+        s.status = status
+        s.media = media
+        s.duration = duration
+        return s
+    }
+
+    @MainActor
+    func testExplicitHideControlsAcrossAllPlaybackStatesAndHoverIsolation() async throws {
+        let db = try AppDatabase.makeInMemory()
+        let session = RC9MockPlaybackSession()
+        let engine = RC9MockPlaybackEngine(session: session)
+        let vm = PlayerViewModel(engine: engine, database: db)
+        _ = await vm.ensureSessionStarted()
+
+        let media = MediaDescriptor(id: UUID(), url: URL(fileURLWithPath: "/tmp/rc9_vis.mp4"), title: "RC9")
+        vm.floatingToolboxWindowRect = CGRect(x: 100, y: 20, width: 600, height: 90)
+
+        // Playing state: explicit hide hides chrome & clears floatingToolboxWindowRect
+        session.emitState(makeState(status: .playing, media: media, duration: 120))
+        await Task.yield()
+        XCTAssertEqual(vm.controlsVisibilityState, .visible)
+        XCTAssertTrue(vm.shouldShowPlaybackChrome)
+
+        vm.toggleControlsVisibility()
+        XCTAssertEqual(vm.controlsVisibilityState, .explicitlyHidden)
+        XCTAssertFalse(vm.isControlsVisible)
+        XCTAssertFalse(vm.shouldShowPlaybackChrome)
+        XCTAssertEqual(vm.floatingToolboxWindowRect, .zero, "BUG-UI-10: Hidden toolbox must clear exclusion rect")
+
+        // Hover movement & stale control hover must NOT undo explicit Hide Controls
+        vm.notifyUserHoverActivity()
+        vm.setPointerHoveringControls(true)
+        XCTAssertEqual(vm.controlsVisibilityState, .explicitlyHidden)
+        XCTAssertFalse(vm.shouldShowPlaybackChrome)
+
+        // BUG-UI-07: Pausing / ending / buffering / loading / failed / idle must NOT force chrome visible while explicitly hidden
+        for status: PlaybackStatus in [.paused, .buffering, .loading, .ended, .idle, .failed(.commandFailed("x"))] {
+            session.emitState(makeState(status: status, media: media, duration: 120))
+            await Task.yield()
+            XCTAssertFalse(vm.shouldShowPlaybackChrome, "Explicitly hidden chrome leaked in status \(status)")
+        }
+
+        // Pressing H again restores controls reliably
+        vm.toggleControlsVisibility()
+        XCTAssertEqual(vm.controlsVisibilityState, .visible)
+        XCTAssertTrue(vm.shouldShowPlaybackChrome)
+
+        // Auto-hidden state still shows controls when paused/ended, hides when playing
+        vm.setControlsVisibilityState(.autoHidden)
+        session.emitState(makeState(status: .playing, media: media, duration: 120))
+        await Task.yield()
+        XCTAssertFalse(vm.shouldShowPlaybackChrome)
+
+        session.emitState(makeState(status: .paused, media: media, duration: 120))
+        await Task.yield()
+        XCTAssertTrue(vm.shouldShowPlaybackChrome)
+
+        await vm.shutdown()
+    }
+
+    @MainActor
+    func testAutoHidePredicateIncludesOverlaysAndToolboxManipulation() throws {
+        let db = try AppDatabase.makeInMemory()
+        let vm = PlayerViewModel(engine: RC9MockPlaybackEngine(session: RC9MockPlaybackSession()), database: db)
+        let session = RC9MockPlaybackSession()
+        // Populate playing media via state
+        let media = MediaDescriptor(id: UUID(), url: URL(fileURLWithPath: "/tmp/rc9_pred.mp4"), title: "RC9")
+        vm.setState(makeState(status: .playing, media: media, duration: 60))
+        XCTAssertTrue(vm.canAutoHideControls)
+
+        // BUG-UI-14: Shortcuts Guide & Diagnostics must prevent auto-hide
+        vm.isShortcutsPresented = true
+        XCTAssertFalse(vm.canAutoHideControls)
+        vm.isShortcutsPresented = false
+        XCTAssertTrue(vm.canAutoHideControls)
+
+        vm.isDiagnosticsPresented = true
+        XCTAssertFalse(vm.canAutoHideControls)
+        vm.isDiagnosticsPresented = false
+        XCTAssertTrue(vm.canAutoHideControls)
+
+        // BUG-UI-08: Dragging or resizing toolbox must pin controls and prevent auto-hide
+        vm.setToolboxManipulating(dragging: true)
+        XCTAssertFalse(vm.canAutoHideControls)
+        vm.setToolboxManipulating(dragging: false, resizing: true)
+        XCTAssertFalse(vm.canAutoHideControls)
+        vm.setToolboxManipulating(resizing: false)
+        XCTAssertTrue(vm.canAutoHideControls)
+        _ = session
+    }
+
+    // MARK: - BUG-UI-03 & BUG-UI-12: Responsive Tab Bar & Shortcuts Guide
+
+    @MainActor
+    func testNativePanelTabBarDensityAdaptsToMeasuredWidth() {
+        XCTAssertEqual(NativePanelTabBar<Int>.density(availableWidth: 280, itemCount: 6), .iconOnly)
+        XCTAssertEqual(NativePanelTabBar<Int>.density(availableWidth: 340, itemCount: 6), .compact)
+        XCTAssertEqual(NativePanelTabBar<Int>.density(availableWidth: 500, itemCount: 6), .full)
+        XCTAssertEqual(NativePanelTabBar<Int>.density(availableWidth: 320, itemCount: 4), .full)
+    }
+
+    @MainActor
+    func testShortcutsOverlaySizeAdaptsToSmallCanvas() {
+        let small = ShortcutsGuideOverlayView.resolvedOverlaySize(for: CGSize(width: 380, height: 340))
+        XCTAssertLessThanOrEqual(small.width, 380 - 32)
+        XCTAssertLessThanOrEqual(small.height, 340 - 32)
+
+        let large = ShortcutsGuideOverlayView.resolvedOverlaySize(for: CGSize(width: 1440, height: 900))
+        XCTAssertEqual(large.width, 480)
+        XCTAssertEqual(large.height, 460)
+    }
+
+    // MARK: - BUG-UI-15: Mini Player Inspector Preservation & Restoration
+
+    @MainActor
+    func testMiniPlayerPreservesAndRestoresEveryInspectorKind() throws {
+        let db = try AppDatabase.makeInMemory()
+        let vm = PlayerViewModel(engine: RC9MockPlaybackEngine(session: RC9MockPlaybackSession()), database: db)
+
+        let inspectors: [PlayerViewModel.InspectorKind] = [.study, .video, .audio, .subtitle, .queue]
+        for kind in inspectors {
+            vm.toggleInspector(kind)
+            XCTAssertEqual(vm.activeInspectorKind, kind)
+
+            vm.toggleMiniPlayer()
+            XCTAssertEqual(vm.layoutMode, .miniPlayer)
+            XCTAssertNil(vm.activeInspectorKind, "Mini player must hide active inspector \(kind)")
+
+            vm.toggleMiniPlayer()
+            XCTAssertEqual(vm.layoutMode, .standard)
+            XCTAssertEqual(vm.activeInspectorKind, kind, "Exiting mini player must restore \(kind)")
+
+            // Close before next iteration
+            vm.toggleInspector(kind)
+            XCTAssertNil(vm.activeInspectorKind)
+        }
+    }
+
+    // MARK: - BUG-UI-16: Study Workspace Preference Persistence Ordering & Error Recovery
+
+    @MainActor
+    func testStudyWorkspacePersistenceCoordinatorOrdersWritesAndHandlesFailure() async throws {
+        let db = try AppDatabase.makeInMemory()
+        let vm = PlayerViewModel(engine: RC9MockPlaybackEngine(session: RC9MockPlaybackSession()), database: db)
+        let dbGen = vm.progressPersistenceCoordinator.gate.currentDatabaseGeneration()
+
+        // 1. Failure injection must keep dirty flag true and surface persistence warning
+        struct SimulatedFailure: Error {}
+        await vm.studyWorkspacePersistenceCoordinator.setTestWriteHook {
+            throw SimulatedFailure()
+        }
+        let genFail = await vm.studyWorkspacePersistenceCoordinator.nextGeneration()
+        var failPrefs = StudyWorkspacePreferences()
+        failPrefs.panelWidth = 420
+        do {
+            _ = try await vm.studyWorkspacePersistenceCoordinator.save(failPrefs, generation: genFail, dbGeneration: dbGen, database: db)
+            XCTFail("Expected simulated failure")
+        } catch {
+            // Expected
+        }
+
+        // 2. Clear hook; supersede gen1 with gen2 so gen1 cannot overwrite gen2
+        await vm.studyWorkspacePersistenceCoordinator.setTestWriteHook(nil)
+        let gen1 = await vm.studyWorkspacePersistenceCoordinator.nextGeneration()
+        let gen2 = await vm.studyWorkspacePersistenceCoordinator.nextGeneration()
+
+        var prefs1 = StudyWorkspacePreferences()
+        prefs1.panelWidth = 350
+        var prefs2 = StudyWorkspacePreferences()
+        prefs2.panelWidth = 510
+        prefs2.selectedTabRaw = StudyWorkspaceTab.transcript.rawValue
+
+        let wrote1 = try await vm.studyWorkspacePersistenceCoordinator.save(prefs1, generation: gen1, dbGeneration: dbGen, database: db)
+        XCTAssertFalse(wrote1, "Superseded generation 1 must be skipped")
+        let wrote2 = try await vm.studyWorkspacePersistenceCoordinator.save(prefs2, generation: gen2, dbGeneration: dbGen, database: db)
+        XCTAssertTrue(wrote2, "Latest generation 2 must commit")
+
+        let loaded = try db.loadStudyWorkspacePreferences()
+        XCTAssertEqual(loaded.panelWidth, 510, accuracy: 0.5)
+        XCTAssertEqual(loaded.selectedTabRaw, StudyWorkspaceTab.transcript.rawValue)
+
+        // 3. Shutdown synchronous flush persists latest debounced panel width
+        vm.studyWorkspacePreferences.panelWidth = 468
+        vm.scheduleSaveStudyWorkspacePreferences()
+        XCTAssertTrue(vm.isStudyWorkspacePrefsDirty)
+        await vm.shutdown()
+        XCTAssertFalse(vm.isStudyWorkspacePrefsDirty)
+        let reloaded = try db.loadStudyWorkspacePreferences()
+        XCTAssertEqual(reloaded.panelWidth, 468, accuracy: 0.5)
+    }
+}
+
+// MARK: - Isolated RC9 Test Doubles
+
+private final class RC9MockPlaybackEngine: PlaybackEngine, @unchecked Sendable {
+    let engineIdentifier = "rc9-mock"
+    let session: RC9MockPlaybackSession
+    init(session: RC9MockPlaybackSession) { self.session = session }
+    func makeSession() async throws -> any PlaybackSession { session }
+}
+
+private final class RC9MockPlaybackSession: PlaybackSession, @unchecked Sendable {
+    let stateStream: AsyncStream<PlaybackState>
+    let eventStream: AsyncStream<PlaybackEvent>
+    let capabilitiesStream: AsyncStream<PlaybackCapabilities>
+    private let sCont: AsyncStream<PlaybackState>.Continuation
+    private let eCont: AsyncStream<PlaybackEvent>.Continuation
+    private let cCont: AsyncStream<PlaybackCapabilities>.Continuation
+    private var state = PlaybackState()
+    var activeMediaGeneration: UInt64 = 0
+
+    init() {
+        var s: AsyncStream<PlaybackState>.Continuation!
+        stateStream = AsyncStream { s = $0 }
+        sCont = s
+        var e: AsyncStream<PlaybackEvent>.Continuation!
+        eventStream = AsyncStream { e = $0 }
+        eCont = e
+        var c: AsyncStream<PlaybackCapabilities>.Continuation!
+        capabilitiesStream = AsyncStream { c = $0 }
+        cCont = c
+    }
+
+    func emitState(_ newState: PlaybackState) {
+        state = newState
+        sCont.yield(newState)
+    }
+
+    @MainActor func makeRenderHost() -> any VideoRenderHost { RC9DummyRenderHost() }
+    func setActiveMediaGeneration(_ generation: UInt64) { activeMediaGeneration = generation }
+    func load(media: MediaDescriptor) async throws { try await load(media: media, generation: activeMediaGeneration) }
+    func load(media: MediaDescriptor, generation: UInt64) async throws {
+        state.media = media
+        state.mediaGeneration = generation
+        state.status = .playing
+        sCont.yield(state)
+    }
+    func unload() async {}
+    func shutdown() async { sCont.finish(); eCont.finish(); cCont.finish() }
+    func play() async throws {}
+    func pause() async throws {}
+    func stop() async throws {}
+    func togglePlayPause() async throws {}
+    func seek(to seconds: TimeInterval, mode: SeekMode) async throws {}
+    func stepFrameForward() async throws {}
+    func stepFrameBackward() async throws {}
+    func setPlaybackRate(_ rate: Double) async throws {}
+    func setPitchPreservation(_ enabled: Bool) async throws {}
+    func setVolume(_ normalized: Double) async throws {}
+    func setMuted(_ muted: Bool) async throws {}
+    func selectAudioTrack(_ id: TrackID?) async throws {}
+    func selectSubtitleTrack(_ id: TrackID?, slot: SubtitleSlot) async throws {}
+    func setSubtitlesVisible(_ visible: Bool) async throws {}
+    func loadExternalSubtitle(url: URL, selectImmediately: Bool) async throws -> TrackID { TrackID(1) }
+    func removeExternalSubtitle(_ id: TrackID) async throws {}
+    func setAudioDelay(_ seconds: TimeInterval) async throws {}
+    func setSubtitleDelay(_ seconds: TimeInterval) async throws {}
+    func applySubtitleStyle(_ style: SubtitleStyle) async throws {}
+    func setSecondarySubtitlePosition(_ percent: Int) async throws {}
+    func applyVideoTransform(_ transform: VideoTransformState, canvasAspectRatio: Double?) async throws {}
+    func applyVideoAdjustments(_ adjustments: VideoAdjustmentState) async throws {}
+    func applyAudioProcessing(_ processing: AudioProcessingState) async throws {}
+    func availableAudioOutputDevices() async -> [AudioOutputDevice] { [] }
+    func activeAudioOutputDeviceID() async -> String { "auto" }
+    func setAudioOutputDevice(_ deviceID: String) async throws {}
+    func restoreDefaultTrackSelection() async throws {}
+    func waitUntilMediaReady(timeout: TimeInterval) async -> Bool { true }
+    func currentSubtitleText() async -> String? { nil }
+    func setABLoop(a: TimeInterval?, b: TimeInterval?) async throws {}
+    func captureRawPNG(includeSubtitles: Bool, destination: URL) async throws {}
+    func currentState() async -> PlaybackState { state }
+    func currentDiagnostics() async -> PlaybackDiagnostic { PlaybackDiagnostic() }
+    func waitUntilSeekSettled(timeout: TimeInterval) async -> Bool { true }
+    func renderTelemetrySnapshot() async -> RenderTelemetrySnapshot {
+        RenderTelemetrySnapshot(
+            renderedFrameCount: 0,
+            firstDecodedUptimeNs: nil,
+            firstRenderedUptimeNs: nil,
+            mediaLoadStartUptimeNs: nil,
+            framePacingP50Ms: 0,
+            framePacingP95Ms: 0,
+            framePacingMaxMs: 0
+        )
+    }
+    func play(generation: UInt64) async throws {}
+    func pause(generation: UInt64) async throws {}
+    func stop(generation: UInt64) async throws {}
+    func seek(to seconds: TimeInterval, mode: SeekMode, generation: UInt64) async throws {}
+    func stepFrameForward(generation: UInt64) async throws {}
+    func stepFrameBackward(generation: UInt64) async throws {}
+    func setPlaybackRate(_ rate: Double, generation: UInt64) async throws {}
+    func setPitchPreservation(_ enabled: Bool, generation: UInt64) async throws {}
+    func setVolume(_ normalized: Double, generation: UInt64) async throws {}
+    func setMuted(_ muted: Bool, generation: UInt64) async throws {}
+    func selectAudioTrack(_ id: TrackID?, generation: UInt64) async throws {}
+    func selectSubtitleTrack(_ id: TrackID?, slot: SubtitleSlot, generation: UInt64) async throws {}
+    func setSubtitlesVisible(_ visible: Bool, generation: UInt64) async throws {}
+    func loadExternalSubtitle(url: URL, selectImmediately: Bool, generation: UInt64) async throws -> TrackID { TrackID(1) }
+    func removeExternalSubtitle(_ id: TrackID, generation: UInt64) async throws {}
+    func setAudioDelay(_ seconds: TimeInterval, generation: UInt64) async throws {}
+    func setSubtitleDelay(_ seconds: TimeInterval, generation: UInt64) async throws {}
+    func applySubtitleStyle(_ style: SubtitleStyle, generation: UInt64) async throws {}
+    func setSecondarySubtitlePosition(_ percent: Int, generation: UInt64) async throws {}
+    func applyVideoTransform(_ transform: VideoTransformState, canvasAspectRatio: Double?, generation: UInt64) async throws {}
+    func applyVideoAdjustments(_ adjustments: VideoAdjustmentState, generation: UInt64) async throws {}
+    func applyAudioProcessing(_ processing: AudioProcessingState, generation: UInt64) async throws {}
+    func setAudioOutputDevice(_ deviceID: String, generation: UInt64) async throws {}
+    func restoreDefaultTrackSelection(generation: UInt64) async throws {}
+    func setABLoop(a: TimeInterval?, b: TimeInterval?, generation: UInt64) async throws {}
+    func applyVideoTransform(_ transform: VideoTransformState, canvasAspectRatio: Double?, generation: UInt64, forceApply: Bool) async throws {}
+    func submitInteractiveVideoTransform(_ transform: VideoTransformState, canvasAspectRatio: Double?, generation: UInt64) {}
+    func cancelPendingInteractiveTransform() {}
+}
+
+@MainActor
+private final class RC9DummyRenderHost: NSView, VideoRenderHost {
+    var hostView: NSView { self }
+}

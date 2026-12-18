@@ -217,7 +217,9 @@ public enum TrackpadGestureMode: String, Codable, Sendable, CaseIterable, Identi
 public struct FloatingToolboxLayout: Codable, Sendable, Equatable {
     public static let defaultWidth: Double = 740
     public static let minWidth: Double = 340
+    public static let compactFloorWidth: Double = 220
     public static let maxWidth: Double = 980
+    public static let defaultSafeInset: CGFloat = 12
     public static let `default` = FloatingToolboxLayout()
 
     public var normalizedCenterX: Double
@@ -250,25 +252,62 @@ public struct FloatingToolboxLayout: Codable, Sendable, Equatable {
         return max(minWidth, min(maxWidth, value))
     }
 
+    /// Computes a responsive toolbox width that never exceeds the available canvas width.
+    public static func resolvedWidth(
+        requested: Double,
+        canvasWidth: CGFloat,
+        safeInset: CGFloat = defaultSafeInset
+    ) -> CGFloat {
+        let safeCanvas = max(1, canvasWidth)
+        let available = max(1, safeCanvas - safeInset * 2)
+        let clampedRequested = CGFloat(clampWidth(requested))
+        if available >= CGFloat(minWidth) {
+            return min(available, clampedRequested)
+        }
+        // Narrow canvas adaptation: never exceed available canvas width, never invert bounds.
+        let narrowFloor = min(available, CGFloat(compactFloorWidth))
+        return max(narrowFloor, min(available, safeCanvas - 8))
+    }
+
+    public static func clampedPoint(
+        _ rawCenter: CGPoint,
+        toolboxSize: CGSize,
+        in canvasSize: CGSize,
+        safeInset: CGFloat = defaultSafeInset
+    ) -> CGPoint {
+        let w = max(1, canvasSize.width)
+        let h = max(1, canvasSize.height)
+        let insetX = min(safeInset, max(0, (w - 1) * 0.5))
+        let insetY = min(safeInset, max(0, (h - 1) * 0.5))
+        let halfW = min(max(0, w * 0.5 - insetX), max(0, toolboxSize.width * 0.5))
+        let halfH = min(max(0, h * 0.5 - insetY), max(0, toolboxSize.height * 0.5))
+        let minX = insetX + halfW
+        let maxX = max(minX, w - insetX - halfW)
+        let minY = insetY + halfH
+        let maxY = max(minY, h - insetY - halfH)
+        return CGPoint(
+            x: max(minX, min(maxX, rawCenter.x)),
+            y: max(minY, min(maxY, rawCenter.y))
+        )
+    }
+
     public static func clampedCenter(
         for layout: FloatingToolboxLayout,
         toolboxSize: CGSize,
         in canvasSize: CGSize,
-        safeInset: CGFloat = 14
+        safeInset: CGFloat = defaultSafeInset
     ) -> CGPoint {
         let w = max(1, canvasSize.width)
         let h = max(1, canvasSize.height)
-        let halfW = min(w * 0.5 - safeInset, toolboxSize.width * 0.5)
-        let halfH = min(h * 0.5 - safeInset, toolboxSize.height * 0.5)
-        let minX = max(safeInset + halfW, safeInset)
-        let maxX = max(minX, w - safeInset - halfW)
-        let minY = max(safeInset + halfH, safeInset)
-        let maxY = max(minY, h - safeInset - halfH)
+        let insetY = min(safeInset, max(0, (h - 1) * 0.5))
+        let halfH = min(max(0, h * 0.5 - insetY), max(0, toolboxSize.height * 0.5))
         let rawX = layout.isDocked ? w * 0.5 : CGFloat(layout.normalizedCenterX) * w
-        let rawY = layout.isDocked ? (h - safeInset - halfH) : CGFloat(layout.normalizedCenterY) * h
-        return CGPoint(
-            x: max(minX, min(maxX, rawX)),
-            y: max(minY, min(maxY, rawY))
+        let rawY = layout.isDocked ? (h - insetY - halfH) : CGFloat(layout.normalizedCenterY) * h
+        return clampedPoint(
+            CGPoint(x: rawX, y: rawY),
+            toolboxSize: toolboxSize,
+            in: canvasSize,
+            safeInset: safeInset
         )
     }
 }

@@ -190,3 +190,49 @@ public final class ProgressPersistenceCoordinator: @unchecked Sendable {
         }
     }
 }
+
+/// Serialized, generation-gated off-MainActor persistence coordinator for StudyWorkspacePreferences (BUG-UI-16).
+public actor StudyWorkspacePersistenceCoordinator {
+    private let gate: ProgressWriteGateState
+    private var latestRequestedGeneration: UInt64 = 0
+    private var lastCommittedGeneration: UInt64 = 0
+    private var testWriteHook: (@Sendable () async throws -> Void)?
+
+    public init(gate: ProgressWriteGateState) {
+        self.gate = gate
+    }
+
+    public func setTestWriteHook(_ hook: (@Sendable () async throws -> Void)?) {
+        testWriteHook = hook
+    }
+
+    public func nextGeneration() -> UInt64 {
+        latestRequestedGeneration &+= 1
+        return latestRequestedGeneration
+    }
+
+    public func save(
+        _ preferences: StudyWorkspacePreferences,
+        generation: UInt64,
+        dbGeneration: UInt64,
+        database: AppDatabase?
+    ) async throws -> Bool {
+        guard dbGeneration == gate.currentDatabaseGeneration() else { return false }
+        guard generation >= latestRequestedGeneration, generation > lastCommittedGeneration else {
+            return false
+        }
+        if let hook = testWriteHook {
+            try await hook()
+        }
+        guard dbGeneration == gate.currentDatabaseGeneration() else { return false }
+        guard generation >= latestRequestedGeneration, generation > lastCommittedGeneration else {
+            return false
+        }
+        guard let database else {
+            throw PersistenceError.recordNotFound("Database unavailable")
+        }
+        try database.saveStudyWorkspacePreferences(preferences)
+        lastCommittedGeneration = max(lastCommittedGeneration, generation)
+        return true
+    }
+}

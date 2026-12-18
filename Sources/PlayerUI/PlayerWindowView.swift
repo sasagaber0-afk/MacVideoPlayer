@@ -36,8 +36,6 @@ public struct PlayerWindowView: View {
     @Environment(\.colorScheme) private var systemColorScheme
     @State private var isDropTargeted = false
     @State private var dragStartPan: PanState?
-    @State private var toolboxDragTranslation: CGSize = .zero
-    @State private var toolboxResizeDelta: CGFloat = 0
 
     public init(
         viewModel: PlayerViewModel,
@@ -87,22 +85,22 @@ public struct PlayerWindowView: View {
                     .transition(.move(edge: .trailing))
             }
 
-            if viewModel.isVideoStudioPresented && viewModel.layoutMode != .minimal {
+            if viewModel.isVideoStudioPresented && viewModel.layoutMode != .minimal && viewModel.layoutMode != .miniPlayer {
                 VideoStudioView(viewModel: viewModel)
                     .transition(.move(edge: .trailing))
             }
 
-            if viewModel.isAudioStudioPresented && viewModel.layoutMode != .minimal {
+            if viewModel.isAudioStudioPresented && viewModel.layoutMode != .minimal && viewModel.layoutMode != .miniPlayer {
                 AudioStudioView(viewModel: viewModel)
                     .transition(.move(edge: .trailing))
             }
 
-            if viewModel.isStudyModePresented && viewModel.layoutMode != .minimal {
+            if viewModel.isStudyModePresented && viewModel.layoutMode != .minimal && viewModel.layoutMode != .miniPlayer {
                 StudyWorkspaceView(viewModel: viewModel, onImportTranscriptPanel: onImportTranscriptPanel)
                     .transition(.move(edge: .trailing))
             }
 
-            if viewModel.isQueuePresented && viewModel.layoutMode != .minimal {
+            if viewModel.isQueuePresented && viewModel.layoutMode != .minimal && viewModel.layoutMode != .miniPlayer {
                 QueueDrawerView(viewModel: viewModel, onAddMediaPanel: onAddQueuePanel)
                     .transition(.move(edge: .trailing))
             }
@@ -137,9 +135,10 @@ public struct PlayerWindowView: View {
         .sheet(isPresented: $viewModel.isOpenURLSheetPresented) {
             OpenNetworkStreamSheetView(viewModel: viewModel)
         }
-        .toolbar(viewModel.layoutMode == .standard ? .visible : .hidden, for: .windowToolbar)
+        .toolbar(viewModel.layoutMode == .standard && viewModel.controlsVisibilityState != .explicitlyHidden ? .visible : .hidden, for: .windowToolbar)
         .toolbar {
-            ToolbarItemGroup(placement: .automatic) {
+            if viewModel.layoutMode == .standard && viewModel.controlsVisibilityState != .explicitlyHidden {
+                ToolbarItemGroup(placement: .automatic) {
                 Button(action: onOpenFilePanel) {
                     Label("Open Media", systemImage: "folder")
                 }
@@ -256,6 +255,7 @@ public struct PlayerWindowView: View {
                 }
                 .help("Playback & Engine Diagnostics")
                 .accessibilityIdentifier("toolbar.diagnostics")
+                }
             }
         }
     }
@@ -331,7 +331,7 @@ public struct PlayerWindowView: View {
                         .allowsHitTesting(false)
                 }
 
-                if viewModel.state.media != nil {
+                if viewModel.state.media != nil && viewModel.shouldShowPlaybackChrome {
                     ZoomStatusOverlayView(
                         viewModel: viewModel,
                         transformDisplay: viewModel.videoTransformDisplay,
@@ -339,11 +339,12 @@ public struct PlayerWindowView: View {
                     )
                 }
 
-                if viewModel.layoutMode == .theater || viewModel.layoutMode == .minimal {
+                if (viewModel.layoutMode == .theater || viewModel.layoutMode == .minimal) && viewModel.shouldShowPlaybackChrome {
                     theaterRecoveryPill
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         .padding(.top, 14)
                         .padding(.leading, 16)
+                        .transition(.opacity)
                 }
 
                 if let hud = viewModel.hudMessage {
@@ -418,72 +419,82 @@ public struct PlayerWindowView: View {
                     .padding(.top, 18)
                 }
 
-                IntroOutroSkipOverlay(clock: viewModel.playbackClock, viewModel: viewModel)
+                if viewModel.controlsVisibilityState != .explicitlyHidden {
+                    IntroOutroSkipOverlay(clock: viewModel.playbackClock, viewModel: viewModel)
 
-                if viewModel.sleepTimerOption != .off {
-                    VStack {
-                        HStack {
-                            Spacer()
-                            HStack(spacing: 5) {
-                                Image(systemName: "moon.zzz.fill")
-                                if let rem = viewModel.sleepTimerRemainingSeconds {
-                                    Text(TimecodeFormatter.format(rem))
-                                        .monospacedDigit()
-                                } else {
-                                    Text("End of Video")
+                    if viewModel.sleepTimerOption != .off {
+                        VStack {
+                            HStack {
+                                Spacer()
+                                HStack(spacing: 5) {
+                                    Image(systemName: "moon.zzz.fill")
+                                    if let rem = viewModel.sleepTimerRemainingSeconds {
+                                        Text(TimecodeFormatter.format(rem))
+                                            .monospacedDigit()
+                                    } else {
+                                        Text("End of Video")
+                                    }
                                 }
+                                .font(.caption2.weight(.medium))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .mvpGlassSurface(in: Capsule(), interactive: false)
+                                .padding(.top, 16)
+                                .padding(.trailing, 16)
                             }
-                            .font(.caption2.weight(.medium))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .mvpGlassSurface(in: Capsule(), interactive: false)
-                            .padding(.top, 16)
-                            .padding(.trailing, 16)
+                            Spacer()
                         }
-                        Spacer()
+                        .allowsHitTesting(false)
                     }
-                    .allowsHitTesting(false)
                 }
 
                 if viewModel.layoutMode == .miniPlayer {
-                    HStack(spacing: 12) {
-                        Button {
-                            Task { await viewModel.togglePlayPause() }
-                        } label: {
-                            Image(systemName: viewModel.state.status == .playing ? "pause.fill" : "play.fill")
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(viewModel.state.status == .playing ? "Pause" : "Play")
+                    if viewModel.shouldShowPlaybackChrome {
+                        HStack(spacing: 12) {
+                            Button {
+                                Task { await viewModel.togglePlayPause() }
+                            } label: {
+                                Image(systemName: viewModel.state.status == .playing ? "pause.fill" : "play.fill")
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(viewModel.state.status == .playing ? "Pause" : "Play")
 
-                        Button {
-                            viewModel.toggleAlwaysOnTop()
-                        } label: {
-                            Image(systemName: viewModel.isAlwaysOnTop ? "pin.fill" : "pin.slash")
-                        }
-                        .buttonStyle(.plain)
-                        .help("Toggle Always on Top (⌃⌘T)")
+                            Button {
+                                viewModel.toggleAlwaysOnTop()
+                            } label: {
+                                Image(systemName: viewModel.isAlwaysOnTop ? "pin.fill" : "pin.slash")
+                            }
+                            .buttonStyle(.plain)
+                            .help("Toggle Always on Top (⌃⌘T)")
 
-                        Button {
-                            viewModel.toggleMiniPlayer()
-                        } label: {
-                            Image(systemName: "pip.exit")
+                            Button {
+                                viewModel.toggleMiniPlayer()
+                            } label: {
+                                Image(systemName: "pip.exit")
+                            }
+                            .buttonStyle(.plain)
+                            .help("Exit Mini Player (⌃⌘M)")
                         }
-                        .buttonStyle(.plain)
-                        .help("Exit Mini Player (⌃⌘M)")
-                    }
-                    .font(.system(size: 13, weight: .semibold))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .mvpGlassSurface(in: Capsule(), interactive: true)
-                    .padding(.bottom, 12)
-                } else if viewModel.state.media != nil && (viewModel.isControlsVisible || viewModel.state.status != .playing) {
-                    floatingToolboxLayer(in: geo.size)
+                        .font(.system(size: 13, weight: .semibold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .mvpGlassSurface(in: Capsule(), interactive: true)
+                        .padding(.bottom, 12)
                         .transition(.opacity)
+                    }
+                } else if viewModel.state.media != nil && viewModel.shouldShowPlaybackChrome {
+                    FloatingToolboxOverlayView(
+                        viewModel: viewModel,
+                        canvasSize: geo.size,
+                        onOpenSubtitlePanel: onOpenSubtitlePanel
+                    )
+                    .transition(.opacity)
                 }
 
                 if viewModel.isShortcutsPresented {
-                    ShortcutsGuideOverlayView(viewModel: viewModel)
+                    ShortcutsGuideOverlayView(viewModel: viewModel, canvasSize: geo.size)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                        .padding(16)
                         .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 }
 
@@ -495,66 +506,21 @@ public struct PlayerWindowView: View {
                         .allowsHitTesting(false)
                 }
             }
+            .coordinateSpace(name: FloatingToolboxCoordinateSpace.name)
+            .background(
+                WindowFrameReporter(
+                    onFrameChange: { rect in viewModel.videoCanvasWindowRect = rect },
+                    onDetach: { viewModel.videoCanvasWindowRect = .zero }
+                )
+            )
             .onGeometryChange(for: CGSize.self) { proxy in
                 proxy.size
             } action: { newSize in
                 viewModel.updateCanvasSize(newSize)
             }
-            .animation(MVPDesignTokens.Motion.controlsFade(reduceMotion: reduceMotion), value: viewModel.isControlsVisible)
+            .animation(MVPDesignTokens.Motion.controlsFade(reduceMotion: reduceMotion), value: viewModel.shouldShowPlaybackChrome)
             .clipped()
         }
-    }
-
-    private func floatingToolboxLayer(in canvasSize: CGSize) -> some View {
-        let layout = viewModel.preferences.floatingToolboxLayout
-        let maxAllowedWidth = max(FloatingToolboxLayout.minWidth, canvasSize.width - 24)
-        let targetWidth = min(maxAllowedWidth, FloatingToolboxLayout.clampWidth(layout.width + Double(toolboxResizeDelta)))
-        let estHeight: CGFloat = 94
-        let baseCenter = FloatingToolboxLayout.clampedCenter(
-            for: layout,
-            toolboxSize: CGSize(width: targetWidth, height: estHeight),
-            in: canvasSize
-        )
-        let liveCenter = CGPoint(
-            x: max(targetWidth * 0.5 + 12, min(canvasSize.width - targetWidth * 0.5 - 12, baseCenter.x + toolboxDragTranslation.width)),
-            y: max(estHeight * 0.5 + 12, min(canvasSize.height - estHeight * 0.5 - 12, baseCenter.y + toolboxDragTranslation.height))
-        )
-
-        return FloatingTransportBarView(
-            viewModel: viewModel,
-            availableWidth: targetWidth,
-            canvasSize: canvasSize,
-            onOpenSubtitlePanel: onOpenSubtitlePanel,
-            onToggleFullscreen: {
-                NSApp.keyWindow?.toggleFullScreen(nil)
-            },
-            onDragChanged: { translation in
-                toolboxDragTranslation = translation
-            },
-            onDragEnded: { translation in
-                let finalX = max(targetWidth * 0.5 + 12, min(canvasSize.width - targetWidth * 0.5 - 12, baseCenter.x + translation.width))
-                let finalY = max(estHeight * 0.5 + 12, min(canvasSize.height - estHeight * 0.5 - 12, baseCenter.y + translation.height))
-                toolboxDragTranslation = .zero
-                var updated = viewModel.preferences.floatingToolboxLayout
-                updated.isDocked = false
-                updated.normalizedCenterX = FloatingToolboxLayout.clampNormalized(Double(finalX / max(1, canvasSize.width)))
-                updated.normalizedCenterY = FloatingToolboxLayout.clampNormalized(Double(finalY / max(1, canvasSize.height)))
-                viewModel.setFloatingToolboxLayout(updated)
-            },
-            onResizeChanged: { delta in
-                toolboxResizeDelta = delta
-            },
-            onResizeEnded: { delta in
-                let newWidth = FloatingToolboxLayout.clampWidth(layout.width + Double(delta))
-                toolboxResizeDelta = 0
-                var updated = viewModel.preferences.floatingToolboxLayout
-                updated.width = newWidth
-                viewModel.setFloatingToolboxLayout(updated)
-            }
-        )
-        .frame(width: targetWidth)
-        .background(ToolboxWindowFrameReporter(viewModel: viewModel))
-        .position(x: liveCenter.x, y: liveCenter.y)
     }
 
     private var theaterRecoveryPill: some View {
@@ -587,7 +553,6 @@ public struct PlayerWindowView: View {
         .padding(.horizontal, 11)
         .padding(.vertical, 6)
         .mvpGlassSurface(in: Capsule(), interactive: true)
-        .opacity(viewModel.isControlsVisible || viewModel.state.status != .playing ? 0.96 : 0.25)
     }
 
     @ViewBuilder
@@ -744,22 +709,42 @@ public struct PlayerWindowView: View {
     }
 
     private func handleDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
-        var accepted = false
-        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-            accepted = true
-            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                guard let data = item as? Data,
-                      let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
-                Task { @MainActor in
-                    if PlayerViewModel.subtitleExtensions.contains(url.pathExtension.lowercased()) {
-                        await viewModel.loadExternalSubtitle(url: url, selectImmediately: true)
-                    } else {
-                        await viewModel.openFile(url: url)
+        let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        guard !fileProviders.isEmpty else { return false }
+
+        Task { @MainActor in
+            var droppedURLs: [URL] = []
+            droppedURLs.reserveCapacity(fileProviders.count)
+            for provider in fileProviders {
+                let url: URL? = await withCheckedContinuation { continuation in
+                    provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                        if let data = item as? Data,
+                           let parsed = URL(dataRepresentation: data, relativeTo: nil) {
+                            continuation.resume(returning: parsed)
+                        } else if let direct = item as? URL {
+                            continuation.resume(returning: direct)
+                        } else {
+                            continuation.resume(returning: nil)
+                        }
                     }
                 }
+                if let url {
+                    droppedURLs.append(url)
+                }
+            }
+            guard !droppedURLs.isEmpty else { return }
+
+            let subtitleURLs = droppedURLs.filter { PlayerViewModel.subtitleExtensions.contains($0.pathExtension.lowercased()) }
+            let mediaURLs = droppedURLs.filter { !PlayerViewModel.subtitleExtensions.contains($0.pathExtension.lowercased()) }
+
+            if !mediaURLs.isEmpty {
+                await viewModel.openFiles(urls: mediaURLs, replaceQueue: true)
+            }
+            for subURL in subtitleURLs {
+                await viewModel.loadExternalSubtitle(url: subURL, selectImmediately: true)
             }
         }
-        return accepted
+        return true
     }
 }
 
@@ -833,44 +818,207 @@ private struct ZoomStatusOverlayView: View {
     }
 }
 
-private struct ToolboxWindowFrameReporter: NSViewRepresentable {
+private struct FloatingToolboxOverlayView: View {
     @ObservedObject var viewModel: PlayerViewModel
+    let canvasSize: CGSize
+    let onOpenSubtitlePanel: () -> Void
+
+    @State private var dragOriginCenter: CGPoint?
+    @State private var dragOriginPointer: CGPoint?
+    @State private var liveCenterOverride: CGPoint?
+    @State private var resizeStartWidth: Double?
+    @State private var liveWidthOverride: CGFloat?
+    @State private var measuredSize: CGSize = CGSize(width: FloatingToolboxLayout.defaultWidth, height: 94)
+
+    var body: some View {
+        let layout = viewModel.preferences.floatingToolboxLayout
+        let activeWidth = liveWidthOverride ?? FloatingToolboxLayout.resolvedWidth(
+            requested: layout.width,
+            canvasWidth: canvasSize.width
+        )
+        let activeBoxSize = CGSize(width: activeWidth, height: max(48, measuredSize.height))
+        let baseCenter = FloatingToolboxLayout.clampedCenter(
+            for: layout,
+            toolboxSize: activeBoxSize,
+            in: canvasSize
+        )
+        let effectiveCenter = liveCenterOverride ?? baseCenter
+        let isManipulating = (liveCenterOverride != nil || liveWidthOverride != nil)
+
+        FloatingTransportBarView(
+            viewModel: viewModel,
+            availableWidth: activeWidth,
+            canvasSize: canvasSize,
+            onOpenSubtitlePanel: onOpenSubtitlePanel,
+            onToggleFullscreen: {
+                NSApp.keyWindow?.toggleFullScreen(nil)
+            },
+            onDragChanged: { startLocation, currentLocation in
+                if dragOriginCenter == nil || dragOriginPointer == nil {
+                    dragOriginCenter = baseCenter
+                    dragOriginPointer = startLocation
+                    viewModel.setToolboxManipulating(dragging: true)
+                }
+                guard let originCenter = dragOriginCenter, let originPointer = dragOriginPointer else { return }
+                let rawCenter = CGPoint(
+                    x: originCenter.x + (currentLocation.x - originPointer.x),
+                    y: originCenter.y + (currentLocation.y - originPointer.y)
+                )
+                liveCenterOverride = FloatingToolboxLayout.clampedPoint(
+                    rawCenter,
+                    toolboxSize: activeBoxSize,
+                    in: canvasSize
+                )
+            },
+            onDragEnded: { startLocation, currentLocation in
+                let originCenter = dragOriginCenter ?? baseCenter
+                let originPointer = dragOriginPointer ?? startLocation
+                let rawCenter = CGPoint(
+                    x: originCenter.x + (currentLocation.x - originPointer.x),
+                    y: originCenter.y + (currentLocation.y - originPointer.y)
+                )
+                let finalCenter = FloatingToolboxLayout.clampedPoint(
+                    rawCenter,
+                    toolboxSize: activeBoxSize,
+                    in: canvasSize
+                )
+                dragOriginCenter = nil
+                dragOriginPointer = nil
+                liveCenterOverride = nil
+                viewModel.setToolboxManipulating(dragging: false)
+
+                var updated = viewModel.preferences.floatingToolboxLayout
+                updated.isDocked = false
+                updated.normalizedCenterX = FloatingToolboxLayout.clampNormalized(Double(finalCenter.x / max(1, canvasSize.width)))
+                updated.normalizedCenterY = FloatingToolboxLayout.clampNormalized(Double(finalCenter.y / max(1, canvasSize.height)))
+                viewModel.setFloatingToolboxLayout(updated)
+            },
+            onResizeChanged: { delta in
+                if resizeStartWidth == nil {
+                    resizeStartWidth = layout.width
+                    viewModel.setToolboxManipulating(resizing: true)
+                }
+                let baseW = resizeStartWidth ?? layout.width
+                liveWidthOverride = FloatingToolboxLayout.resolvedWidth(
+                    requested: baseW + Double(delta),
+                    canvasWidth: canvasSize.width
+                )
+            },
+            onResizeEnded: { delta in
+                let baseW = resizeStartWidth ?? layout.width
+                let committedWidth = FloatingToolboxLayout.clampWidth(baseW + Double(delta))
+                resizeStartWidth = nil
+                liveWidthOverride = nil
+                viewModel.setToolboxManipulating(resizing: false)
+
+                var updated = viewModel.preferences.floatingToolboxLayout
+                updated.width = committedWidth
+                viewModel.setFloatingToolboxLayout(updated)
+            }
+        )
+        .frame(width: activeWidth)
+        .onGeometryChange(for: CGSize.self) { proxy in
+            proxy.size
+        } action: { newSize in
+            if abs(newSize.width - measuredSize.width) > 0.5 || abs(newSize.height - measuredSize.height) > 0.5 {
+                measuredSize = newSize
+            }
+        }
+        .background(
+            WindowFrameReporter(
+                onFrameChange: { rect in viewModel.floatingToolboxWindowRect = rect },
+                onDetach: { viewModel.floatingToolboxWindowRect = .zero }
+            )
+        )
+        .position(x: effectiveCenter.x, y: effectiveCenter.y)
+        .transaction { transaction in
+            if isManipulating {
+                transaction.animation = nil
+            }
+        }
+        .onChange(of: layout.isLocked) { _, locked in
+            if locked {
+                dragOriginCenter = nil
+                dragOriginPointer = nil
+                liveCenterOverride = nil
+                resizeStartWidth = nil
+                liveWidthOverride = nil
+                viewModel.setToolboxManipulating(dragging: false, resizing: false)
+            }
+        }
+        .onDisappear {
+            dragOriginCenter = nil
+            dragOriginPointer = nil
+            liveCenterOverride = nil
+            resizeStartWidth = nil
+            liveWidthOverride = nil
+            viewModel.floatingToolboxWindowRect = .zero
+            viewModel.setToolboxManipulating(dragging: false, resizing: false)
+        }
+    }
+}
+
+private struct WindowFrameReporter: NSViewRepresentable {
+    let onFrameChange: @MainActor (CGRect) -> Void
+    let onDetach: @MainActor () -> Void
 
     func makeNSView(context: Context) -> ReporterView {
         let v = ReporterView()
-        v.onRectChange = { rect in
-            Task { @MainActor in
-                viewModel.floatingToolboxWindowRect = rect
-            }
-        }
+        v.onFrameChange = onFrameChange
+        v.onDetach = onDetach
         return v
     }
 
     func updateNSView(_ nsView: ReporterView, context: Context) {
-        nsView.onRectChange = { rect in
-            Task { @MainActor in
-                viewModel.floatingToolboxWindowRect = rect
-            }
-        }
-        nsView.reportFrame()
+        nsView.onFrameChange = onFrameChange
+        nsView.onDetach = onDetach
+        nsView.reportFrameIfChanged()
+    }
+
+    static func dismantleNSView(_ nsView: ReporterView, coordinator: ()) {
+        nsView.onDetach?()
     }
 
     final class ReporterView: NSView {
-        var onRectChange: ((CGRect) -> Void)?
+        var onFrameChange: (@MainActor (CGRect) -> Void)?
+        var onDetach: (@MainActor () -> Void)?
+        private var lastReportedRect: CGRect = .null
 
         override func layout() {
             super.layout()
-            reportFrame()
+            reportFrameIfChanged()
         }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            reportFrame()
+            if window == nil {
+                lastReportedRect = .null
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated { onDetach?() }
+                } else {
+                    Task { @MainActor [onDetach] in onDetach?() }
+                }
+            } else {
+                reportFrameIfChanged()
+            }
         }
 
-        func reportFrame() {
+        func reportFrameIfChanged() {
+            guard window != nil else { return }
             let rect = convert(bounds, to: nil)
-            onRectChange?(rect)
+            if !lastReportedRect.isNull,
+               abs(rect.origin.x - lastReportedRect.origin.x) < 0.5,
+               abs(rect.origin.y - lastReportedRect.origin.y) < 0.5,
+               abs(rect.size.width - lastReportedRect.size.width) < 0.5,
+               abs(rect.size.height - lastReportedRect.size.height) < 0.5 {
+                return
+            }
+            lastReportedRect = rect
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { onFrameChange?(rect) }
+            } else {
+                Task { @MainActor [onFrameChange] in onFrameChange?(rect) }
+            }
         }
     }
 }

@@ -125,13 +125,15 @@ public struct StudyWorkspaceView: View {
     }
 
     private var metricsStrip: some View {
-        HStack(spacing: 10) {
+        let isCompactPanel = viewModel.studyWorkspacePreferences.panelWidth < 360
+        return HStack(spacing: isCompactPanel ? 6 : 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Watched")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 Text(watchedPercentText)
                     .font(.callout.monospacedDigit().weight(.semibold))
+                    .lineLimit(1)
                     .help("Unique non-repeated playback watched across \(viewModel.watchedIntervals.count) segment(s)")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -141,24 +143,28 @@ public struct StudyWorkspaceView: View {
             StudyElapsedTimeLabel(studyClock: viewModel.studyClock)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            HStack(spacing: 6) {
+            HStack(spacing: 4) {
                 if viewModel.isStudyTimerRunning {
                     Button {
                         viewModel.pauseStudySession()
                     } label: {
                         Label("Pause", systemImage: "pause.fill")
+                            .lineLimit(1)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .fixedSize(horizontal: true, vertical: false)
                     .accessibilityIdentifier("study.timer.pause")
                 } else {
                     Button {
                         viewModel.startOrResumeStudySession()
                     } label: {
                         Label(viewModel.activeStudySession == nil ? "Start" : "Resume", systemImage: "play.fill")
+                            .lineLimit(1)
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
+                    .fixedSize(horizontal: true, vertical: false)
                     .accessibilityIdentifier("study.timer.start")
                 }
 
@@ -176,62 +182,90 @@ public struct StudyWorkspaceView: View {
                 }
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, isCompactPanel ? 10 : 14)
         .padding(.vertical, 8)
     }
 
     private var quickActionStrip: some View {
-        HStack(spacing: 6) {
-            Button {
-                _ = viewModel.addQuickBookmark()
-                viewModel.setStudyWorkspacePreferences { $0.selectedTabRaw = StudyWorkspaceTab.bookmarks.rawValue }
-            } label: {
-                Label("Bookmark", systemImage: "bookmark.fill")
-                    .lineLimit(1)
+        let isCompactPanel = viewModel.studyWorkspacePreferences.panelWidth < 370
+        return Group {
+            if isCompactPanel {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                    quickBookmarkButton(fullWidth: true)
+                    quickNoteButton(fullWidth: true)
+                    quickMarkersButton(fullWidth: true)
+                    quickQuizButton(fullWidth: true)
+                }
+            } else {
+                HStack(spacing: 6) {
+                    quickBookmarkButton(fullWidth: false)
+                    quickNoteButton(fullWidth: false)
+                    quickMarkersButton(fullWidth: false)
+                    Spacer(minLength: 0)
+                    quickQuizButton(fullWidth: false)
+                }
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(viewModel.activeMediaItemID == nil)
-            .accessibilityIdentifier("study.quickAdd.bookmark")
-
-            Button {
-                viewModel.prepareQuickNoteDraft()
-                viewModel.setStudyWorkspacePreferences { $0.selectedTabRaw = StudyWorkspaceTab.notes.rawValue }
-            } label: {
-                Label("Note", systemImage: "note.text.badge.plus")
-                    .lineLimit(1)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(viewModel.activeMediaItemID == nil)
-            .accessibilityIdentifier("study.quickAdd.note")
-
-            Button {
-                viewModel.setStudyWorkspacePreferences { $0.selectedTabRaw = StudyWorkspaceTab.chapters.rawValue }
-            } label: {
-                Label("Markers", systemImage: "flag.fill")
-                    .lineLimit(1)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(viewModel.activeMediaItemID == nil)
-            .accessibilityIdentifier("study.quickAdd.markers")
-
-            Spacer(minLength: 0)
-
-            Button {
-                viewModel.openBlindReview()
-            } label: {
-                Label("Quiz", systemImage: "eye.slash.fill")
-                    .lineLimit(1)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .disabled(viewModel.questionMarkers.isEmpty && viewModel.flashcards.isEmpty)
-            .accessibilityIdentifier("study.quickAdd.blindReview")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+    }
+
+    private func quickBookmarkButton(fullWidth: Bool) -> some View {
+        Button {
+            _ = viewModel.addQuickBookmark()
+            viewModel.setStudyWorkspacePreferences { $0.selectedTabRaw = StudyWorkspaceTab.bookmarks.rawValue }
+        } label: {
+            Label("Bookmark", systemImage: "bookmark.fill")
+                .lineLimit(1)
+                .frame(maxWidth: fullWidth ? .infinity : nil)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .disabled(viewModel.activeMediaItemID == nil)
+        .accessibilityIdentifier("study.quickAdd.bookmark")
+    }
+
+    private func quickNoteButton(fullWidth: Bool) -> some View {
+        Button {
+            viewModel.prepareQuickNoteDraft()
+            viewModel.setStudyWorkspacePreferences { $0.selectedTabRaw = StudyWorkspaceTab.notes.rawValue }
+        } label: {
+            Label("Note", systemImage: "note.text.badge.plus")
+                .lineLimit(1)
+                .frame(maxWidth: fullWidth ? .infinity : nil)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .disabled(viewModel.activeMediaItemID == nil)
+        .accessibilityIdentifier("study.quickAdd.note")
+    }
+
+    private func quickMarkersButton(fullWidth: Bool) -> some View {
+        Button {
+            viewModel.setStudyWorkspacePreferences { $0.selectedTabRaw = StudyWorkspaceTab.chapters.rawValue }
+        } label: {
+            Label("Markers", systemImage: "flag.fill")
+                .lineLimit(1)
+                .frame(maxWidth: fullWidth ? .infinity : nil)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .disabled(viewModel.activeMediaItemID == nil)
+        .accessibilityIdentifier("study.quickAdd.markers")
+    }
+
+    private func quickQuizButton(fullWidth: Bool) -> some View {
+        Button {
+            viewModel.openBlindReview()
+        } label: {
+            Label("Quiz", systemImage: "eye.slash.fill")
+                .lineLimit(1)
+                .frame(maxWidth: fullWidth ? .infinity : nil)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.small)
+        .disabled(viewModel.questionMarkers.isEmpty && viewModel.flashcards.isEmpty)
+        .accessibilityIdentifier("study.quickAdd.blindReview")
     }
 
     private var tabPicker: some View {

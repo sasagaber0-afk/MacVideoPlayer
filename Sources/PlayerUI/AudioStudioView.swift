@@ -84,7 +84,6 @@ public struct AudioStudioView: View {
         .frame(width: 344)
         .frame(maxHeight: .infinity)
         .background(.regularMaterial)
-        .clipped()
         .accessibilityIdentifier("player.audioStudio")
     }
 

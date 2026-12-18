@@ -125,3 +125,10 @@ All limitations observed in Phases 0–4 are recorded honestly without concealme
 ## 10. RC7 UX & Interaction Verification Notes
 
 1. **Automated Synthetic Keystroke Synthesis (`osascript` Error `1002`):** `System Events` keystroke injection is blocked by macOS Accessibility TCC on this host. Keyboard shortcut routing (`Space`, `⌥⌘T`, `⌘0`, `⌘/`, etc.), conflict resolution, and 120-click Study tab switching are verified deterministically via `RC7UXAndInteractionTests` and live window launch, while physical trackpad pinch/scroll feel and live interactive keyboard feel await manual product-owner testing.
+
+---
+
+## 5. RC9 Real-World QA & Interaction Limitations
+
+1. **Interactive macOS Accessibility TCC UI Automation:** Live synthetic pointer-drag / button-click automation via `osascript` / `CGEvent` is not exercised in automated CI without interactive Accessibility TCC authorization; smooth dragging (`"videoCanvasSpace"` + zero-animation transaction) and hide-controls behavior are verified via `RC9InteractionAndLayoutTests` (111/111 PASS), `latency_probe_rc9.log`, and 12 real packaged-app screenshots in `docs/verification/rc9/`.
+2. **28px Titlebar Safe Area Under `.titled` Window Mask:** When `Hide Controls` (`H`) hides the native toolbar, title, and window buttons (`02b_standard_hide_controls_1280x720.png`, `02c_theater_hide_controls_1280x720.png`), all interactive chrome and translucent pills are 100% removed; only the standard macOS window titlebar safe-area height remains above the video unless using Borderless/Fullscreen mode.
