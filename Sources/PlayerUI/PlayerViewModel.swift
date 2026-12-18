@@ -1786,8 +1786,14 @@ public final class PlayerViewModel: ObservableObject {
     }
 
     public func handleEscape(isWindowFullscreen: Bool) {
-        if isWindowFullscreen {
-            NSApp.keyWindow?.toggleFullScreen(nil)
+        if isLibraryPresented {
+            isLibraryPresented = false
+            scheduleControlsAutoHide()
+            return
+        }
+        if isOpenURLSheetPresented {
+            isOpenURLSheetPresented = false
+            scheduleControlsAutoHide()
             return
         }
         if isBlindReviewPresented {
@@ -1806,6 +1812,10 @@ public final class PlayerViewModel: ObservableObject {
         if isDelayPopoverPresented {
             isDelayPopoverPresented = false
             scheduleControlsAutoHide()
+            return
+        }
+        if isWindowFullscreen {
+            NSApp.keyWindow?.toggleFullScreen(nil)
             return
         }
         if isSubtitleStudioPresented {
@@ -1877,6 +1887,8 @@ public final class PlayerViewModel: ObservableObject {
         !isVideoStudioPresented &&
         !isAudioStudioPresented &&
         !isStudyModePresented &&
+        !isLibraryPresented &&
+        !isOpenURLSheetPresented &&
         !isBlindReviewPresented &&
         !isShortcutsPresented &&
         !isDiagnosticsPresented

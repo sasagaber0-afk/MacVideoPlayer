@@ -16,7 +16,10 @@ public struct DiagnosticsSheetView: View {
                 Text("Playback Diagnostics")
                     .font(.title3.weight(.semibold))
                 Spacer()
-                Button("Close") { dismiss() }
+                Button("Close") {
+                    viewModel.isDiagnosticsPresented = false
+                    dismiss()
+                }
             }
 
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {

@@ -353,6 +353,35 @@ final class RC9InteractionAndLayoutTests: XCTestCase {
         XCTAssertFalse(vm.isHoverThumbnailLoading)
         await vm.shutdown()
     }
+
+    @MainActor
+    func testEscapeDismissesModalOverlaysBeforeFullscreenAndBlocksAutoHide() async throws {
+        let db = try AppDatabase.makeInMemory()
+        let session = RC9MockPlaybackSession()
+        let vm = PlayerViewModel(engine: RC9MockPlaybackEngine(session: session), database: db)
+        let media = MediaDescriptor(url: URL(fileURLWithPath: "/tmp/rc9_modal.mp4"), title: "Modal Test", duration: 60)
+        vm.setState(PlaybackState(status: .playing, currentTime: 5, duration: 60, media: media))
+
+        vm.isLibraryPresented = true
+        XCTAssertFalse(vm.canAutoHideControls, "Library modal must block auto-hide")
+        vm.handleEscape(isWindowFullscreen: true)
+        XCTAssertFalse(vm.isLibraryPresented, "Escape must dismiss Library overlay")
+
+        vm.isOpenURLSheetPresented = true
+        XCTAssertFalse(vm.canAutoHideControls, "Open URL modal must block auto-hide")
+        vm.handleEscape(isWindowFullscreen: true)
+        XCTAssertFalse(vm.isOpenURLSheetPresented)
+
+        vm.isDiagnosticsPresented = true
+        vm.handleEscape(isWindowFullscreen: true)
+        XCTAssertFalse(vm.isDiagnosticsPresented)
+
+        vm.isBlindReviewPresented = true
+        vm.handleEscape(isWindowFullscreen: true)
+        XCTAssertFalse(vm.isBlindReviewPresented)
+
+        await vm.shutdown()
+    }
 }
 
 // MARK: - Isolated RC9 Test Doubles

@@ -76,33 +76,83 @@ public struct PlayerWindowView: View {
     }
 
     public var body: some View {
-        HStack(spacing: 0) {
-            mainCanvasArea
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        ZStack {
+            HStack(spacing: 0) {
+                mainCanvasArea
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if viewModel.isSubtitleStudioPresented && viewModel.layoutMode != .minimal && viewModel.layoutMode != .miniPlayer {
-                SubtitleStudioView(viewModel: viewModel)
-                    .transition(.move(edge: .trailing))
+                if viewModel.isSubtitleStudioPresented && viewModel.layoutMode != .minimal && viewModel.layoutMode != .miniPlayer {
+                    SubtitleStudioView(viewModel: viewModel)
+                        .transition(.move(edge: .trailing))
+                }
+
+                if viewModel.isVideoStudioPresented && viewModel.layoutMode != .minimal && viewModel.layoutMode != .miniPlayer {
+                    VideoStudioView(viewModel: viewModel)
+                        .transition(.move(edge: .trailing))
+                }
+
+                if viewModel.isAudioStudioPresented && viewModel.layoutMode != .minimal && viewModel.layoutMode != .miniPlayer {
+                    AudioStudioView(viewModel: viewModel)
+                        .transition(.move(edge: .trailing))
+                }
+
+                if viewModel.isStudyModePresented && viewModel.layoutMode != .minimal && viewModel.layoutMode != .miniPlayer {
+                    StudyWorkspaceView(viewModel: viewModel, onImportTranscriptPanel: onImportTranscriptPanel)
+                        .transition(.move(edge: .trailing))
+                }
+
+                if viewModel.isQueuePresented && viewModel.layoutMode != .minimal && viewModel.layoutMode != .miniPlayer {
+                    QueueDrawerView(viewModel: viewModel, onAddMediaPanel: onAddQueuePanel)
+                        .transition(.move(edge: .trailing))
+                }
             }
 
-            if viewModel.isVideoStudioPresented && viewModel.layoutMode != .minimal && viewModel.layoutMode != .miniPlayer {
-                VideoStudioView(viewModel: viewModel)
-                    .transition(.move(edge: .trailing))
+            if viewModel.isLibraryPresented {
+                inWindowModalOverlay(
+                    isPresented: $viewModel.isLibraryPresented,
+                    preferredWidth: 960,
+                    preferredHeight: 680,
+                    minWidth: 520,
+                    minHeight: 380
+                ) {
+                    MediaLibraryView(viewModel: viewModel)
+                }
             }
 
-            if viewModel.isAudioStudioPresented && viewModel.layoutMode != .minimal && viewModel.layoutMode != .miniPlayer {
-                AudioStudioView(viewModel: viewModel)
-                    .transition(.move(edge: .trailing))
+            if viewModel.isDiagnosticsPresented {
+                inWindowModalOverlay(
+                    isPresented: $viewModel.isDiagnosticsPresented,
+                    preferredWidth: 640,
+                    preferredHeight: 520,
+                    minWidth: 420,
+                    minHeight: 320
+                ) {
+                    DiagnosticsSheetView(viewModel: viewModel)
+                }
             }
 
-            if viewModel.isStudyModePresented && viewModel.layoutMode != .minimal && viewModel.layoutMode != .miniPlayer {
-                StudyWorkspaceView(viewModel: viewModel, onImportTranscriptPanel: onImportTranscriptPanel)
-                    .transition(.move(edge: .trailing))
+            if viewModel.isBlindReviewPresented {
+                inWindowModalOverlay(
+                    isPresented: $viewModel.isBlindReviewPresented,
+                    preferredWidth: 660,
+                    preferredHeight: 520,
+                    minWidth: 440,
+                    minHeight: 320
+                ) {
+                    BlindReviewSheetView(viewModel: viewModel)
+                }
             }
 
-            if viewModel.isQueuePresented && viewModel.layoutMode != .minimal && viewModel.layoutMode != .miniPlayer {
-                QueueDrawerView(viewModel: viewModel, onAddMediaPanel: onAddQueuePanel)
-                    .transition(.move(edge: .trailing))
+            if viewModel.isOpenURLSheetPresented {
+                inWindowModalOverlay(
+                    isPresented: $viewModel.isOpenURLSheetPresented,
+                    preferredWidth: 540,
+                    preferredHeight: 400,
+                    minWidth: 400,
+                    minHeight: 280
+                ) {
+                    OpenNetworkStreamSheetView(viewModel: viewModel)
+                }
             }
         }
         .preferredColorScheme(effectiveColorScheme)
@@ -122,18 +172,6 @@ public struct PlayerWindowView: View {
             let isFS = NSApp.keyWindow?.styleMask.contains(.fullScreen) == true
             viewModel.handleEscape(isWindowFullscreen: isFS)
             return .handled
-        }
-        .sheet(isPresented: $viewModel.isDiagnosticsPresented) {
-            DiagnosticsSheetView(viewModel: viewModel)
-        }
-        .sheet(isPresented: $viewModel.isLibraryPresented) {
-            MediaLibraryView(viewModel: viewModel)
-        }
-        .sheet(isPresented: $viewModel.isBlindReviewPresented) {
-            BlindReviewSheetView(viewModel: viewModel)
-        }
-        .sheet(isPresented: $viewModel.isOpenURLSheetPresented) {
-            OpenNetworkStreamSheetView(viewModel: viewModel)
         }
         .toolbar(viewModel.layoutMode == .standard && viewModel.controlsVisibilityState != .explicitlyHidden ? .visible : .hidden, for: .windowToolbar)
         .toolbar {
@@ -258,6 +296,42 @@ public struct PlayerWindowView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func inWindowModalOverlay<Content: View>(
+        isPresented: Binding<Bool>,
+        preferredWidth: CGFloat,
+        preferredHeight: CGFloat,
+        minWidth: CGFloat,
+        minHeight: CGFloat,
+        @ViewBuilder content: @escaping () -> Content
+    ) -> some View {
+        GeometryReader { geo in
+            let maxW = max(minWidth, geo.size.width - 56)
+            let maxH = max(minHeight, geo.size.height - 64)
+            let w = min(preferredWidth, maxW)
+            let h = min(preferredHeight, maxH)
+            ZStack {
+                Color.black.opacity(0.42)
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        isPresented.wrappedValue = false
+                    }
+
+                content()
+                    .frame(width: w, height: h)
+                    .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(0.32), radius: 24, y: 10)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .zIndex(50)
     }
 
     @ViewBuilder

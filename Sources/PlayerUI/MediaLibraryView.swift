@@ -36,13 +36,28 @@ public struct MediaLibraryView: View {
                 }
             }
         }
-        .frame(minWidth: 740, minHeight: 460)
+        .frame(minWidth: 520, minHeight: 380)
         .environment(\.mvpMaterialFallback, viewModel.preferences.materialFallback)
         .onAppear {
             viewModel.refreshLibrary()
         }
-        .sheet(isPresented: $isAddCollectionSheetPresented) {
-            addCollectionSheet
+        .overlay {
+            if isAddCollectionSheetPresented {
+                ZStack {
+                    Color.black.opacity(0.35)
+                        .ignoresSafeArea()
+                        .onTapGesture {
+                            isAddCollectionSheetPresented = false
+                        }
+                    addCollectionSheet
+                        .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
+                        )
+                        .shadow(color: .black.opacity(0.28), radius: 20, y: 8)
+                }
+            }
         }
     }
 
