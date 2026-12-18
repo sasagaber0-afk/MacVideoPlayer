@@ -20,6 +20,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var windowModeCancellables: [AnyCancellable] = []
     private var preMiniPlayerFrame: NSRect?
     private var eventMonitors: [Any] = []
+    private var isCursorHiddenByApp = false
+    private var cursorFocusObservers: [NSObjectProtocol] = []
 
     override init() {
         let envDBPath = ProcessInfo.processInfo.environment["MACVIDEOPLAYER_DB_PATH"]
@@ -127,6 +129,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NotificationCenter.default.removeObserver(token)
         }
         windowObserverTokens.removeAll()
+        for token in cursorFocusObservers {
+            NotificationCenter.default.removeObserver(token)
+        }
+        cursorFocusObservers.removeAll()
+        if isCursorHiddenByApp {
+            NSCursor.unhide()
+            isCursorHiddenByApp = false
+        }
         for mon in eventMonitors { NSEvent.removeMonitor(mon) }
         eventMonitors.removeAll()
 
@@ -289,8 +299,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 win.minSize = NSSize(width: 760, height: 480)
                 win.setFrame(saved, display: true, animate: false)
             }
+
+            self.syncCursorVisibility(for: win)
         }
         .store(in: &windowModeCancellables)
+
+        for token in cursorFocusObservers {
+            NotificationCenter.default.removeObserver(token)
+        }
+        cursorFocusObservers.removeAll()
+
+        let nc = NotificationCenter.default
+        let appNotifications: [Notification.Name] = [
+            NSApplication.didResignActiveNotification,
+            NSApplication.didBecomeActiveNotification
+        ]
+        for name in appNotifications {
+            let token = nc.addObserver(forName: name, object: NSApp, queue: .main) { [weak self, weak win] _ in
+                Task { @MainActor [weak self, weak win] in
+                    self?.syncCursorVisibility(for: win)
+                }
+            }
+            cursorFocusObservers.append(token)
+        }
+
+        let winNotifications: [Notification.Name] = [
+            NSWindow.didResignKeyNotification,
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.willBeginSheetNotification,
+            NSWindow.didEndSheetNotification,
+            NSWindow.willCloseNotification
+        ]
+        for name in winNotifications {
+            let token = nc.addObserver(forName: name, object: win, queue: .main) { [weak self, weak win] note in
+                let isClosing = (note.name == NSWindow.willCloseNotification)
+                Task { @MainActor [weak self, weak win] in
+                    if isClosing {
+                        self?.syncCursorVisibility(for: nil)
+                    } else {
+                        self?.syncCursorVisibility(for: win)
+                    }
+                }
+            }
+            cursorFocusObservers.append(token)
+        }
+    }
+
+    private func syncCursorVisibility(for win: NSWindow?) {
+        let shouldHide = viewModel.controlsVisibilityState == .explicitlyHidden
+            && NSApp.isActive
+            && (win?.isVisible == true)
+            && (win?.isKeyWindow == true)
+            && (win?.attachedSheet == nil)
+        if shouldHide && !isCursorHiddenByApp {
+            NSCursor.hide()
+            isCursorHiddenByApp = true
+        } else if !shouldHide && isCursorHiddenByApp {
+            NSCursor.unhide()
+            isCursorHiddenByApp = false
+        }
     }
 
     private func configureMediaKeyHandlers() {

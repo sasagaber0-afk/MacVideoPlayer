@@ -123,11 +123,15 @@ final class RC9InteractionAndLayoutTests: XCTestCase {
         // Auto-hidden state still shows controls when paused/ended, hides when playing
         vm.setControlsVisibilityState(.autoHidden)
         session.emitState(makeState(status: .playing, media: media, duration: 120))
-        await Task.yield()
+        for _ in 0..<50 where vm.state.status != .playing {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
         XCTAssertFalse(vm.shouldShowPlaybackChrome)
 
         session.emitState(makeState(status: .paused, media: media, duration: 120))
-        await Task.yield()
+        for _ in 0..<50 where vm.state.status != .paused {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
         XCTAssertTrue(vm.shouldShowPlaybackChrome)
 
         await vm.shutdown()
