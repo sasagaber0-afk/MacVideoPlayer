@@ -33,6 +33,7 @@ public actor TimelineThumbnailService {
     private var playableCache: [URL: Bool] = [:]
     private var cachedGeneratorURL: URL?
     private var cachedGenerator: SendableGeneratorBox?
+    private var diskWritesSinceLastPrune: Int = 0
     private let activeGeneratorLock = NSLock()
     private nonisolated(unsafe) var activeInFlightGenerator: SendableGeneratorBox?
 
@@ -152,7 +153,11 @@ public actor TimelineThumbnailService {
             ensureCacheDirectory()
             try? jpegData.write(to: diskFileURL, options: .atomic)
             storeInMemory(key: key, data: jpegData, width: width, height: height, timestampSec: resolvedSec)
-            enforceDiskLimitIfNeeded()
+            diskWritesSinceLastPrune += 1
+            if diskWritesSinceLastPrune >= 25 {
+                diskWritesSinceLastPrune = 0
+                enforceDiskLimitIfNeeded()
+            }
 
             return .image(jpegData, timestampSec: resolvedSec, width: width, height: height)
         } catch is CancellationError {
@@ -160,6 +165,127 @@ public actor TimelineThumbnailService {
         } catch {
             return .unavailable(error.localizedDescription)
         }
+    }
+
+    public func prewarmStoryboard(
+        for url: URL,
+        duration: TimeInterval,
+        mediaIdentityKey: String,
+        contentFingerprint: String,
+        fileSizeBytes: Int64,
+        frameCount: Int = 96,
+        onFrame: @Sendable (TimeInterval, Data) async -> Void
+    ) async {
+        guard duration > 0, FileManager.default.fileExists(atPath: url.path) else { return }
+
+        let isPlayable: Bool
+        if let cachedPlayable = playableCache[url] {
+            isPlayable = cachedPlayable
+        } else {
+            let asset = AVURLAsset(url: url)
+            do {
+                let playable = try await asset.load(.isPlayable)
+                let hasVideo = playable ? !(try await asset.loadTracks(withMediaType: .video)).isEmpty : false
+                playableCache[url] = hasVideo
+                isPlayable = hasVideo
+            } catch {
+                playableCache[url] = false
+                isPlayable = false
+            }
+        }
+        guard isPlayable else { return }
+
+        let bucketCount = max(8, Int((duration / max(0.5, ThumbnailCachePolicy.bucketStep(forDuration: duration))).rounded()))
+        let count = max(1, min(frameCount, bucketCount))
+        var targets: [(quantized: TimeInterval, key: String)] = []
+        targets.reserveCapacity(count)
+        var seenKeys: Set<String> = []
+        for idx in 0..<count {
+            let rawSec = count == 1 ? 0 : (duration * Double(idx)) / Double(count - 1)
+            let quantized = ThumbnailCachePolicy.quantize(timestamp: min(duration, max(0, rawSec)), duration: duration)
+            let key = Self.makeCacheKey(
+                mediaIdentityKey: mediaIdentityKey,
+                contentFingerprint: contentFingerprint,
+                fileSizeBytes: fileSizeBytes,
+                quantizedSec: quantized
+            )
+            if seenKeys.insert(key).inserted {
+                targets.append((quantized, key))
+            }
+        }
+
+        var missingTimes: [(quantized: TimeInterval, key: String)] = []
+        for target in targets {
+            if Task.isCancelled { return }
+            if var hit = memoryCache[target.key] {
+                hit.lastAccessed = Date()
+                memoryCache[target.key] = hit
+                await onFrame(hit.timestampSec, hit.data)
+                continue
+            }
+            let diskFileURL = cacheDirectory.appendingPathComponent("\(target.key).jpg")
+            if let data = try? Data(contentsOf: diskFileURL), !data.isEmpty {
+                let (w, h) = Self.pixelDimensions(ofJPEGData: data)
+                storeInMemory(key: target.key, data: data, width: w, height: h, timestampSec: target.quantized)
+                await onFrame(target.quantized, data)
+                continue
+            }
+            missingTimes.append(target)
+        }
+
+        guard !missingTimes.isEmpty, !Task.isCancelled else { return }
+
+        let asset = AVURLAsset(url: url)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: policy.maxImageWidth, height: policy.maxImageWidth)
+        let tol = CMTime(seconds: 2.0, preferredTimescale: 600)
+        generator.requestedTimeToleranceBefore = tol
+        generator.requestedTimeToleranceAfter = tol
+        let generatorBox = SendableGeneratorBox(generator: generator)
+        let requestedCMTimes = missingTimes.map { CMTime(seconds: $0.quantized, preferredTimescale: 600) }
+        let keysByRequestedMs: [Int64: String] = Dictionary(
+            missingTimes.map { (Int64(($0.quantized * 1000).rounded()), $0.key) },
+            uniquingKeysWith: { first, _ in first }
+        )
+
+        let stream = AsyncStream<(TimeInterval, Data, Int, Int, String)> { continuation in
+            let worker = Task.detached(priority: .utility) {
+                for await result in generatorBox.generator.images(for: requestedCMTimes) {
+                    if Task.isCancelled { break }
+                    let reqSec = CMTimeGetSeconds(result.requestedTime)
+                    let reqMs = Int64(((reqSec.isFinite ? reqSec : 0) * 1000).rounded())
+                    guard let cgImage = try? result.image,
+                          let jpegData = Self.encodeJPEG(cgImage: cgImage, quality: self.policy.jpegQuality) else {
+                        continue
+                    }
+                    let actualSec = (try? CMTimeGetSeconds(result.actualTime)) ?? reqSec
+                    let resolvedSec = actualSec.isFinite ? max(0, actualSec) : max(0, reqSec.isFinite ? reqSec : 0)
+                    let key = keysByRequestedMs[reqMs] ?? Self.makeCacheKey(
+                        mediaIdentityKey: mediaIdentityKey,
+                        contentFingerprint: contentFingerprint,
+                        fileSizeBytes: fileSizeBytes,
+                        quantizedSec: ThumbnailCachePolicy.quantize(timestamp: resolvedSec, duration: duration)
+                    )
+                    continuation.yield((resolvedSec, jpegData, cgImage.width, cgImage.height, key))
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in
+                worker.cancel()
+                generatorBox.generator.cancelAllCGImageGeneration()
+            }
+        }
+
+        ensureCacheDirectory()
+        for await (resolvedSec, jpegData, width, height, key) in stream {
+            if Task.isCancelled { break }
+            let diskFileURL = cacheDirectory.appendingPathComponent("\(key).jpg")
+            try? jpegData.write(to: diskFileURL, options: .atomic)
+            storeInMemory(key: key, data: jpegData, width: width, height: height, timestampSec: resolvedSec)
+            await onFrame(resolvedSec, jpegData)
+        }
+        enforceDiskLimitIfNeeded()
     }
 
     public func extractPosterThumbnail(
@@ -240,7 +366,7 @@ public actor TimelineThumbnailService {
                 generator.requestedTimeToleranceBefore = .zero
                 generator.requestedTimeToleranceAfter = .zero
             } else {
-                let tol = CMTime(seconds: 0.25, preferredTimescale: 600)
+                let tol = CMTime(seconds: 1.0, preferredTimescale: 600)
                 generator.requestedTimeToleranceBefore = tol
                 generator.requestedTimeToleranceAfter = tol
             }

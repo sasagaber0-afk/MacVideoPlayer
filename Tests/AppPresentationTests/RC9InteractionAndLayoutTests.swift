@@ -1,6 +1,7 @@
 import AppKit
 import Domain
 import Foundation
+import MediaServices
 import Persistence
 import Playback
 @testable import PlayerUI
@@ -111,9 +112,12 @@ final class RC9InteractionAndLayoutTests: XCTestCase {
         // BUG-UI-07: Pausing / ending / buffering / loading / failed / idle must NOT force chrome visible while explicitly hidden
         for status: PlaybackStatus in [.paused, .buffering, .loading, .ended, .idle, .failed(.commandFailed("x"))] {
             session.emitState(makeState(status: status, media: media, duration: 120))
-            await Task.yield()
+            for _ in 0..<50 where vm.state.status != status {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
             XCTAssertFalse(vm.shouldShowPlaybackChrome, "Explicitly hidden chrome leaked in status \(status)")
         }
+        vm.setPointerHoveringControls(false)
 
         // Pressing H again restores controls reliably
         vm.toggleControlsVisibility()
@@ -267,6 +271,88 @@ final class RC9InteractionAndLayoutTests: XCTestCase {
         let reloaded = try db.loadStudyWorkspacePreferences()
         XCTAssertEqual(reloaded.panelWidth, 468, accuracy: 0.5)
     }
+
+    @MainActor
+    func testM4AAudioExtensionDiscoveryAndAudioOnlyPreviewHandling() async throws {
+        XCTAssertTrue(MediaLibraryScanner.supportedAudioExtensions.contains("m4a"))
+        XCTAssertTrue(MediaLibraryScanner.supportedMediaExtensions.contains("m4a"))
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rc9_m4a_scan_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let m4aURL = tempDir.appendingPathComponent("lecture_recording.m4a")
+        try Data([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]).write(to: m4aURL)
+
+        let scanner = MediaLibraryScanner()
+        let collected = RC9CollectorBox<ScannedMediaCandidate>()
+        let result = try await scanner.scanFolder(url: tempDir, isRecursive: false) { batch, _ in
+            await collected.append(contentsOf: batch)
+        }
+        let discovered = await collected.items
+        XCTAssertEqual(result.scannedFiles, 1)
+        XCTAssertEqual(discovered.map { $0.url.lastPathComponent }, ["lecture_recording.m4a"])
+
+        let db = try AppDatabase.makeInMemory()
+        let session = RC9MockPlaybackSession()
+        let vm = PlayerViewModel(engine: RC9MockPlaybackEngine(session: session), database: db)
+        let m4aDescriptor = MediaDescriptor(url: m4aURL, title: "Lecture Recording", duration: 120.0)
+        vm.setState(PlaybackState(status: .playing, currentTime: 10.0, duration: 120.0, media: m4aDescriptor))
+
+        XCTAssertTrue(vm.isAudioOnlyMedia)
+        vm.requestHoverThumbnail(at: 30.0)
+        XCTAssertFalse(vm.isHoverThumbnailLoading, "Audio-only media must never show a hover thumbnail loading spinner")
+        XCTAssertNil(vm.hoverPreviewThumbnail)
+        await vm.shutdown()
+    }
+
+    @MainActor
+    func testStoryboardPrewarmProvidesInstantZeroLatencyHoverPreview() async throws {
+        let fixtureURL = URL(fileURLWithPath: "/Users/tst/Desktop/Data/5th year/مذاكرة ع الرايق /MacVideoPlayer/Spike/TestCorpus/sample_h264_aac.mp4")
+        guard FileManager.default.fileExists(atPath: fixtureURL.path) else {
+            throw XCTSkip("Test corpus sample_h264_aac.mp4 unavailable")
+        }
+
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rc9_prewarm_cache_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: cacheDir) }
+
+        let service = TimelineThumbnailService(cacheDirectory: cacheDir)
+        let emittedCollector = RC9CollectorBox<(TimeInterval, Data)>()
+        await service.prewarmStoryboard(
+            for: fixtureURL,
+            duration: 5.0,
+            mediaIdentityKey: "prewarm-test",
+            contentFingerprint: "fp-prewarm",
+            fileSizeBytes: 12345,
+            frameCount: 12
+        ) { ts, data in
+            await emittedCollector.append((ts, data))
+        }
+        let emittedFrames = await emittedCollector.items
+        XCTAssertGreaterThanOrEqual(emittedFrames.count, 4, "Storyboard prewarm should extract multiple frames across the video")
+
+        let db = try AppDatabase.makeInMemory()
+        let session = RC9MockPlaybackSession()
+        let vm = PlayerViewModel(engine: RC9MockPlaybackEngine(session: session), database: db)
+        let descriptor = MediaDescriptor(url: fixtureURL, title: "Sample", duration: 5.0)
+        vm.setState(PlaybackState(status: .paused, currentTime: 0, duration: 5.0, media: descriptor))
+        vm.startTimelineThumbnailPrewarmIfNeeded()
+
+        let deadline = Date().addingTimeInterval(3.0)
+        while vm.prewarmedThumbnails.count < 4 && Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertGreaterThanOrEqual(vm.prewarmedThumbnails.count, 4)
+
+        // Hovering must now resolve synchronously in 0ms with no loading spinner.
+        vm.requestHoverThumbnail(at: 2.5)
+        XCTAssertNotNil(vm.hoverPreviewThumbnail)
+        XCTAssertFalse(vm.isHoverThumbnailLoading)
+        await vm.shutdown()
+    }
 }
 
 // MARK: - Isolated RC9 Test Doubles
@@ -394,4 +480,10 @@ private final class RC9MockPlaybackSession: PlaybackSession, @unchecked Sendable
 @MainActor
 private final class RC9DummyRenderHost: NSView, VideoRenderHost {
     var hostView: NSView { self }
+}
+
+private actor RC9CollectorBox<Element: Sendable> {
+    private(set) var items: [Element] = []
+    func append(_ element: Element) { items.append(element) }
+    func append(contentsOf newElements: [Element]) { items.append(contentsOf: newElements) }
 }

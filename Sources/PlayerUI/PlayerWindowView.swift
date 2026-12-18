@@ -166,7 +166,7 @@ public struct PlayerWindowView: View {
                         viewModel.toggleInspector(.subtitle)
                     }
                 } label: {
-                    Label("Subtitle Studio", systemImage: "textformat.size")
+                    toolbarToggleLabel("Subtitle Studio", systemImage: "textformat.size", isActive: viewModel.isSubtitleStudioPresented)
                 }
                 .help("Open Subtitle Studio (⌥⌘S)")
                 .accessibilityIdentifier("toolbar.subtitleStudio")
@@ -176,7 +176,7 @@ public struct PlayerWindowView: View {
                         viewModel.toggleInspector(.video)
                     }
                 } label: {
-                    Label("Video Studio", systemImage: "slider.horizontal.3")
+                    toolbarToggleLabel("Video Studio", systemImage: "slider.horizontal.3", isActive: viewModel.isVideoStudioPresented)
                 }
                 .help("Open Video Studio (⌥⌘V)")
                 .accessibilityIdentifier("toolbar.videoStudio")
@@ -186,7 +186,7 @@ public struct PlayerWindowView: View {
                         viewModel.toggleInspector(.audio)
                     }
                 } label: {
-                    Label("Audio Studio", systemImage: "waveform")
+                    toolbarToggleLabel("Audio Studio", systemImage: "waveform", isActive: viewModel.isAudioStudioPresented)
                 }
                 .help("Open Audio Studio (⌥⌘A)")
                 .accessibilityIdentifier("toolbar.audioStudio")
@@ -194,7 +194,7 @@ public struct PlayerWindowView: View {
                 Button {
                     viewModel.toggleLibrary()
                 } label: {
-                    Label("Media Library", systemImage: "film.stack")
+                    toolbarToggleLabel("Media Library", systemImage: "film.stack", isActive: viewModel.isLibraryPresented)
                 }
                 .help("Open Media Library (⌘L)")
                 .accessibilityIdentifier("toolbar.library")
@@ -204,7 +204,7 @@ public struct PlayerWindowView: View {
                         viewModel.toggleInspector(.study)
                     }
                 } label: {
-                    Label("Study Mode", systemImage: "books.vertical")
+                    toolbarToggleLabel("Study Mode", systemImage: "books.vertical", isActive: viewModel.isStudyModePresented)
                 }
                 .help("Open Study Workspace (⌥⌘K)")
                 .accessibilityIdentifier("toolbar.studyMode")
@@ -214,7 +214,7 @@ public struct PlayerWindowView: View {
                         viewModel.toggleInspector(.queue)
                     }
                 } label: {
-                    Label("Queue", systemImage: "list.and.film")
+                    toolbarToggleLabel("Queue", systemImage: "list.and.film", isActive: viewModel.isQueuePresented)
                 }
                 .help("Toggle Queue Drawer (⌥⌘Q)")
                 .accessibilityIdentifier("toolbar.queue")
@@ -240,7 +240,7 @@ public struct PlayerWindowView: View {
                 Button {
                     viewModel.toggleShortcutsGuide()
                 } label: {
-                    Label("Shortcuts", systemImage: "keyboard")
+                    toolbarToggleLabel("Shortcuts", systemImage: "keyboard", isActive: viewModel.isShortcutsPresented)
                 }
                 .help(viewModel.shortcutTooltip("Keyboard Shortcuts Guide", for: .toggleShortcutsGuide))
                 .accessibilityIdentifier("toolbar.shortcuts")
@@ -251,13 +251,30 @@ public struct PlayerWindowView: View {
                         viewModel.isDiagnosticsPresented = true
                     }
                 } label: {
-                    Label("Diagnostics", systemImage: "waveform.path.ecg")
+                    toolbarToggleLabel("Diagnostics", systemImage: "waveform.path.ecg", isActive: viewModel.isDiagnosticsPresented)
                 }
                 .help("Playback & Engine Diagnostics")
                 .accessibilityIdentifier("toolbar.diagnostics")
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func toolbarToggleLabel(_ title: String, systemImage: String, isActive: Bool) -> some View {
+        Image(systemName: systemImage)
+            .font(.system(size: 13.5, weight: isActive ? .semibold : .regular))
+            .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(0.85))
+            .frame(width: 26, height: 22)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isActive ? Color.primary.opacity(0.16) : Color.clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(isActive ? Color.primary.opacity(0.18) : Color.clear, lineWidth: 0.5)
+            )
+            .accessibilityLabel(title)
     }
 
     private var mainCanvasArea: some View {
@@ -320,6 +337,24 @@ public struct PlayerWindowView: View {
 
                 if viewModel.state.media == nil {
                     emptyStateView
+                } else if viewModel.isAudioOnlyMedia, let media = viewModel.state.media {
+                    VStack(spacing: 10) {
+                        Image(systemName: "waveform.circle.fill")
+                            .font(.system(size: 56, weight: .light))
+                            .foregroundStyle(.secondary)
+                        Text(media.title)
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 420)
+                        Text("Audio")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(24)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                    .allowsHitTesting(false)
                 }
 
                 if viewModel.state.status == .loading || viewModel.state.status == .buffering {

@@ -49,6 +49,12 @@ public actor MediaLibraryScanner {
         "mp4", "m4v", "mov", "mkv", "webm", "avi", "ts", "m2ts", "mpg", "mpeg", "flv", "wmv", "ogv"
     ]
 
+    public static let supportedAudioExtensions: Set<String> = [
+        "m4a", "mp3", "aac", "wav", "flac", "ogg", "opus", "caf", "aiff"
+    ]
+
+    public static let supportedMediaExtensions: Set<String> = supportedVideoExtensions.union(supportedAudioExtensions)
+
     public init() {}
 
     public func scanFolder(
@@ -98,7 +104,7 @@ public actor MediaLibraryScanner {
             }
 
             let ext = itemURL.pathExtension.lowercased()
-            guard Self.supportedVideoExtensions.contains(ext) else { continue }
+            guard Self.supportedMediaExtensions.contains(ext) else { continue }
             let values: URLResourceValues
             do {
                 values = try itemURL.resourceValues(forKeys: Set(keys))

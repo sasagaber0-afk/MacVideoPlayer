@@ -85,7 +85,7 @@ public enum NetworkURLValidator {
     ]
 
     private static let mediaFilenameExtensions: Set<String> = [
-        "mp4", "m4v", "mov", "mkv", "webm", "avi", "ts", "m2ts", "m3u8", "mpd", "mp3", "aac", "srt", "vtt", "ass"
+        "mp4", "m4v", "mov", "mkv", "webm", "avi", "ts", "m2ts", "m3u8", "mpd", "m4a", "mp3", "aac", "wav", "flac", "ogg", "opus", "srt", "vtt", "ass"
     ]
 
     public static func validate(_ rawInput: String) -> Result<ValidatedStreamURL, NetworkStreamValidationError> {

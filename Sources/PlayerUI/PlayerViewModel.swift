@@ -251,7 +251,17 @@ public final class PlayerViewModel: ObservableObject {
     var lastHoverThumbnailBucketKey: String?
     var pendingHoverThumbnailRequest: (timestampSec: TimeInterval, bucketKey: String, generation: UInt64)?
     var inFlightHoverTimestamp: TimeInterval?
+    var hoverImageCache: [String: (image: NSImage, timestampSec: TimeInterval)] = [:]
+    var prewarmedThumbnails: [(timestampSec: TimeInterval, image: NSImage)] = []
+    var prewarmedStepSec: TimeInterval = 0
+    var thumbnailPrewarmTask: Task<Void, Never>?
+    var prewarmedMediaGeneration: UInt64?
     var cachedTimelineMarkers: [StudyTimelineMarker]?
+
+    public var isAudioOnlyMedia: Bool {
+        guard let media = state.media else { return false }
+        return MediaLibraryScanner.supportedAudioExtensions.contains(media.url.pathExtension.lowercased())
+    }
     // Phase 9 Media Library state (logic in PlayerViewModel+Library.swift)
     @Published public var isLibraryPresented: Bool = false
     @Published public internal(set) var libraryItems: [LibraryItemSummary] = []
@@ -2218,6 +2228,12 @@ public final class PlayerViewModel: ObservableObject {
         transcriptImportTask = nil
         hoverThumbnailTask?.cancel()
         hoverThumbnailTask = nil
+        thumbnailPrewarmTask?.cancel()
+        thumbnailPrewarmTask = nil
+        hoverImageCache.removeAll()
+        prewarmedThumbnails.removeAll()
+        prewarmedStepSec = 0
+        prewarmedMediaGeneration = nil
         libraryScanTask?.cancel()
         libraryScanTask = nil
         librarySearchTask?.cancel()
@@ -2445,6 +2461,9 @@ public final class PlayerViewModel: ObservableObject {
                             repeatMode: self.queue.repeatMode,
                             isShuffleEnabled: self.queue.isShuffleEnabled
                         )
+                    }
+                    if newState.duration > 0 {
+                        self.startTimelineThumbnailPrewarmIfNeeded()
                     }
                     if newState.status == .playing {
                         self.persistCurrentPositionIfNeeded(force: false)

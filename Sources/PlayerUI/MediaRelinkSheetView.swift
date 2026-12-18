@@ -56,8 +56,8 @@ public struct MissingMediaBannerView: View {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [.movie, .video, .audiovisualContent]
-        panel.message = "Select the moved or renamed video for \"\(mediaItem.title)\""
+        panel.allowedContentTypes = [.movie, .video, .audiovisualContent, .audio, .mpeg4Audio]
+        panel.message = "Select the moved or renamed media for \"\(mediaItem.title)\""
         if panel.runModal() == .OK, let selectedURL = panel.url {
             Task {
                 _ = await viewModel.relinkMissingMedia(mediaItemID: mediaItem.id, to: selectedURL)

@@ -156,9 +156,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
-        var types: [UTType] = [.movie, .video, .audiovisualContent, .mpeg4Movie, .quickTimeMovie]
-        for ext in ["m3u", "m3u8", "mkv", "webm", "ts", "avi", "flv"] {
-            if let ut = UTType(filenameExtension: ext) { types.append(ut) }
+        var types: [UTType] = [.movie, .video, .audiovisualContent, .mpeg4Movie, .quickTimeMovie, .audio, .mpeg4Audio, .mp3, .wav]
+        for ext in ["m3u", "m3u8", "mkv", "webm", "ts", "avi", "flv", "m4a", "mp3", "aac", "wav", "flac", "ogg", "opus", "caf", "aiff"] {
+            if let ut = UTType(filenameExtension: ext) ?? UTType(filenameExtension: ext, conformingTo: .data) {
+                types.append(ut)
+            }
         }
         panel.allowedContentTypes = types
         if panel.runModal() == .OK, !panel.urls.isEmpty {

@@ -29,6 +29,12 @@ public extension PlayerViewModel {
 
     func resetTimelineForMediaSwitch() {
         cancelHoverThumbnail()
+        thumbnailPrewarmTask?.cancel()
+        thumbnailPrewarmTask = nil
+        hoverImageCache.removeAll()
+        prewarmedThumbnails.removeAll()
+        prewarmedStepSec = 0
+        prewarmedMediaGeneration = nil
         timelineZoomLevel = 1.0
         timelineZoomCenterSec = 0
         hoverPreviewUnsupportedReason = nil
@@ -115,6 +121,109 @@ public extension PlayerViewModel {
         }
     }
 
+    func startTimelineThumbnailPrewarmIfNeeded() {
+        guard timelineFilter.showHoverThumbnails,
+              !isShutDown,
+              !isAudioOnlyMedia,
+              let media = state.media,
+              media.url.isFileURL,
+              state.duration > 0 else {
+            return
+        }
+        let loadGen = activeLoadGeneration
+        guard prewarmedMediaGeneration != loadGen else { return }
+        prewarmedMediaGeneration = loadGen
+        thumbnailPrewarmTask?.cancel()
+        thumbnailPrewarmTask = nil
+        prewarmedThumbnails.removeAll()
+
+        let duration = state.duration
+        let targetFrames = 96
+        let stepFromCount = duration / Double(max(1, targetFrames - 1))
+        prewarmedStepSec = max(ThumbnailCachePolicy.bucketStep(forDuration: duration), stepFromCount)
+
+        let mediaIDKey = activeMediaItem?.id.uuidString ?? media.url.absoluteString
+        let fingerprint = activeMediaItem?.contentFingerprint ?? media.url.lastPathComponent
+        let fileSize = activeMediaItem?.fileSizeBytes ?? 0
+        let url = media.url
+        let service = self.timelineThumbnailService
+
+        thumbnailPrewarmTask = Task.detached(priority: .utility) { [weak vm = self] in
+            await service.prewarmStoryboard(
+                for: url,
+                duration: duration,
+                mediaIdentityKey: mediaIDKey,
+                contentFingerprint: fingerprint,
+                fileSizeBytes: fileSize,
+                frameCount: targetFrames
+            ) { actualSec, jpegData in
+                guard !Task.isCancelled else { return }
+                let image = NSImage(data: jpegData)
+                guard let image else { return }
+                await MainActor.run {
+                    guard let vm,
+                          !vm.isShutDown,
+                          vm.activeLoadGeneration == loadGen else { return }
+                    let quantized = ThumbnailCachePolicy.quantize(timestamp: actualSec, duration: duration)
+                    let bucketKey = "\(mediaIDKey)|\(String(format: "%.3f", quantized))"
+                    vm.storeHoverImageCache(bucketKey: bucketKey, image: image, timestampSec: actualSec)
+                    vm.insertPrewarmedThumbnail(timestampSec: actualSec, image: image)
+                }
+            }
+        }
+    }
+
+    private func storeHoverImageCache(bucketKey: String, image: NSImage, timestampSec: TimeInterval) {
+        hoverImageCache[bucketKey] = (image: image, timestampSec: timestampSec)
+        if hoverImageCache.count > 160 {
+            let overflow = hoverImageCache.count - 160
+            for key in hoverImageCache.keys.prefix(overflow) {
+                hoverImageCache.removeValue(forKey: key)
+            }
+        }
+    }
+
+    private func insertPrewarmedThumbnail(timestampSec: TimeInterval, image: NSImage) {
+        if prewarmedThumbnails.isEmpty {
+            prewarmedThumbnails.append((timestampSec: timestampSec, image: image))
+            return
+        }
+        var low = 0
+        var high = prewarmedThumbnails.count
+        while low < high {
+            let mid = (low + high) / 2
+            if prewarmedThumbnails[mid].timestampSec < timestampSec {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        if low < prewarmedThumbnails.count && abs(prewarmedThumbnails[low].timestampSec - timestampSec) < 0.05 {
+            prewarmedThumbnails[low] = (timestampSec: timestampSec, image: image)
+        } else {
+            prewarmedThumbnails.insert((timestampSec: timestampSec, image: image), at: low)
+        }
+    }
+
+    private func nearestPrewarmedThumbnail(to timestampSec: TimeInterval) -> (timestampSec: TimeInterval, image: NSImage)? {
+        guard !prewarmedThumbnails.isEmpty else { return nil }
+        var low = 0
+        var high = prewarmedThumbnails.count
+        while low < high {
+            let mid = (low + high) / 2
+            if prewarmedThumbnails[mid].timestampSec < timestampSec {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        if low == 0 { return prewarmedThumbnails[0] }
+        if low >= prewarmedThumbnails.count { return prewarmedThumbnails[prewarmedThumbnails.count - 1] }
+        let before = prewarmedThumbnails[low - 1]
+        let after = prewarmedThumbnails[low]
+        return abs(before.timestampSec - timestampSec) <= abs(after.timestampSec - timestampSec) ? before : after
+    }
+
     func requestHoverThumbnail(at timestampSec: TimeInterval?) {
         guard let timestampSec else {
             cancelHoverThumbnail()
@@ -122,6 +231,8 @@ public extension PlayerViewModel {
         }
         hoverPreviewTime = timestampSec
         guard timelineFilter.showHoverThumbnails,
+              !isAudioOnlyMedia,
+              hoverPreviewUnsupportedReason == nil,
               let media = state.media,
               state.duration > 0 else {
             hoverPreviewThumbnail = nil
@@ -137,7 +248,34 @@ public extension PlayerViewModel {
         let mediaIDKey = activeMediaItem?.id.uuidString ?? media.url.absoluteString
         let bucketKey = "\(mediaIDKey)|\(String(format: "%.3f", quantized))"
 
-        if let shownTime = hoverPreviewThumbnailTime,
+        // Fast Path 1: Instant synchronous hit from in-memory NSImage cache.
+        if let cached = hoverImageCache[bucketKey] {
+            lastHoverThumbnailBucketKey = bucketKey
+            hoverPreviewThumbnail = cached.image
+            hoverPreviewThumbnailTime = cached.timestampSec
+            isHoverThumbnailLoading = false
+            pendingHoverThumbnailRequest = nil
+            return
+        }
+
+        // Fast Path 2: Instant synchronous hit from nearest pre-warmed storyboard frame.
+        var hasInstantPreview = false
+        let prewarmTolerance = max(maxDrift, prewarmedStepSec * 0.75)
+        if let nearest = nearestPrewarmedThumbnail(to: timestampSec),
+           abs(nearest.timestampSec - timestampSec) <= prewarmTolerance {
+            lastHoverThumbnailBucketKey = bucketKey
+            hoverPreviewThumbnail = nearest.image
+            hoverPreviewThumbnailTime = nearest.timestampSec
+            isHoverThumbnailLoading = false
+            hasInstantPreview = true
+            if abs(nearest.timestampSec - timestampSec) <= ThumbnailCachePolicy.bucketStep(forDuration: duration) {
+                pendingHoverThumbnailRequest = nil
+                return
+            }
+        }
+
+        if !hasInstantPreview,
+           let shownTime = hoverPreviewThumbnailTime,
            abs(shownTime - timestampSec) > maxDrift {
             // Never display an obsolete slide/frame from a different timestamp while loading the new one.
             hoverPreviewThumbnail = nil
@@ -153,7 +291,9 @@ public extension PlayerViewModel {
         hoverThumbnailGeneration &+= 1
         let gen = hoverThumbnailGeneration
         pendingHoverThumbnailRequest = (timestampSec, bucketKey, gen)
-        isHoverThumbnailLoading = true
+        if !hasInstantPreview {
+            isHoverThumbnailLoading = true
+        }
 
         if let inFlight = inFlightHoverTimestamp,
            abs(inFlight - timestampSec) > max(1.5, ThumbnailCachePolicy.bucketStep(forDuration: duration)) {
@@ -203,9 +343,6 @@ public extension PlayerViewModel {
                 // If the pointer already moved much farther away, drop this stale frame instead of flashing it.
                 if let latestTime = self.hoverPreviewTime,
                    abs(latestTime - req.timestampSec) > maxDrift {
-                    if self.pendingHoverThumbnailRequest != nil {
-                        try? await Task.sleep(for: .milliseconds(16))
-                    }
                     continue
                 }
 
@@ -232,6 +369,9 @@ public extension PlayerViewModel {
                     Task.detached(priority: .utility) {
                         try? db?.upsertThumbnailCacheEntry(entry)
                     }
+                    if let image {
+                        self.storeHoverImageCache(bucketKey: req.bucketKey, image: image, timestampSec: actualSec)
+                    }
                     if self.hoverThumbnailGeneration == req.generation || self.pendingHoverThumbnailRequest == nil {
                         self.lastHoverThumbnailBucketKey = req.bucketKey
                         self.hoverPreviewThumbnail = image
@@ -251,10 +391,6 @@ public extension PlayerViewModel {
                         self.hoverPreviewThumbnailTime = nil
                         self.isHoverThumbnailLoading = false
                     }
-                }
-
-                if self.pendingHoverThumbnailRequest != nil {
-                    try? await Task.sleep(for: .milliseconds(16))
                 }
             }
         }
