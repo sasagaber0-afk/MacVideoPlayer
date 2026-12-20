@@ -1911,6 +1911,8 @@ public final class PlayerViewModel: ObservableObject {
     }
 
     public func notifyUserActivity(showControls: Bool = true) {
+        // Explicit Hide Controls (H) must stay hidden until H is pressed again.
+        guard controlsVisibilityState != .explicitlyHidden else { return }
         if showControls {
             if controlsVisibilityState != .visible {
                 setControlsVisibilityState(.visible)

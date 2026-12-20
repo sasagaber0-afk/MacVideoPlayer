@@ -471,6 +471,34 @@ final class RC9InteractionAndLayoutTests: XCTestCase {
         XCTAssertEqual(vm.controlsVisibilityState, .explicitlyHidden)
         await vm.shutdown()
     }
+
+    @MainActor
+    func testExplicitHideControlsRemainsHiddenDuringOtherPlaybackShortcutsUntilToggledWithH() async throws {
+        let db = try AppDatabase.makeInMemory()
+        let session = RC9MockPlaybackSession()
+        let vm = PlayerViewModel(engine: RC9MockPlaybackEngine(session: session), database: db)
+        let media = MediaDescriptor(url: URL(fileURLWithPath: "/tmp/rc9_hide_lock.mp4"), title: "Hide Lock", duration: 120)
+        _ = await vm.ensureSessionStarted()
+        vm.setState(PlaybackState(status: .playing, currentTime: 10, duration: 120, media: media))
+
+        vm.toggleControlsVisibility()
+        XCTAssertEqual(vm.controlsVisibilityState, .explicitlyHidden)
+
+        // Pressing other shortcuts / commands must execute while keeping Hide active.
+        vm.notifyUserActivity(showControls: true)
+        XCTAssertEqual(vm.controlsVisibilityState, .explicitlyHidden)
+        await vm.togglePlayPause()
+        XCTAssertEqual(vm.controlsVisibilityState, .explicitlyHidden)
+        await vm.seekShort(forward: true)
+        XCTAssertEqual(vm.controlsVisibilityState, .explicitlyHidden)
+        await vm.setVolume(0.5)
+        XCTAssertEqual(vm.controlsVisibilityState, .explicitlyHidden)
+
+        // Only toggling H again restores controls.
+        vm.toggleControlsVisibility()
+        XCTAssertEqual(vm.controlsVisibilityState, .visible)
+        await vm.shutdown()
+    }
 }
 
 // MARK: - Isolated RC9 Test Doubles
