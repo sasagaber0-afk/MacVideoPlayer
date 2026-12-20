@@ -620,15 +620,10 @@ private struct ShortcutKeyCaptureHelper: NSViewRepresentable {
                 if event.modifierFlags.contains(.option) { mods.append("option") }
                 if event.modifierFlags.contains(.control) { mods.append("control") }
                 if event.modifierFlags.contains(.shift) { mods.append("shift") }
-                let key: String
-                switch event.keyCode {
-                case 49: key = "Space"
-                case 123: key = "Left"
-                case 124: key = "Right"
-                case 125: key = "Down"
-                case 126: key = "Up"
-                default: key = event.charactersIgnoringModifiers ?? ""
-                }
+                let key = CustomShortcutBinding.canonicalKey(
+                    forKeyCode: event.keyCode,
+                    fallbackCharacters: event.charactersIgnoringModifiers
+                )
                 guard !key.isEmpty else { return nil }
                 self.onCapture(key, mods)
                 return nil

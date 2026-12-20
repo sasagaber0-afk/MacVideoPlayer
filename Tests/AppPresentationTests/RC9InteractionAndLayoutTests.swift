@@ -499,6 +499,45 @@ final class RC9InteractionAndLayoutTests: XCTestCase {
         XCTAssertEqual(vm.controlsVisibilityState, .visible)
         await vm.shutdown()
     }
+
+    @MainActor
+    func testCanonicalKeyCodeMapsArabicKeyboardLayoutToSameShortcuts() async throws {
+        // Physical ANSI keyCodes produce canonical English keys even when charactersIgnoringModifiers is Arabic.
+        XCTAssertEqual(CustomShortcutBinding.canonicalKey(forKeyCode: 4, fallbackCharacters: "ا"), "h")
+        XCTAssertEqual(CustomShortcutBinding.canonicalKey(forKeyCode: 2, fallbackCharacters: "ي"), "d")
+        XCTAssertEqual(CustomShortcutBinding.canonicalKey(forKeyCode: 45, fallbackCharacters: "ى"), "n")
+        XCTAssertEqual(CustomShortcutBinding.canonicalKey(forKeyCode: 46, fallbackCharacters: "ة"), "m")
+        XCTAssertEqual(CustomShortcutBinding.canonicalKey(forKeyCode: 14, fallbackCharacters: "ث"), "e")
+        XCTAssertEqual(CustomShortcutBinding.canonicalKey(forKeyCode: 49, fallbackCharacters: " "), "Space")
+
+        let db = try AppDatabase.makeInMemory()
+        let session = RC9MockPlaybackSession()
+        let vm = PlayerViewModel(engine: RC9MockPlaybackEngine(session: session), database: db)
+        XCTAssertEqual(vm.resolveShortcutAction(key: "h", modifiers: []), .toggleControlsVisibility)
+        XCTAssertEqual(vm.resolveShortcutAction(key: "d", modifiers: []), .toggleSyncDelay)
+        XCTAssertEqual(vm.resolveShortcutAction(key: "n", modifiers: []), .toggleNotebookFullWindow)
+        await vm.shutdown()
+    }
+
+    @MainActor
+    func testNotebookHighlightPersistenceRoundTripAndClear() async throws {
+        let db = try AppDatabase.makeInMemory()
+        let session = RC9MockPlaybackSession()
+        let vm = PlayerViewModel(engine: RC9MockPlaybackEngine(session: session), database: db)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("mvp_hl_test_\(UUID().uuidString).html")
+        defer { vm.clearNotebookHighlights(for: url) }
+
+        XCTAssertEqual(vm.loadNotebookHighlightsJSON(for: url), "[]")
+        let sampleJSON = "[{\"id\":\"hl_1\",\"start\":10,\"end\":28,\"color\":\"yellow\"}]"
+        vm.saveNotebookHighlightsJSON(sampleJSON, for: url)
+        XCTAssertEqual(vm.loadNotebookHighlightsJSON(for: url), sampleJSON)
+
+        let beforeToken = vm.notebookHighlightsClearToken
+        vm.clearNotebookHighlights(for: url)
+        XCTAssertEqual(vm.loadNotebookHighlightsJSON(for: url), "[]")
+        XCTAssertEqual(vm.notebookHighlightsClearToken, beforeToken + 1)
+        await vm.shutdown()
+    }
 }
 
 // MARK: - Isolated RC9 Test Doubles

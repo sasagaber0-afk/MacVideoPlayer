@@ -526,9 +526,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func installLocalInputMonitors(on win: NSWindow) {
         for mon in eventMonitors { NSEvent.removeMonitor(mon) }
         eventMonitors.removeAll()
-        nowPlayingCancellables.removeAll()
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-        MPNowPlayingInfoCenter.default().playbackState = .stopped
 
         if let keyMon = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self, weak win] event in
             guard let self, let win,
@@ -548,15 +545,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if event.modifierFlags.contains(.option) { mods.append("option") }
             if event.modifierFlags.contains(.control) { mods.append("control") }
             if event.modifierFlags.contains(.shift) { mods.append("shift") }
-            let key: String
-            switch event.keyCode {
-            case 49: key = "Space"
-            case 123: key = "Left"
-            case 124: key = "Right"
-            case 125: key = "Down"
-            case 126: key = "Up"
-            default: key = event.charactersIgnoringModifiers ?? ""
-            }
+            let key = CustomShortcutBinding.canonicalKey(
+                forKeyCode: event.keyCode,
+                fallbackCharacters: event.charactersIgnoringModifiers
+            )
             guard !key.isEmpty else { return event }
             if let matchedAction = self.viewModel.resolveShortcutAction(key: key, modifiers: mods) {
                 if event.isARepeat && Self.isToggleShortcutAction(matchedAction) {
@@ -716,7 +708,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
              .toggleMinimalMode, .toggleMiniPlayer, .toggleStudyMode, .toggleShortcutsGuide,
              .toggleSubtitles, .toggleStudyTimer, .toggleLibrary,
              .toggleSidebarInspector, .toggleFullscreen, .toggleFillWindow,
-             .toggleVideoStudio, .toggleAudioStudio, .toggleSubtitleStudio, .toggleQueue:
+             .toggleVideoStudio, .toggleAudioStudio, .toggleSubtitleStudio, .toggleQueue,
+             .toggleSyncDelay, .toggleNotebookFullWindow:
             return true
         default:
             return false
@@ -1881,7 +1874,12 @@ struct MacVideoPlayerApp: App {
                 Button(appDelegate.viewModel.isNotebookFullWindow ? "Return Notebook to Sidebar" : "Toggle Full-Window Notebook") {
                     appDelegate.viewModel.toggleNotebookFullWindow()
                 }
-                .keyboardShortcut("e", modifiers: [.command, .option])
+                .keyboardShortcut("n", modifiers: [])
+
+                Button("Toggle Audio / Subtitle Sync") {
+                    appDelegate.viewModel.isDelayPopoverPresented.toggle()
+                }
+                .keyboardShortcut("d", modifiers: [])
 
                 Divider()
 

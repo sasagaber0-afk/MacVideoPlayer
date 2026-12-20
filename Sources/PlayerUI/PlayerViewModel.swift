@@ -151,6 +151,9 @@ public final class PlayerViewModel: ObservableObject {
     @Published public var isNotebookFullWindow: Bool = false
     @Published public var isNotebookTextInputFocused: Bool = false
     @Published public var isNotebookLoaded: Bool = false
+    @Published public var notebookHighlightColor: String = "yellow"
+    @Published public var isNotebookAutoHighlightEnabled: Bool = false
+    @Published public var notebookHighlightsClearToken: Int = 0
     @Published public internal(set) var activeMediaItemID: UUID?
     @Published public internal(set) var activeMediaItem: MediaItemRecord?
     @Published public internal(set) var pendingIdentityResolution: MediaResolutionOutcome?

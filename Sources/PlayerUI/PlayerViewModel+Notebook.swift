@@ -3,6 +3,7 @@ import Foundation
 
 extension PlayerViewModel {
     private static let linkedNotebookDefaultsKey = "mvp.linkedNotebookByMediaKey"
+    private static let notebookHighlightsDefaultsKey = "mvp.notebookHighlightsByPath"
     static let notebookExtensions: Set<String> = ["html", "htm"]
 
     // MARK: - Auto-Discovery
@@ -229,5 +230,33 @@ extension PlayerViewModel {
         if state.media != nil && state.status != .playing {
             await play()
         }
+    }
+
+    // MARK: - Persistent Notebook Highlights
+
+    public func loadNotebookHighlightsJSON(for url: URL) -> String {
+        let key = url.standardizedFileURL.path
+        guard let map = UserDefaults.standard.dictionary(forKey: Self.notebookHighlightsDefaultsKey) as? [String: String],
+              let json = map[key],
+              !json.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return "[]"
+        }
+        return json
+    }
+
+    public func saveNotebookHighlightsJSON(_ json: String, for url: URL) {
+        let key = url.standardizedFileURL.path
+        var map = (UserDefaults.standard.dictionary(forKey: Self.notebookHighlightsDefaultsKey) as? [String: String]) ?? [:]
+        map[key] = json
+        UserDefaults.standard.set(map, forKey: Self.notebookHighlightsDefaultsKey)
+    }
+
+    public func clearNotebookHighlights(for url: URL) {
+        let key = url.standardizedFileURL.path
+        var map = (UserDefaults.standard.dictionary(forKey: Self.notebookHighlightsDefaultsKey) as? [String: String]) ?? [:]
+        map.removeValue(forKey: key)
+        UserDefaults.standard.set(map, forKey: Self.notebookHighlightsDefaultsKey)
+        notebookHighlightsClearToken &+= 1
+        showHUD(symbol: "highlighter", text: "Notebook highlights cleared")
     }
 }

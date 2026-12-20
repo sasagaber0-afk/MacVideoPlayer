@@ -383,6 +383,7 @@ public enum ShortcutAction: String, Codable, Sendable, CaseIterable, Identifiabl
     case toggleSubtitles
     case toggleSubtitleStudio
     case loadExternalSubtitle
+    case toggleSyncDelay
 
     // Library
     case toggleLibrary
@@ -421,7 +422,7 @@ public enum ShortcutAction: String, Codable, Sendable, CaseIterable, Identifiabl
             return .video
         case .toggleAudioStudio:
             return .audio
-        case .toggleSubtitles, .toggleSubtitleStudio, .loadExternalSubtitle:
+        case .toggleSubtitles, .toggleSubtitleStudio, .loadExternalSubtitle, .toggleSyncDelay:
             return .subtitles
         case .toggleLibrary, .openNetworkStream, .toggleQueue:
             return .library
@@ -492,6 +493,7 @@ public enum ShortcutAction: String, Codable, Sendable, CaseIterable, Identifiabl
         case .toggleSubtitles: "Toggle Subtitles"
         case .toggleSubtitleStudio: "Toggle Subtitle Studio"
         case .loadExternalSubtitle: "Load External Subtitle…"
+        case .toggleSyncDelay: "Toggle Audio / Subtitle Sync"
         case .toggleLibrary: "Open Media Library"
         case .openNetworkStream: "Open Network Stream…"
         case .toggleQueue: "Toggle Up Next Queue"
@@ -536,7 +538,7 @@ public enum ShortcutAction: String, Codable, Sendable, CaseIterable, Identifiabl
         case .showStudyQuestionsCards: CustomShortcutBinding(key: "5", modifiers: ["control"])
         case .showStudyReviewQueue: CustomShortcutBinding(key: "6", modifiers: ["control"])
         case .showStudyNotebook: CustomShortcutBinding(key: "7", modifiers: ["control"])
-        case .toggleNotebookFullWindow: CustomShortcutBinding(key: "e", modifiers: ["option", "command"])
+        case .toggleNotebookFullWindow: CustomShortcutBinding(key: "n", modifiers: [])
         case .quickBookmark: CustomShortcutBinding(key: "b", modifiers: ["command"])
         case .newTimestampedNote: CustomShortcutBinding(key: "n", modifiers: ["option", "command"])
         case .addUserChapter: CustomShortcutBinding(key: "c", modifiers: ["option", "command"])
@@ -568,6 +570,7 @@ public enum ShortcutAction: String, Codable, Sendable, CaseIterable, Identifiabl
         case .toggleSubtitles: CustomShortcutBinding(key: "s", modifiers: [])
         case .toggleSubtitleStudio: CustomShortcutBinding(key: "s", modifiers: ["option", "command"])
         case .loadExternalSubtitle: CustomShortcutBinding(key: "o", modifiers: ["option", "command"])
+        case .toggleSyncDelay: CustomShortcutBinding(key: "d", modifiers: [])
         case .toggleLibrary: CustomShortcutBinding(key: "l", modifiers: ["command"])
         case .openNetworkStream: CustomShortcutBinding(key: "u", modifiers: ["command"])
         case .toggleQueue: CustomShortcutBinding(key: "q", modifiers: ["option", "command"])
@@ -586,6 +589,73 @@ public enum ShortcutAction: String, Codable, Sendable, CaseIterable, Identifiabl
 
 public struct CustomShortcutBinding: Codable, Sendable, Equatable, Hashable {
     public static let unassigned = CustomShortcutBinding(key: "", modifiers: [])
+
+    /// Maps physical macOS ANSI hardware keyCodes to canonical English key names so
+    /// keyboard shortcuts work identically on Arabic, English, or any other input layout.
+    public static func canonicalKey(forKeyCode keyCode: UInt16, fallbackCharacters: String?) -> String {
+        switch keyCode {
+        // Letters (ANSI physical layout)
+        case 0: return "a"
+        case 1: return "s"
+        case 2: return "d"
+        case 3: return "f"
+        case 4: return "h"
+        case 5: return "g"
+        case 6: return "z"
+        case 7: return "x"
+        case 8: return "c"
+        case 9: return "v"
+        case 11: return "b"
+        case 12: return "q"
+        case 13: return "w"
+        case 14: return "e"
+        case 15: return "r"
+        case 16: return "y"
+        case 17: return "t"
+        case 31: return "o"
+        case 32: return "u"
+        case 34: return "i"
+        case 35: return "p"
+        case 37: return "l"
+        case 38: return "j"
+        case 40: return "k"
+        case 45: return "n"
+        case 46: return "m"
+        // Digits
+        case 18: return "1"
+        case 19: return "2"
+        case 20: return "3"
+        case 21: return "4"
+        case 22: return "6"
+        case 23: return "5"
+        case 25: return "9"
+        case 26: return "7"
+        case 28: return "8"
+        case 29: return "0"
+        // Punctuation
+        case 24: return "="
+        case 27: return "-"
+        case 30: return "]"
+        case 33: return "["
+        case 39: return "'"
+        case 41: return ";"
+        case 42: return "\\"
+        case 43: return ","
+        case 44: return "/"
+        case 47: return "."
+        case 50: return "`"
+        // Navigation & Special
+        case 36: return "Return"
+        case 48: return "Tab"
+        case 49: return "Space"
+        case 123: return "Left"
+        case 124: return "Right"
+        case 125: return "Down"
+        case 126: return "Up"
+        default:
+            return fallbackCharacters ?? ""
+        }
+    }
 
     public var key: String
     public var modifiers: [String]

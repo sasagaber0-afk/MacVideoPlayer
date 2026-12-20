@@ -398,6 +398,8 @@ public extension PlayerViewModel {
             showNotebookInSidebar()
         case .toggleNotebookFullWindow:
             toggleNotebookFullWindow()
+        case .toggleSyncDelay:
+            isDelayPopoverPresented.toggle()
         case .quickBookmark:
             _ = addQuickBookmark()
             if !isStudyModePresented { toggleInspector(.study) }
