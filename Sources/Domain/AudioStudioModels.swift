@@ -330,27 +330,28 @@ public struct AudioOutputDevice: Codable, Sendable, Equatable, Identifiable {
             return [AudioOutputDevice(id: "auto", displayName: "System Default (Auto)", backend: "auto", isAuto: true)]
         }
 
-        // Track CoreAudio suffixes so we avoid duplicate AVFoundation entries for the exact same hardware device.
-        let coreAudioSuffixes = Set(
+        // Track AVFoundation suffixes so we prefer avfoundation/* over coreaudio/*
+        // (on macOS 26/27 CoreAudio AudioUnit rejects stereo channel-layout tag -50).
+        let avFoundationSuffixes = Set(
             raw.compactMap { entry -> String? in
-                guard entry.name.hasPrefix("coreaudio/") else { return nil }
-                return String(entry.name.dropFirst("coreaudio/".count))
+                guard entry.name.hasPrefix("avfoundation/") else { return nil }
+                return String(entry.name.dropFirst("avfoundation/".count))
             }
         )
 
         var seen = Set<String>()
         var devices: [AudioOutputDevice] = []
         for entry in raw {
-            if entry.name.hasPrefix("avfoundation/") {
-                let suffix = String(entry.name.dropFirst("avfoundation/".count))
-                if coreAudioSuffixes.contains(suffix) {
+            if entry.name.hasPrefix("coreaudio/") {
+                let suffix = String(entry.name.dropFirst("coreaudio/".count))
+                if avFoundationSuffixes.contains(suffix) {
                     continue
                 }
             }
             guard !seen.contains(entry.name) else { continue }
             seen.insert(entry.name)
             let isAuto = entry.name == "auto"
-            let backend = isAuto ? "auto" : String(entry.name.split(separator: "/").first ?? "coreaudio")
+            let backend = isAuto ? "auto" : String(entry.name.split(separator: "/").first ?? "avfoundation")
             let label = isAuto ? "System Default (Auto)" : entry.description
             devices.append(AudioOutputDevice(id: entry.name, displayName: label, backend: backend, isAuto: isAuto))
         }

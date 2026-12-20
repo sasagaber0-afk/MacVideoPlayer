@@ -342,6 +342,8 @@ public enum ShortcutAction: String, Codable, Sendable, CaseIterable, Identifiabl
     case showStudyChapters
     case showStudyQuestionsCards
     case showStudyReviewQueue
+    case showStudyNotebook
+    case toggleNotebookFullWindow
     case quickBookmark
     case newTimestampedNote
     case addUserChapter
@@ -407,7 +409,8 @@ public enum ShortcutAction: String, Codable, Sendable, CaseIterable, Identifiabl
              .toggleMute, .speedIncrease, .speedDecrease, .speedReset, .cycleABLoop, .clearABLoop, .skipIntroOutro:
             return .playback
         case .toggleStudyMode, .showStudyNotes, .showStudyTranscript, .showStudyBookmarks, .showStudyChapters,
-             .showStudyQuestionsCards, .showStudyReviewQueue, .quickBookmark, .newTimestampedNote, .addUserChapter,
+             .showStudyQuestionsCards, .showStudyReviewQueue, .showStudyNotebook, .toggleNotebookFullWindow,
+             .quickBookmark, .newTimestampedNote, .addUserChapter,
              .addQuestionMarker, .createFlashcard, .repeatTranscriptSegment, .openBlindReview, .toggleStudyTimer,
              .importTranscript:
             return .study
@@ -456,6 +459,8 @@ public enum ShortcutAction: String, Codable, Sendable, CaseIterable, Identifiabl
         case .showStudyChapters: "Show Chapters"
         case .showStudyQuestionsCards: "Show Questions & Cards"
         case .showStudyReviewQueue: "Show Review Queue"
+        case .showStudyNotebook: "Show Study Notebook"
+        case .toggleNotebookFullWindow: "Toggle Full-Window Notebook"
         case .quickBookmark: "Quick Bookmark"
         case .newTimestampedNote: "New Timestamped Note"
         case .addUserChapter: "Add User Chapter"
@@ -530,6 +535,8 @@ public enum ShortcutAction: String, Codable, Sendable, CaseIterable, Identifiabl
         case .showStudyChapters: CustomShortcutBinding(key: "4", modifiers: ["control"])
         case .showStudyQuestionsCards: CustomShortcutBinding(key: "5", modifiers: ["control"])
         case .showStudyReviewQueue: CustomShortcutBinding(key: "6", modifiers: ["control"])
+        case .showStudyNotebook: CustomShortcutBinding(key: "7", modifiers: ["control"])
+        case .toggleNotebookFullWindow: CustomShortcutBinding(key: "e", modifiers: ["option", "command"])
         case .quickBookmark: CustomShortcutBinding(key: "b", modifiers: ["command"])
         case .newTimestampedNote: CustomShortcutBinding(key: "n", modifiers: ["option", "command"])
         case .addUserChapter: CustomShortcutBinding(key: "c", modifiers: ["option", "command"])

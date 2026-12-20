@@ -394,6 +394,10 @@ public extension PlayerViewModel {
         case .showStudyReviewQueue:
             if !isStudyModePresented { toggleInspector(.study) }
             setStudyWorkspacePreferences { $0.selectedTabRaw = "Review" }
+        case .showStudyNotebook:
+            showNotebookInSidebar()
+        case .toggleNotebookFullWindow:
+            toggleNotebookFullWindow()
         case .quickBookmark:
             _ = addQuickBookmark()
             if !isStudyModePresented { toggleInspector(.study) }

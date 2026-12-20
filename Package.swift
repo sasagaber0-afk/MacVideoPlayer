@@ -95,6 +95,9 @@ let package = Package(
             path: "Sources/PlayerUI",
             swiftSettings: [
                 .swiftLanguageMode(.v6)
+            ],
+            linkerSettings: [
+                .linkedFramework("WebKit")
             ]
         ),
         .executableTarget(

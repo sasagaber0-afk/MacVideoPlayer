@@ -9,6 +9,7 @@ import Playback
 import PlayerUI
 import SwiftUI
 import UniformTypeIdentifiers
+import WebKit
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -189,6 +190,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func presentOpenNotebookPanel() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.html]
+        if panel.runModal() == .OK, let url = panel.url {
+            viewModel.openNotebook(url: url)
+        }
+    }
+
     func presentImportTranscriptPanel() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
@@ -243,7 +255,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 onOpenFilePanel: { [weak self] in self?.presentOpenFilePanel(replaceQueue: true) },
                 onAddQueuePanel: { [weak self] in self?.presentOpenFilePanel(replaceQueue: false) },
                 onOpenSubtitlePanel: { [weak self] in self?.presentOpenSubtitlePanel() },
-                onImportTranscriptPanel: { [weak self] in self?.presentImportTranscriptPanel() }
+                onImportTranscriptPanel: { [weak self] in self?.presentImportTranscriptPanel() },
+                onOpenNotebookPanel: { [weak self] in self?.presentOpenNotebookPanel() }
             )
         )
         self.fallbackWindow = win
@@ -400,6 +413,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                   event.window === win,
                   !self.viewModel.isRecordingShortcut,
                   !self.viewModel.isTextEditingFocused,
+                  !self.viewModel.isNotebookTextInputFocused,
                   !(win.firstResponder is NSTextView) else {
                 return event
             }
@@ -446,6 +460,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self, let win,
                   event.window === win,
                   win.attachedSheet == nil,
+                  !self.viewModel.isNotebookFullWindow,
                   !self.viewModel.isRecordingShortcut,
                   !self.viewModel.isTextEditingFocused,
                   !(win.firstResponder is NSTextView) else {
@@ -529,6 +544,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self, let win,
                   event.window === win,
                   win.attachedSheet == nil,
+                  !self.viewModel.isNotebookFullWindow,
                   self.viewModel.state.media != nil else {
                 return event
             }
@@ -588,7 +604,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private static func isScrollableControlOrEditor(_ view: NSView) -> Bool {
         var current: NSView? = view
         while let v = current {
-            if v is NSScrollView || v is NSTextView || v is NSSlider {
+            if v is NSScrollView || v is NSTextView || v is NSSlider || v is WKWebView {
                 return true
             }
             current = v.superview
@@ -619,6 +635,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var openVideoStudio = false
         var openAudioStudio = false
         var openStudy = false
+        var openNotebookPath: String?
+        var openNotebookFullWindow = false
         var openLibrary = false
         var libraryViewArg: String?
         var miniPlayerArg = false
@@ -685,6 +703,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if idx + 1 < args.count { speedArg = Double(args[idx + 1]); idx += 2 } else { idx += 1 }
             case "--open-queue":
                 openQueue = true; idx += 1
+            case "--open-notebook":
+                if idx + 1 < args.count { openNotebookPath = args[idx + 1]; idx += 2 } else { idx += 1 }
+            case "--notebook-full-window":
+                openNotebookFullWindow = true; idx += 1
             case "--open-delay":
                 openDelay = true; idx += 1
             case "--open-subtitle-studio":
@@ -766,7 +788,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        let hasSmokeAction = openPath != nil || openURLArg != nil || uiScreenshotOut != nil || exitAfterSec != nil || openLibrary || miniPlayerArg || alwaysOnTopArg || borderlessArg
+        let hasSmokeAction = openPath != nil || openURLArg != nil || openNotebookPath != nil || openNotebookFullWindow || uiScreenshotOut != nil || exitAfterSec != nil || openLibrary || miniPlayerArg || alwaysOnTopArg || borderlessArg
         guard hasSmokeAction else { return }
 
         var requestedSize: NSSize?
@@ -912,6 +934,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let timelineZoomArg {
                 viewModel.setTimelineZoom(timelineZoomArg, centerSec: seekSec ?? viewModel.state.currentTime)
             }
+            if let openNotebookPath {
+                viewModel.openNotebook(url: URL(fileURLWithPath: openNotebookPath), openFullWindow: openNotebookFullWindow)
+            } else if openNotebookFullWindow {
+                viewModel.isNotebookFullWindow = true
+            }
             if openLibrary {
                 if let libraryViewArg, let mode = LibraryViewMode(rawValue: libraryViewArg.lowercased()) {
                     viewModel.libraryViewMode = mode
@@ -1020,7 +1047,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let uiScreenshotOut {
                 mainWindow.makeKeyAndOrderFront(nil)
                 mainWindow.orderFrontRegardless()
-                try? await Task.sleep(for: .milliseconds(250))
+                if viewModel.isNotebookFullWindow && viewModel.activeNotebookURL != nil {
+                    let nbDeadline = Date().addingTimeInterval(3.0)
+                    while !viewModel.isNotebookLoaded && Date() < nbDeadline {
+                        try? await Task.sleep(for: .milliseconds(50))
+                    }
+                    try? await Task.sleep(for: .milliseconds(250))
+                } else {
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
                 do {
                     try WindowSnapshotCapture.capture(window: mainWindow, to: URL(fileURLWithPath: uiScreenshotOut))
                 } catch {
@@ -1250,7 +1285,8 @@ struct MacVideoPlayerApp: App {
                 onOpenFilePanel: { appDelegate.presentOpenFilePanel(replaceQueue: true) },
                 onAddQueuePanel: { appDelegate.presentOpenFilePanel(replaceQueue: false) },
                 onOpenSubtitlePanel: { appDelegate.presentOpenSubtitlePanel() },
-                onImportTranscriptPanel: { appDelegate.presentImportTranscriptPanel() }
+                onImportTranscriptPanel: { appDelegate.presentImportTranscriptPanel() },
+                onOpenNotebookPanel: { appDelegate.presentOpenNotebookPanel() }
             )
             .navigationTitle(appDelegate.viewModel.state.media?.title ?? "MacVideoPlayer")
         }
@@ -1276,6 +1312,10 @@ struct MacVideoPlayerApp: App {
                 }
                 .keyboardShortcut("t", modifiers: [.command, .option, .shift])
                 .disabled(appDelegate.viewModel.activeMediaItemID == nil)
+
+                Button("Open Notebook…") {
+                    appDelegate.presentOpenNotebookPanel()
+                }
 
                 Divider()
 
@@ -1715,6 +1755,11 @@ struct MacVideoPlayerApp: App {
                     appDelegate.viewModel.toggleStudyMode()
                 }
                 .keyboardShortcut("k", modifiers: [.command, .option])
+
+                Button(appDelegate.viewModel.isNotebookFullWindow ? "Return Notebook to Sidebar" : "Toggle Full-Window Notebook") {
+                    appDelegate.viewModel.toggleNotebookFullWindow()
+                }
+                .keyboardShortcut("e", modifiers: [.command, .option])
 
                 Divider()
 

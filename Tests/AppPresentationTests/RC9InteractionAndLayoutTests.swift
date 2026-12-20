@@ -382,6 +382,68 @@ final class RC9InteractionAndLayoutTests: XCTestCase {
 
         await vm.shutdown()
     }
+
+    func testAudioOutputDeviceListPrefersAVFoundationOverCoreAudioForSameUID() {
+        let json = """
+        [
+          {"name":"auto","description":"Autoselect device"},
+          {"name":"coreaudio/BuiltInSpeakerDevice","description":"MacBook Air Speakers"},
+          {"name":"avfoundation/BuiltInSpeakerDevice","description":"MacBook Air Speakers"},
+          {"name":"coreaudio/AA-BB-CC-DD-EE-FF:output","description":"AirPods Pro"},
+          {"name":"avfoundation/AA-BB-CC-DD-EE-FF:output","description":"AirPods Pro"}
+        ]
+        """
+        let devices = AudioOutputDevice.parseMpvDeviceListJSON(json)
+        XCTAssertEqual(devices.count, 3, "Should deduplicate matching UIDs to auto + speakers + AirPods")
+        XCTAssertTrue(devices.contains(where: { $0.id == "auto" && $0.isAuto }))
+        XCTAssertTrue(devices.contains(where: { $0.id == "avfoundation/BuiltInSpeakerDevice" && $0.backend == "avfoundation" }))
+        XCTAssertTrue(devices.contains(where: { $0.id == "avfoundation/AA-BB-CC-DD-EE-FF:output" && $0.displayName == "AirPods Pro" }))
+        XCTAssertFalse(devices.contains(where: { $0.id.hasPrefix("coreaudio/") }))
+    }
+
+    @MainActor
+    func testStudyNotebookAutoDiscoveryAndModeSwitchingAndSeek() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("mvp_nb_test_\(UUID().uuidString)", isDirectory: true)
+        let sourceDir = root.appendingPathComponent("02_Rheumatoloy_RA_2_production/source", isDirectory: true)
+        let engineDir = root.appendingPathComponent("02_Rheumatology_RA2_SLE_Visual_Engine", isDirectory: true)
+        try fm.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: engineDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let mediaURL = sourceDir.appendingPathComponent("02_Rheumatoloy_RA_2_.hd.m4a")
+        let nbURL = engineDir.appendingPathComponent("02_Rheumatology_RA2_SLE_Interactive_Notebook.html")
+        try Data("stub".utf8).write(to: mediaURL)
+        try Data("<html><body>Notebook</body></html>".utf8).write(to: nbURL)
+
+        let discovered = PlayerViewModel.discoverMatchingNotebookURL(for: mediaURL)
+        XCTAssertEqual(discovered?.standardizedFileURL, nbURL.standardizedFileURL)
+
+        let db = try AppDatabase.makeInMemory()
+        let session = RC9MockPlaybackSession()
+        let vm = PlayerViewModel(engine: RC9MockPlaybackEngine(session: session), database: db)
+        let descriptor = MediaDescriptor(url: mediaURL, title: "RA2", duration: 6600)
+        vm.setState(PlaybackState(status: .paused, currentTime: 0, duration: 6600, media: descriptor))
+
+        vm.resolveNotebookForMedia(url: mediaURL, mediaKey: nil)
+        XCTAssertEqual(vm.activeNotebookURL?.standardizedFileURL, nbURL.standardizedFileURL)
+
+        vm.toggleNotebookFullWindow()
+        XCTAssertTrue(vm.isNotebookFullWindow)
+        vm.showNotebookInSidebar()
+        XCTAssertFalse(vm.isNotebookFullWindow)
+        XCTAssertTrue(vm.isStudyModePresented)
+        XCTAssertEqual(vm.studyWorkspacePreferences.selectedTabRaw, StudyWorkspaceTab.notebook.rawValue)
+
+        _ = await vm.ensureSessionStarted()
+        await vm.seekFromNotebook(seconds: 529)
+        let deadline = Date().addingTimeInterval(1.0)
+        while session.lastSeekTarget == nil && Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertEqual(session.lastSeekTarget ?? -1, 529, accuracy: 0.001)
+        await vm.shutdown()
+    }
 }
 
 // MARK: - Isolated RC9 Test Doubles
@@ -402,6 +464,7 @@ private final class RC9MockPlaybackSession: PlaybackSession, @unchecked Sendable
     private let cCont: AsyncStream<PlaybackCapabilities>.Continuation
     private var state = PlaybackState()
     var activeMediaGeneration: UInt64 = 0
+    var lastSeekTarget: TimeInterval?
 
     init() {
         var s: AsyncStream<PlaybackState>.Continuation!
@@ -435,7 +498,9 @@ private final class RC9MockPlaybackSession: PlaybackSession, @unchecked Sendable
     func pause() async throws {}
     func stop() async throws {}
     func togglePlayPause() async throws {}
-    func seek(to seconds: TimeInterval, mode: SeekMode) async throws {}
+    func seek(to seconds: TimeInterval, mode: SeekMode) async throws {
+        lastSeekTarget = seconds
+    }
     func stepFrameForward() async throws {}
     func stepFrameBackward() async throws {}
     func setPlaybackRate(_ rate: Double) async throws {}
@@ -479,7 +544,9 @@ private final class RC9MockPlaybackSession: PlaybackSession, @unchecked Sendable
     func play(generation: UInt64) async throws {}
     func pause(generation: UInt64) async throws {}
     func stop(generation: UInt64) async throws {}
-    func seek(to seconds: TimeInterval, mode: SeekMode, generation: UInt64) async throws {}
+    func seek(to seconds: TimeInterval, mode: SeekMode, generation: UInt64) async throws {
+        lastSeekTarget = seconds
+    }
     func stepFrameForward(generation: UInt64) async throws {}
     func stepFrameBackward(generation: UInt64) async throws {}
     func setPlaybackRate(_ rate: Double, generation: UInt64) async throws {}

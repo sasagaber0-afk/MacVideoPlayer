@@ -459,7 +459,7 @@ final class DomainAndPersistenceTests: XCTestCase {
         ]
         """
         let parsedDevices = AudioOutputDevice.parseMpvDeviceListJSON(sampleJSON)
-        XCTAssertEqual(parsedDevices.map(\.id), ["auto", "coreaudio/BuiltInSpeakerDevice"])
+        XCTAssertEqual(parsedDevices.map(\.id), ["auto", "avfoundation/BuiltInSpeakerDevice"])
     }
 
     func testPhase5DatabaseMigrationFromV4AndVideoAudioPersistence() throws {

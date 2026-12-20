@@ -1,5 +1,6 @@
 import AppKit
 import CLibmpv
+import CoreAudio
 import CoreGraphics
 import Domain
 import Foundation
@@ -65,6 +66,9 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     private var mediaLoadStartUptimeNs: UInt64?
     private var firstDecodedUptimeNs: UInt64?
     private var lastTrackSignature: String?
+    private var defaultAudioDeviceListenerBlock: AudioObjectPropertyListenerBlock?
+    private var audioDevicesListListenerBlock: AudioObjectPropertyListenerBlock?
+    private var pendingAudioHotplugWorkItem: DispatchWorkItem?
     private static let engineSignposter = OSSignposter(subsystem: "com.macvideoplayer.app", category: "PlaybackEngine")
 
     public var activeMediaGeneration: UInt64 {
@@ -280,6 +284,7 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
         await onWorkerVoid {
             guard !self.isShutDown else { return }
             self.isShutDown = true
+            self.unregisterAudioHotplugListeners()
             self.endPlaybackActivityAssertion()
             self.wakeupSource.setEventHandler {}
             self.wakeupSource.cancel()
@@ -775,16 +780,32 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
     public func setAudioOutputDevice(_ deviceID: String, generation: UInt64) async throws {
         try await onWorkerForGeneration(generation) {
             let target = deviceID.trimmingCharacters(in: .whitespacesAndNewlines)
-            let resolved = target.isEmpty ? "auto" : target
+            var resolved = target.isEmpty ? "auto" : target
             let devices = AudioOutputDevice.parseMpvDeviceListJSON(self.getString("audio-device-list") ?? "[]")
+            if resolved.hasPrefix("coreaudio/") {
+                let suffix = String(resolved.dropFirst("coreaudio/".count))
+                let avfCandidate = "avfoundation/\(suffix)"
+                if devices.contains(where: { $0.id == avfCandidate }) {
+                    resolved = avfCandidate
+                }
+            }
             guard resolved == "auto" || devices.contains(where: { $0.id == resolved }) else {
                 _ = self.setPropertyStringRC("audio-device", "auto")
+                if self.hasLoadedCurrentMedia {
+                    _ = self.executeCommand(["ao-reload"])
+                }
                 throw PlaybackError.commandFailed("Audio output device '\(resolved)' is unavailable; fell back to System Default.")
             }
             let rc = self.setPropertyStringRC("audio-device", resolved)
             if rc < 0 {
                 _ = self.setPropertyStringRC("audio-device", "auto")
+                if self.hasLoadedCurrentMedia {
+                    _ = self.executeCommand(["ao-reload"])
+                }
                 throw PlaybackError.commandFailed("Could not switch audio output to '\(resolved)' (\(self.errorMessage(rc))); fell back to System Default.")
+            }
+            if resolved == "auto" && self.hasLoadedCurrentMedia {
+                _ = self.executeCommand(["ao-reload"])
             }
         }
     }
@@ -1081,8 +1102,9 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
         mpv_set_option_string(handle, "vd-lavc-threads", "0")
         mpv_set_option_string(handle, "demuxer-max-bytes", "67108864")
         mpv_set_option_string(handle, "demuxer-max-back-bytes", "33554432")
-        // Fall back to mpv's avfoundation AO when CoreAudio AudioUnit rejects channel-layout tag 6619138 (-50) on macOS 27.
-        mpv_set_option_string(handle, "ao", "coreaudio,avfoundation")
+        // Prefer mpv's avfoundation AO so AirPods/Bluetooth and speakers work directly on macOS 26/27
+        // without hitting CoreAudio AudioUnit channel-layout tag 6619138 (-50).
+        mpv_set_option_string(handle, "ao", "avfoundation,coreaudio")
         mpv_set_option_string(handle, "keep-open", "yes")
         mpv_set_option_string(handle, "audio-pitch-correction", initialConfig.isPitchPreserved ? "yes" : "no")
         if initialConfig.playbackRate != 1.0 {
@@ -1134,6 +1156,84 @@ public final class LibmpvPlaybackSession: PlaybackSession, @unchecked Sendable {
         currentCapabilities.isTLSVerificationEnabled = tlsOn
         capabilitiesContinuation.yield(currentCapabilities)
         stateContinuation.yield(currentState)
+        registerAudioHotplugListeners()
+    }
+
+    private func registerAudioHotplugListeners() {
+        let systemObject = AudioObjectID(kAudioObjectSystemObject)
+        var defaultOutputAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var devicesAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+
+        let defaultBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.scheduleAudioHotplugReload()
+        }
+        let devicesBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.scheduleAudioHotplugReload()
+        }
+
+        if AudioObjectAddPropertyListenerBlock(systemObject, &defaultOutputAddress, workerQueue, defaultBlock) == noErr {
+            defaultAudioDeviceListenerBlock = defaultBlock
+        }
+        if AudioObjectAddPropertyListenerBlock(systemObject, &devicesAddress, workerQueue, devicesBlock) == noErr {
+            audioDevicesListListenerBlock = devicesBlock
+        }
+    }
+
+    private func unregisterAudioHotplugListeners() {
+        pendingAudioHotplugWorkItem?.cancel()
+        pendingAudioHotplugWorkItem = nil
+
+        let systemObject = AudioObjectID(kAudioObjectSystemObject)
+        if let block = defaultAudioDeviceListenerBlock {
+            var address = AudioObjectPropertyAddress(
+                mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            AudioObjectRemovePropertyListenerBlock(systemObject, &address, workerQueue, block)
+            defaultAudioDeviceListenerBlock = nil
+        }
+        if let block = audioDevicesListListenerBlock {
+            var address = AudioObjectPropertyAddress(
+                mSelector: kAudioHardwarePropertyDevices,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            AudioObjectRemovePropertyListenerBlock(systemObject, &address, workerQueue, block)
+            audioDevicesListListenerBlock = nil
+        }
+    }
+
+    private func scheduleAudioHotplugReload() {
+        guard !isShutDown, mpv != nil else { return }
+        pendingAudioHotplugWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.isShutDown, self.mpv != nil else { return }
+            self.pendingAudioHotplugWorkItem = nil
+            let currentDev = self.getString("audio-device") ?? "auto"
+            let devices = AudioOutputDevice.parseMpvDeviceListJSON(self.getString("audio-device-list") ?? "[]")
+            if currentDev == "auto" || currentDev.isEmpty {
+                if self.hasLoadedCurrentMedia {
+                    _ = self.executeCommand(["ao-reload"])
+                }
+            } else if !devices.contains(where: { $0.id == currentDev }) {
+                _ = self.setPropertyStringRC("audio-device", "auto")
+                if self.hasLoadedCurrentMedia {
+                    _ = self.executeCommand(["ao-reload"])
+                }
+            }
+            self.eventContinuation.yield(.audioOutputDevicesChanged)
+        }
+        pendingAudioHotplugWorkItem = work
+        workerQueue.asyncAfter(deadline: .now() + .milliseconds(180), execute: work)
     }
 
     private func drainEventsOnWorker() {

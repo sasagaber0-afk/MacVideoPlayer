@@ -147,6 +147,10 @@ public final class PlayerViewModel: ObservableObject {
     @Published public var lastErrorBanner: String?
     @Published public var persistenceWarningBanner: String?
     // Phase 6 Persistence & Study Mode state (logic in PlayerViewModel+Study.swift)
+    @Published public var activeNotebookURL: URL?
+    @Published public var isNotebookFullWindow: Bool = false
+    @Published public var isNotebookTextInputFocused: Bool = false
+    @Published public var isNotebookLoaded: Bool = false
     @Published public internal(set) var activeMediaItemID: UUID?
     @Published public internal(set) var activeMediaItem: MediaItemRecord?
     @Published public internal(set) var pendingIdentityResolution: MediaResolutionOutcome?
@@ -873,6 +877,7 @@ public final class PlayerViewModel: ObservableObject {
             } else {
                 clearStudyCollections()
             }
+            resolveNotebookForMedia(url: url, mediaKey: currentMediaKey)
 
             if abs(state.playbackRate - preferences.preferredPlaybackSpeed) > 0.001 {
                 try? await session.setPlaybackRate(preferences.preferredPlaybackSpeed, generation: loadGeneration)
@@ -2221,6 +2226,7 @@ public final class PlayerViewModel: ObservableObject {
         }
 
         isShutDown = true
+        isNotebookTextInputFocused = false
         memoryPressureSource?.cancel()
         memoryPressureSource = nil
         sessionStartupTask?.cancel()
@@ -2497,6 +2503,10 @@ public final class PlayerViewModel: ObservableObject {
                         if self.controlsVisibilityState == .autoHidden {
                             self.setControlsVisibilityState(.visible)
                         }
+                    case .tracksChanged:
+                        break
+                    case .audioOutputDevicesChanged:
+                        await self.refreshAudioOutputDevices()
                     case .endOfFile:
                         await self.handleEndOfFile()
                     default:

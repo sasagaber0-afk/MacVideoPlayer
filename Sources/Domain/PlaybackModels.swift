@@ -232,6 +232,7 @@ public enum PlaybackEvent: Sendable, Equatable {
     case mediaLoaded(MediaDescriptor)
     case seekCompleted(actualSeconds: TimeInterval)
     case tracksChanged
+    case audioOutputDevicesChanged
     case endOfFile(reason: String)
     case warning(String)
     case error(PlaybackError)

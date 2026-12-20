@@ -31,6 +31,7 @@ public struct PlayerWindowView: View {
     public let onAddQueuePanel: () -> Void
     public let onOpenSubtitlePanel: () -> Void
     public let onImportTranscriptPanel: () -> Void
+    public let onOpenNotebookPanel: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var systemColorScheme
@@ -42,13 +43,15 @@ public struct PlayerWindowView: View {
         onOpenFilePanel: @escaping () -> Void,
         onAddQueuePanel: @escaping () -> Void,
         onOpenSubtitlePanel: @escaping () -> Void,
-        onImportTranscriptPanel: @escaping () -> Void = {}
+        onImportTranscriptPanel: @escaping () -> Void = {},
+        onOpenNotebookPanel: @escaping () -> Void = {}
     ) {
         self.viewModel = viewModel
         self.onOpenFilePanel = onOpenFilePanel
         self.onAddQueuePanel = onAddQueuePanel
         self.onOpenSubtitlePanel = onOpenSubtitlePanel
         self.onImportTranscriptPanel = onImportTranscriptPanel
+        self.onOpenNotebookPanel = onOpenNotebookPanel
     }
 
     private var effectiveColorScheme: ColorScheme? {
@@ -97,8 +100,12 @@ public struct PlayerWindowView: View {
                 }
 
                 if viewModel.isStudyModePresented && viewModel.layoutMode != .minimal && viewModel.layoutMode != .miniPlayer {
-                    StudyWorkspaceView(viewModel: viewModel, onImportTranscriptPanel: onImportTranscriptPanel)
-                        .transition(.move(edge: .trailing))
+                    StudyWorkspaceView(
+                        viewModel: viewModel,
+                        onImportTranscriptPanel: onImportTranscriptPanel,
+                        onOpenNotebookPanel: onOpenNotebookPanel
+                    )
+                    .transition(.move(edge: .trailing))
                 }
 
                 if viewModel.isQueuePresented && viewModel.layoutMode != .minimal && viewModel.layoutMode != .miniPlayer {
@@ -409,9 +416,9 @@ public struct PlayerWindowView: View {
                         }
                 }
 
-                if viewModel.state.media == nil {
+                if viewModel.state.media == nil && !viewModel.isNotebookFullWindow {
                     emptyStateView
-                } else if viewModel.isAudioOnlyMedia, let media = viewModel.state.media {
+                } else if viewModel.isAudioOnlyMedia && !viewModel.isNotebookFullWindow, let media = viewModel.state.media {
                     VStack(spacing: 10) {
                         Image(systemName: "waveform.circle.fill")
                             .font(.system(size: 56, weight: .light))
@@ -429,6 +436,16 @@ public struct PlayerWindowView: View {
                     .padding(24)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                     .allowsHitTesting(false)
+                }
+
+                if viewModel.isNotebookFullWindow {
+                    StudyNotebookContainerView(
+                        viewModel: viewModel,
+                        isFullWindow: true,
+                        onOpenNotebookPanel: onOpenNotebookPanel
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.opacity)
                 }
 
                 if viewModel.state.status == .loading || viewModel.state.status == .buffering {
@@ -843,14 +860,21 @@ public struct PlayerWindowView: View {
             }
             guard !droppedURLs.isEmpty else { return }
 
+            let notebookURLs = droppedURLs.filter { PlayerViewModel.notebookExtensions.contains($0.pathExtension.lowercased()) }
             let subtitleURLs = droppedURLs.filter { PlayerViewModel.subtitleExtensions.contains($0.pathExtension.lowercased()) }
-            let mediaURLs = droppedURLs.filter { !PlayerViewModel.subtitleExtensions.contains($0.pathExtension.lowercased()) }
+            let mediaURLs = droppedURLs.filter {
+                let ext = $0.pathExtension.lowercased()
+                return !PlayerViewModel.subtitleExtensions.contains(ext) && !PlayerViewModel.notebookExtensions.contains(ext)
+            }
 
             if !mediaURLs.isEmpty {
                 await viewModel.openFiles(urls: mediaURLs, replaceQueue: true)
             }
             for subURL in subtitleURLs {
                 await viewModel.loadExternalSubtitle(url: subURL, selectImmediately: true)
+            }
+            if let firstNotebook = notebookURLs.first {
+                viewModel.openNotebook(url: firstNotebook)
             }
         }
         return true

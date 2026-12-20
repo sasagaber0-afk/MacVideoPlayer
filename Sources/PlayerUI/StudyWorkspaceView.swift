@@ -9,6 +9,7 @@ public enum StudyWorkspaceTab: String, CaseIterable, Identifiable {
     case chapters = "Chapters"
     case flashcards = "Q & Cards"
     case review = "Review"
+    case notebook = "Notebook"
 
     public var id: String { rawValue }
 
@@ -20,6 +21,7 @@ public enum StudyWorkspaceTab: String, CaseIterable, Identifiable {
         case .chapters: "Chaps"
         case .flashcards: "Cards"
         case .review: "Queue"
+        case .notebook: "Book"
         }
     }
 
@@ -31,6 +33,7 @@ public enum StudyWorkspaceTab: String, CaseIterable, Identifiable {
         case .chapters: "list.bullet.rectangle"
         case .flashcards: "rectangle.on.rectangle.angled"
         case .review: "checklist"
+        case .notebook: "book.pages"
         }
     }
 }
@@ -38,11 +41,17 @@ public enum StudyWorkspaceTab: String, CaseIterable, Identifiable {
 public struct StudyWorkspaceView: View {
     @ObservedObject public var viewModel: PlayerViewModel
     public let onImportTranscriptPanel: () -> Void
+    public let onOpenNotebookPanel: () -> Void
     @State private var dragStartWidth: Double?
 
-    public init(viewModel: PlayerViewModel, onImportTranscriptPanel: @escaping () -> Void = {}) {
+    public init(
+        viewModel: PlayerViewModel,
+        onImportTranscriptPanel: @escaping () -> Void = {},
+        onOpenNotebookPanel: @escaping () -> Void = {}
+    ) {
         self.viewModel = viewModel
         self.onImportTranscriptPanel = onImportTranscriptPanel
+        self.onOpenNotebookPanel = onOpenNotebookPanel
     }
 
     private var selectedTab: StudyWorkspaceTab {
@@ -295,7 +304,28 @@ public struct StudyWorkspaceView: View {
 
     @ViewBuilder
     private var tabBody: some View {
-        if let pending = viewModel.pendingIdentityResolution {
+        if selectedTab == .notebook {
+            if viewModel.isNotebookFullWindow {
+                ContentUnavailableView {
+                    Label("Notebook Expanded", systemImage: "arrow.up.left.and.arrow.down.right")
+                } description: {
+                    Text("The Interactive Study Notebook is currently open in Full-Window Mode.")
+                } actions: {
+                    Button("Return to Sidebar") {
+                        viewModel.showNotebookInSidebar()
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(16)
+            } else {
+                StudyNotebookContainerView(
+                    viewModel: viewModel,
+                    isFullWindow: false,
+                    onOpenNotebookPanel: onOpenNotebookPanel
+                )
+            }
+        } else if let pending = viewModel.pendingIdentityResolution {
             MediaIdentityConflictBanner(viewModel: viewModel, outcome: pending)
                 .padding(12)
         } else if let missing = viewModel.missingMediaItem {
@@ -322,6 +352,8 @@ public struct StudyWorkspaceView: View {
                 StudyQuestionsAndCardsTabView(viewModel: viewModel)
             case .review:
                 StudyReviewQueueTabView(viewModel: viewModel)
+            case .notebook:
+                EmptyView()
             }
         }
     }
