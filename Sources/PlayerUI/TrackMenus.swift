@@ -3,6 +3,70 @@ import DesignSystem
 import Domain
 import SwiftUI
 
+public struct AudioOutputMenuView: View {
+    @ObservedObject var viewModel: PlayerViewModel
+    public var compact: Bool
+
+    public init(viewModel: PlayerViewModel, compact: Bool = false) {
+        self.viewModel = viewModel
+        self.compact = compact
+    }
+
+    private var activeSymbol: String {
+        let activeID = viewModel.activeAudioOutputDeviceID
+        if activeID == "auto" || activeID.isEmpty {
+            return "airplayaudio"
+        }
+        let activeName = viewModel.audioOutputDevices.first(where: { $0.id == activeID })?.displayName.lowercased() ?? ""
+        if activeName.contains("speaker") {
+            return "speaker.wave.2"
+        }
+        return "headphones"
+    }
+
+    public var body: some View {
+        let devices = viewModel.audioOutputDevices.isEmpty
+            ? [AudioOutputDevice(id: "auto", displayName: "System Default (Auto)", backend: "auto", isAuto: true)]
+            : viewModel.audioOutputDevices
+        Menu {
+            Section("Audio Output") {
+                ForEach(devices) { device in
+                    Button {
+                        Task { await viewModel.selectAudioOutputDevice(device.id) }
+                    } label: {
+                        if device.id == viewModel.activeAudioOutputDeviceID {
+                            Label(device.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(device.displayName)
+                        }
+                    }
+                }
+            }
+            Divider()
+            Button("Refresh Audio Devices") {
+                Task { await viewModel.refreshAudioOutputDevices() }
+            }
+            Button("Open Audio Studio…") {
+                viewModel.toggleInspector(.audio)
+            }
+        } label: {
+            Image(systemName: activeSymbol)
+                .font(.system(size: compact ? 12.5 : 13.5, weight: .medium))
+                .frame(width: MVPDesignTokens.HitTarget.secondaryButtonSize, height: MVPDesignTokens.HitTarget.secondaryButtonSize)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .onAppear {
+            if viewModel.audioOutputDevices.isEmpty {
+                Task { await viewModel.refreshAudioOutputDevices() }
+            }
+        }
+        .help("Switch Audio Output (Speakers / AirPods / Headphones)")
+        .accessibilityIdentifier("player.audioOutputMenu")
+        .accessibilityLabel("Audio Output Device")
+    }
+}
+
 public struct AudioTrackMenuView: View {
     @ObservedObject var viewModel: PlayerViewModel
 

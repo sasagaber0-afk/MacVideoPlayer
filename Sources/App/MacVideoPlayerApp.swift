@@ -23,6 +23,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var eventMonitors: [Any] = []
     private var isCursorHiddenByApp = false
     private var cursorFocusObservers: [NSObjectProtocol] = []
+    private var nowPlayingCancellables: [AnyCancellable] = []
+    private var lastNowPlayingSync: (mediaID: UUID?, status: PlaybackStatus, rate: Double, duration: Double, elapsedBucket: Int)?
 
     override init() {
         let envDBPath = ProcessInfo.processInfo.environment["MACVIDEOPLAYER_DB_PATH"]
@@ -140,6 +142,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         for mon in eventMonitors { NSEvent.removeMonitor(mon) }
         eventMonitors.removeAll()
+        nowPlayingCancellables.removeAll()
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        MPNowPlayingInfoCenter.default().playbackState = .stopped
 
         var shutdownComplete = false
         Task { @MainActor in
@@ -319,6 +324,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         .store(in: &windowModeCancellables)
 
+        Publishers.CombineLatest(
+            viewModel.$layoutMode.removeDuplicates(),
+            viewModel.$preferences.map(\.appearance).removeDuplicates()
+        )
+        .receive(on: RunLoop.main)
+        .sink { [weak win] layoutMode, appearance in
+            guard let win else { return }
+            if layoutMode == .theater || appearance == .dark || appearance == .oled {
+                win.appearance = NSAppearance(named: .darkAqua)
+            } else if appearance == .light {
+                win.appearance = NSAppearance(named: .aqua)
+            } else {
+                // Explicitly clear window appearance override when returning to System mode
+                // so exiting Theater mode never leaves AppKit chrome stuck in darkAqua.
+                win.appearance = nil
+            }
+        }
+        .store(in: &windowModeCancellables)
+
         for token in cursorFocusObservers {
             NotificationCenter.default.removeObserver(token)
         }
@@ -376,37 +400,120 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func configureMediaKeyHandlers() {
+        nowPlayingCancellables.removeAll()
         let center = MPRemoteCommandCenter.shared()
+
+        center.togglePlayPauseCommand.isEnabled = true
         center.togglePlayPauseCommand.addTarget { [weak self] _ in
             guard let self, self.viewModel.preferences.mediaKeysEnabled else { return .commandFailed }
             Task { @MainActor in await self.viewModel.togglePlayPause() }
             return .success
         }
+        center.playCommand.isEnabled = true
         center.playCommand.addTarget { [weak self] _ in
             guard let self, self.viewModel.preferences.mediaKeysEnabled else { return .commandFailed }
             Task { @MainActor in await self.viewModel.play() }
             return .success
         }
+        center.pauseCommand.isEnabled = true
         center.pauseCommand.addTarget { [weak self] _ in
             guard let self, self.viewModel.preferences.mediaKeysEnabled else { return .commandFailed }
             Task { @MainActor in await self.viewModel.pause() }
             return .success
         }
+        center.nextTrackCommand.isEnabled = true
         center.nextTrackCommand.addTarget { [weak self] _ in
             guard let self, self.viewModel.preferences.mediaKeysEnabled else { return .commandFailed }
             Task { @MainActor in await self.viewModel.nextItem() }
             return .success
         }
+        center.previousTrackCommand.isEnabled = true
         center.previousTrackCommand.addTarget { [weak self] _ in
             guard let self, self.viewModel.preferences.mediaKeysEnabled else { return .commandFailed }
             Task { @MainActor in await self.viewModel.previousItem() }
             return .success
+        }
+        center.changePlaybackPositionCommand.isEnabled = true
+        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let self,
+                  self.viewModel.preferences.mediaKeysEnabled,
+                  let posEvent = event as? MPChangePlaybackPositionCommandEvent else {
+                return .commandFailed
+            }
+            Task { @MainActor in await self.viewModel.seek(to: posEvent.positionTime, mode: .exact) }
+            return .success
+        }
+
+        Publishers.Merge3(
+            viewModel.objectWillChange.map { () },
+            viewModel.playbackClock.$currentTime.map { _ in () },
+            viewModel.$preferences.map(\.mediaKeysEnabled).removeDuplicates().map { _ in () }
+        )
+        .receive(on: RunLoop.main)
+        .sink { [weak self] in
+            guard let self else { return }
+            self.syncNowPlayingInfo(
+                state: self.viewModel.state,
+                mediaKeysEnabled: self.viewModel.preferences.mediaKeysEnabled
+            )
+        }
+        .store(in: &nowPlayingCancellables)
+    }
+
+    private func syncNowPlayingInfo(state: PlaybackState, mediaKeysEnabled: Bool) {
+        let npCenter = MPNowPlayingInfoCenter.default()
+        guard mediaKeysEnabled, let media = state.media else {
+            if lastNowPlayingSync != nil {
+                lastNowPlayingSync = nil
+                npCenter.nowPlayingInfo = nil
+                npCenter.playbackState = .stopped
+            }
+            return
+        }
+
+        let elapsed = max(0, viewModel.playbackClock.currentTime)
+        let duration = max(0, state.duration)
+        let elapsedBucket = Int(elapsed / 2.0)
+        if let prev = lastNowPlayingSync,
+           prev.mediaID == media.id,
+           prev.status == state.status,
+           abs(prev.rate - state.playbackRate) < 0.001,
+           abs(prev.duration - duration) < 0.5,
+           prev.elapsedBucket == elapsedBucket {
+            return
+        }
+        lastNowPlayingSync = (media.id, state.status, state.playbackRate, duration, elapsedBucket)
+
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: media.title,
+            MPMediaItemPropertyPlaybackDuration: duration,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
+            MPNowPlayingInfoPropertyPlaybackRate: state.status == .playing ? state.playbackRate : 0.0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0
+        ]
+        if viewModel.isAudioOnlyMedia {
+            info[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.audio.rawValue
+        } else {
+            info[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.video.rawValue
+        }
+        npCenter.nowPlayingInfo = info
+
+        switch state.status {
+        case .playing:
+            npCenter.playbackState = .playing
+        case .paused, .buffering, .loading:
+            npCenter.playbackState = .paused
+        default:
+            npCenter.playbackState = .stopped
         }
     }
 
     private func installLocalInputMonitors(on win: NSWindow) {
         for mon in eventMonitors { NSEvent.removeMonitor(mon) }
         eventMonitors.removeAll()
+        nowPlayingCancellables.removeAll()
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        MPNowPlayingInfoCenter.default().playbackState = .stopped
 
         if let keyMon = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self, weak win] event in
             guard let self, let win,

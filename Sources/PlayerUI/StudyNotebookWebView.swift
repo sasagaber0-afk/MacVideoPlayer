@@ -295,10 +295,19 @@ public struct StudyNotebookContainerView: View {
         }
     }
 
+    private var shouldShowHeaderBar: Bool {
+        guard isFullWindow else { return true }
+        return viewModel.controlsVisibilityState != .explicitlyHidden
+            && viewModel.layoutMode != .theater
+            && viewModel.layoutMode != .minimal
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
-            headerBar
-            Divider()
+            if shouldShowHeaderBar {
+                headerBar
+                Divider()
+            }
             contentArea
         }
         .background(effectiveIsDark ? Color(red: 0.07, green: 0.08, blue: 0.10) : Color(nsColor: .windowBackgroundColor))

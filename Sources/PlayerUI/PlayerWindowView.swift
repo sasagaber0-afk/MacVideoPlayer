@@ -236,6 +236,10 @@ public struct PlayerWindowView: View {
                 .help("Open Audio Studio (⌥⌘A)")
                 .accessibilityIdentifier("toolbar.audioStudio")
 
+                AudioOutputMenuView(viewModel: viewModel)
+                    .help("Switch Audio Output (Speakers / AirPods / Headphones)")
+                    .accessibilityIdentifier("toolbar.audioOutput")
+
                 Button {
                     viewModel.toggleLibrary()
                 } label: {

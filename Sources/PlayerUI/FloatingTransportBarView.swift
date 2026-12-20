@@ -224,6 +224,10 @@ public struct FloatingTransportBarView: View {
                         .accessibilityLabel("Volume")
                         .accessibilityValue("\(Int((state.volume * 100).rounded())) percent")
                     }
+
+                    if density != .ultraCompact {
+                        AudioOutputMenuView(viewModel: viewModel, compact: density == .compact)
+                    }
                 }
 
                 Spacer(minLength: 4)

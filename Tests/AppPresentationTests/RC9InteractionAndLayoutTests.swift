@@ -444,6 +444,33 @@ final class RC9InteractionAndLayoutTests: XCTestCase {
         XCTAssertEqual(session.lastSeekTarget ?? -1, 529, accuracy: 0.001)
         await vm.shutdown()
     }
+
+    @MainActor
+    func testTheaterModePreservesUserAppearanceAndHidesStateCleanly() async throws {
+        let db = try AppDatabase.makeInMemory()
+        let session = RC9MockPlaybackSession()
+        let vm = PlayerViewModel(engine: RC9MockPlaybackEngine(session: session), database: db)
+        vm.updatePreferences { $0.appearance = .light }
+
+        vm.toggleTheaterMode()
+        XCTAssertEqual(vm.layoutMode, .theater)
+        XCTAssertEqual(vm.preferences.appearance, .light, "Theater mode must not permanently mutate user appearance preference")
+
+        vm.toggleTheaterMode()
+        XCTAssertEqual(vm.layoutMode, .standard)
+        XCTAssertEqual(vm.preferences.appearance, .light, "Exiting Theater mode must preserve user's Light appearance")
+
+        vm.updatePreferences { $0.appearance = .system }
+        vm.toggleTheaterMode()
+        XCTAssertEqual(vm.layoutMode, .theater)
+        vm.toggleTheaterMode()
+        XCTAssertEqual(vm.layoutMode, .standard)
+        XCTAssertEqual(vm.preferences.appearance, .system)
+
+        vm.setControlsVisibilityState(.explicitlyHidden)
+        XCTAssertEqual(vm.controlsVisibilityState, .explicitlyHidden)
+        await vm.shutdown()
+    }
 }
 
 // MARK: - Isolated RC9 Test Doubles
