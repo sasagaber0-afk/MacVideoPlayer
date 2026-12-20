@@ -25,6 +25,8 @@ public struct StudyNotebookWebView: NSViewRepresentable {
     public let url: URL
     public let isDarkAppearance: Bool
     public let bottomContentInset: CGFloat
+    public let syncRequestToken: Int
+    public let syncTargetSeconds: Double
     public let onSeek: @MainActor (Double) -> Void
     public let onInputFocusChange: @MainActor (Bool) -> Void
     public let onFinishLoad: @MainActor (Bool) -> Void
@@ -33,6 +35,8 @@ public struct StudyNotebookWebView: NSViewRepresentable {
         url: URL,
         isDarkAppearance: Bool,
         bottomContentInset: CGFloat,
+        syncRequestToken: Int = 0,
+        syncTargetSeconds: Double = 0,
         onSeek: @escaping @MainActor (Double) -> Void,
         onInputFocusChange: @escaping @MainActor (Bool) -> Void,
         onFinishLoad: @escaping @MainActor (Bool) -> Void = { _ in }
@@ -40,6 +44,8 @@ public struct StudyNotebookWebView: NSViewRepresentable {
         self.url = url
         self.isDarkAppearance = isDarkAppearance
         self.bottomContentInset = bottomContentInset
+        self.syncRequestToken = syncRequestToken
+        self.syncTargetSeconds = syncTargetSeconds
         self.onSeek = onSeek
         self.onInputFocusChange = onInputFocusChange
         self.onFinishLoad = onFinishLoad
@@ -117,6 +123,15 @@ public struct StudyNotebookWebView: NSViewRepresentable {
                 completionHandler: nil
             )
         }
+
+        if coordinator.lastSyncToken != syncRequestToken {
+            coordinator.lastSyncToken = syncRequestToken
+            let sec = syncTargetSeconds.isFinite ? max(0, syncTargetSeconds) : 0
+            nsView.evaluateJavaScript(
+                "if (window.__mvpSyncToTime) { window.__mvpSyncToTime(\(sec)); }",
+                completionHandler: nil
+            )
+        }
     }
 
     public static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
@@ -163,6 +178,46 @@ public struct StudyNotebookWebView: NSViewRepresentable {
               }
             };
 
+            window.__mvpSyncToTime = function(sec) {
+              try {
+                var targetSec = Number(sec);
+                if (!isFinite(targetSec)) targetSec = 0;
+                var buttons = Array.prototype.slice.call(document.querySelectorAll('.ts-btn'));
+                if (!buttons.length) return false;
+                var entries = [];
+                buttons.forEach(function(btn) {
+                  var oc = btn.getAttribute('onclick') || '';
+                  var m = oc.match(/seekTo\\((\\d+(?:\\.\\d+)?)\\)/);
+                  if (m) {
+                    entries.push({ btn: btn, sec: parseFloat(m[1]) });
+                  }
+                });
+                if (!entries.length) return false;
+                var chosen = entries[0];
+                for (var i = 0; i < entries.length; i++) {
+                  if (entries[i].sec <= targetSec) {
+                    chosen = entries[i];
+                  }
+                }
+                var container = chosen.btn.closest('h2, h3, h4, li, tr, p, blockquote') || chosen.btn;
+                container.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                var prevOutline = container.style.outline;
+                var prevBg = container.style.backgroundColor;
+                var prevTransition = container.style.transition;
+                container.style.transition = 'background-color 0.25s ease, outline-color 0.25s ease';
+                container.style.outline = '2px solid #0284c7';
+                container.style.backgroundColor = 'rgba(2, 132, 199, 0.16)';
+                setTimeout(function() {
+                  container.style.outline = prevOutline;
+                  container.style.backgroundColor = prevBg;
+                  container.style.transition = prevTransition;
+                }, 1600);
+                return true;
+              } catch (e) {
+                return false;
+              }
+            };
+
             var notifyFocus = function() {
               try {
                 var el = document.activeElement;
@@ -197,6 +252,7 @@ public struct StudyNotebookWebView: NSViewRepresentable {
         var loadedURL: URL?
         var lastDarkAppearance: Bool?
         var lastBottomInset: CGFloat = 0
+        var lastSyncToken: Int = 0
         fileprivate var seekHandler: WeakScriptMessageHandler?
         fileprivate var focusHandler: WeakScriptMessageHandler?
 
@@ -275,6 +331,8 @@ public struct StudyNotebookContainerView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var isDropTargeted = false
+    @State private var syncRequestToken: Int = 0
+    @State private var syncTargetSeconds: Double = 0
 
     public init(
         viewModel: PlayerViewModel,
@@ -336,6 +394,20 @@ public struct StudyNotebookContainerView: View {
             Spacer(minLength: 6)
 
             Button {
+                syncTargetSeconds = viewModel.state.currentTime
+                syncRequestToken += 1
+            } label: {
+                Label("Sync", systemImage: "scope")
+                    .lineLimit(1)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(viewModel.activeNotebookURL == nil)
+            .help("Jump to current playback position in notebook")
+            .accessibilityLabel("Sync Notebook to Current Playback Position")
+            .accessibilityIdentifier("notebook.syncToCurrent")
+
+            Button {
                 onOpenNotebookPanel()
             } label: {
                 Label(viewModel.activeNotebookURL == nil ? "Open Notebook…" : "Open…", systemImage: "folder")
@@ -383,6 +455,8 @@ public struct StudyNotebookContainerView: View {
                 url: notebookURL,
                 isDarkAppearance: effectiveIsDark,
                 bottomContentInset: isFullWindow ? 120 : 24,
+                syncRequestToken: syncRequestToken,
+                syncTargetSeconds: syncTargetSeconds,
                 onSeek: { [weak viewModel] sec in
                     guard let viewModel else { return }
                     Task { @MainActor in

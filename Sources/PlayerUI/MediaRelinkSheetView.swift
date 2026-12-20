@@ -43,12 +43,27 @@ public struct MissingMediaBannerView: View {
 
                 Button("Dismiss") {
                     viewModel.missingMediaItem = nil
+                    if viewModel.lastErrorBanner?.localizedCaseInsensitiveContains("missing") == true {
+                        viewModel.lastErrorBanner = nil
+                    }
                 }
                 .buttonStyle(.bordered)
             }
         }
         .padding(14)
-        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(nsColor: .windowBackgroundColor))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.orange.opacity(0.10))
+                )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.orange.opacity(0.32), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
     }
 
     private func presentRelinkPicker(mediaItem: MediaItemRecord) {
@@ -183,6 +198,18 @@ public struct MediaIdentityConflictBanner: View {
             }
         }
         .padding(14)
-        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(nsColor: .windowBackgroundColor))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.orange.opacity(0.10))
+                )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.orange.opacity(0.32), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
     }
 }

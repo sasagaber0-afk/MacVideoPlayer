@@ -490,60 +490,47 @@ public struct PlayerWindowView: View {
                     .transition(.opacity)
                 }
 
-                if let errorMessage = viewModel.lastErrorBanner {
-                    errorOverlay(message: errorMessage)
-                        .padding(.bottom, 108)
-                        .padding(.horizontal, MVPDesignTokens.Spacing.xl)
-                }
-
-                if let warningMessage = viewModel.persistenceWarningBanner {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.icloud")
-                            .foregroundStyle(.orange)
-                        Text(warningMessage)
-                            .font(.caption)
-                            .lineLimit(2)
-                        Spacer()
-                        Button("Dismiss") {
-                            viewModel.persistenceWarningBanner = nil
+                if viewModel.state.media != nil {
+                    VStack(spacing: 8) {
+                        if viewModel.networkStatus.isBusy, let statusLabel = viewModel.networkStatus.displayLabel {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text(statusLabel)
+                                    .font(.caption.weight(.medium))
+                                Button("Cancel") {
+                                    Task { await viewModel.cancelNetworkStream() }
+                                }
+                                .controlSize(.mini)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .mvpGlassSurface(in: Capsule(), interactive: true)
                         }
-                        .buttonStyle(.borderless)
-                        .font(.caption)
-                    }
-                    .padding(10)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: MVPDesignTokens.Radius.md))
-                    .padding(.bottom, 160)
-                    .padding(.horizontal, MVPDesignTokens.Spacing.xl)
-                }
 
-                if viewModel.missingMediaItem != nil || viewModel.pendingIdentityResolution != nil {
-                    VStack {
                         if let missing = viewModel.missingMediaItem {
                             MissingMediaBannerView(viewModel: viewModel, missingItem: missing)
+                                .frame(maxWidth: 540)
                         } else if let pending = viewModel.pendingIdentityResolution {
                             MediaIdentityConflictBanner(viewModel: viewModel, outcome: pending)
+                                .frame(maxWidth: 540)
                         }
                         Spacer()
                     }
-                    .frame(maxWidth: 540)
-                    .padding(.top, 56)
-                }
+                    .padding(.top, viewModel.layoutMode == .standard ? 18 : 14)
+                    .padding(.horizontal, MVPDesignTokens.Spacing.xl)
 
-                if viewModel.networkStatus.isBusy, let statusLabel = viewModel.networkStatus.displayLabel {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text(statusLabel)
-                            .font(.caption.weight(.medium))
-                        Button("Cancel") {
-                            Task { await viewModel.cancelNetworkStream() }
+                    VStack(spacing: 8) {
+                        Spacer()
+                        if let warningMessage = viewModel.persistenceWarningBanner {
+                            persistenceWarningCard(message: warningMessage)
                         }
-                        .controlSize(.mini)
+                        if let errorMessage = viewModel.lastErrorBanner, viewModel.missingMediaItem == nil {
+                            errorOverlay(message: errorMessage)
+                        }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .mvpGlassSurface(in: Capsule(), interactive: true)
-                    .padding(.top, 18)
+                    .padding(.bottom, viewModel.shouldShowPlaybackChrome ? 116 : 24)
+                    .padding(.horizontal, MVPDesignTokens.Spacing.xl)
                 }
 
                 if viewModel.controlsVisibilityState != .explicitlyHidden {
@@ -722,8 +709,26 @@ public struct PlayerWindowView: View {
     }
 
     private var emptyStateView: some View {
-        VStack(spacing: MVPDesignTokens.Spacing.lg) {
-            VStack(spacing: MVPDesignTokens.Spacing.sm + 2) {
+        ScrollView {
+            VStack(spacing: MVPDesignTokens.Spacing.lg) {
+                if viewModel.missingMediaItem != nil || viewModel.pendingIdentityResolution != nil || viewModel.persistenceWarningBanner != nil || (viewModel.lastErrorBanner != nil && viewModel.missingMediaItem == nil) {
+                    VStack(spacing: 10) {
+                        if let missing = viewModel.missingMediaItem {
+                            MissingMediaBannerView(viewModel: viewModel, missingItem: missing)
+                        } else if let pending = viewModel.pendingIdentityResolution {
+                            MediaIdentityConflictBanner(viewModel: viewModel, outcome: pending)
+                        }
+                        if let warningMessage = viewModel.persistenceWarningBanner {
+                            persistenceWarningCard(message: warningMessage)
+                        }
+                        if let errorMessage = viewModel.lastErrorBanner, viewModel.missingMediaItem == nil {
+                            errorOverlay(message: errorMessage)
+                        }
+                    }
+                    .frame(maxWidth: 560)
+                }
+
+                VStack(spacing: MVPDesignTokens.Spacing.sm + 2) {
                 Image(systemName: "play.rectangle.on.rectangle")
                     .font(.system(size: 46, weight: .light))
                     .foregroundStyle(.secondary)
@@ -791,9 +796,37 @@ public struct PlayerWindowView: View {
                 }
                 .frame(maxWidth: 420)
             }
+            }
+            .padding(MVPDesignTokens.Spacing.xxl)
+            .frame(maxWidth: .infinity)
         }
-        .padding(MVPDesignTokens.Spacing.xxl)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func persistenceWarningCard(message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.icloud")
+                .foregroundStyle(.orange)
+            Text(message)
+                .font(.caption)
+                .lineLimit(2)
+            Spacer()
+            Button("Dismiss") {
+                viewModel.persistenceWarningBanner = nil
+            }
+            .buttonStyle(.borderless)
+            .font(.caption)
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: MVPDesignTokens.Radius.md, style: .continuous)
+                .fill(Color(nsColor: .windowBackgroundColor).opacity(0.96))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: MVPDesignTokens.Radius.md, style: .continuous)
+                .strokeBorder(Color.orange.opacity(0.28), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
     }
 
     private func errorOverlay(message: String) -> some View {
@@ -830,9 +863,27 @@ public struct PlayerWindowView: View {
             .buttonStyle(.bordered)
             Button("Open Another…", action: onOpenFilePanel)
                 .buttonStyle(.borderedProminent)
+            Button {
+                viewModel.lastErrorBanner = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss")
+            .accessibilityLabel("Dismiss Error")
         }
         .padding(14)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: MVPDesignTokens.Radius.md))
+        .background(
+            RoundedRectangle(cornerRadius: MVPDesignTokens.Radius.md, style: .continuous)
+                .fill(Color(nsColor: .windowBackgroundColor).opacity(0.96))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: MVPDesignTokens.Radius.md, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
     }
 
     private func handleDroppedProviders(_ providers: [NSItemProvider]) -> Bool {

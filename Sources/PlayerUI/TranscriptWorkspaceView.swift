@@ -13,6 +13,7 @@ public struct TranscriptWorkspaceView: View {
     @State private var newSegmentEndText: String = ""
     @State private var isAddingSegment = false
     @State private var showSyncOffsetControls = false
+    @State private var syncScrollTrigger: Int = 0
     @State private var studyComposerRequest: SegmentStudyComposerRequest?
     @FocusState private var isSearchFocused: Bool
     @FocusState private var isEditorFocused: Bool
@@ -168,6 +169,18 @@ public struct TranscriptWorkspaceView: View {
                 .controlSize(.small)
                 .help("Automatically scroll to the active timed segment while playing")
                 .accessibilityIdentifier("transcript.followToggle")
+
+                Button {
+                    syncScrollTrigger += 1
+                } label: {
+                    Label("Sync", systemImage: "scope")
+                        .font(.caption)
+                        .lineLimit(1)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Jump to current playback position in transcript")
+                .accessibilityIdentifier("transcript.syncToCurrentButton")
 
                 Button {
                     showSyncOffsetControls.toggle()
@@ -417,6 +430,27 @@ public struct TranscriptWorkspaceView: View {
                 }
                 withAnimation(.easeInOut(duration: 0.18)) {
                     proxy.scrollTo(nextActiveID, anchor: .center)
+                }
+            }
+            .onChange(of: syncScrollTrigger) { _, _ in
+                let targetID: UUID? = {
+                    if let activeID = viewModel.activeTranscriptSegmentID {
+                        return activeID
+                    }
+                    let current = viewModel.state.currentTime
+                    let timed = viewModel.transcriptSegments.compactMap { seg -> (UUID, Double)? in
+                        guard let start = seg.startSec else { return nil }
+                        return (seg.id, start + doc.syncOffsetSec)
+                    }.sorted { $0.1 < $1.1 }
+                    if let lastBefore = timed.last(where: { $0.1 <= current }) {
+                        return lastBefore.0
+                    }
+                    return timed.first?.0
+                }()
+                guard let targetID else { return }
+                viewModel.selectedTranscriptSegmentID = targetID
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    proxy.scrollTo(targetID, anchor: .center)
                 }
             }
             .onChange(of: focusedMatchID) { _, nextMatchID in
