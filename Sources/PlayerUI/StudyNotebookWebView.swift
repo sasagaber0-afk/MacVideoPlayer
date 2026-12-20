@@ -287,7 +287,6 @@ public struct StudyNotebookContainerView: View {
     }
 
     private var effectiveIsDark: Bool {
-        if viewModel.layoutMode == .theater { return true }
         switch viewModel.preferences.appearance {
         case .system: return colorScheme == .dark
         case .dark, .oled: return true

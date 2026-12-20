@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var eventMonitors: [Any] = []
     private var isCursorHiddenByApp = false
     private var cursorFocusObservers: [NSObjectProtocol] = []
+    private var mediaKeyHandlersConfigured = false
     private var nowPlayingCancellables: [AnyCancellable] = []
     private var lastNowPlayingSync: (mediaID: UUID?, status: PlaybackStatus, rate: Double, duration: Double, elapsedBucket: Int)?
 
@@ -53,8 +54,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        configureMediaKeyHandlers()
         installWindowAttachmentObservers()
         clearConflictingSystemToolbarShortcut()
+        for win in NSApp.windows {
+            attachToMainWindowIfNeeded(win)
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            for win in NSApp.windows {
+                self.attachToMainWindowIfNeeded(win)
+            }
+        }
         Task { @MainActor [weak self] in
             _ = await self?.viewModel.ensureSessionStarted()
             self?.clearConflictingSystemToolbarShortcut()
@@ -111,7 +122,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         attachedWindowID = ObjectIdentifier(win)
         win.minSize = NSSize(width: 760, height: 480)
         bindWindowModes(to: win)
-        configureMediaKeyHandlers()
         installLocalInputMonitors(on: win)
         clearConflictingSystemToolbarShortcut()
     }
@@ -329,15 +339,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             viewModel.$preferences.map(\.appearance).removeDuplicates()
         )
         .receive(on: RunLoop.main)
-        .sink { [weak win] layoutMode, appearance in
+        .sink { [weak win] _, appearance in
             guard let win else { return }
-            if layoutMode == .theater || appearance == .dark || appearance == .oled {
+            if appearance == .dark || appearance == .oled {
                 win.appearance = NSAppearance(named: .darkAqua)
             } else if appearance == .light {
                 win.appearance = NSAppearance(named: .aqua)
             } else {
-                // Explicitly clear window appearance override when returning to System mode
-                // so exiting Theater mode never leaves AppKit chrome stuck in darkAqua.
                 win.appearance = nil
             }
         }
@@ -400,6 +408,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func configureMediaKeyHandlers() {
+        guard !mediaKeyHandlersConfigured else { return }
+        mediaKeyHandlersConfigured = true
         nowPlayingCancellables.removeAll()
         let center = MPRemoteCommandCenter.shared()
 
@@ -449,7 +459,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             viewModel.playbackClock.$currentTime.map { _ in () },
             viewModel.$preferences.map(\.mediaKeysEnabled).removeDuplicates().map { _ in () }
         )
-        .receive(on: RunLoop.main)
+        .receive(on: DispatchQueue.main)
         .sink { [weak self] in
             guard let self else { return }
             self.syncNowPlayingInfo(
@@ -458,6 +468,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             )
         }
         .store(in: &nowPlayingCancellables)
+
+        syncNowPlayingInfo(
+            state: viewModel.state,
+            mediaKeysEnabled: viewModel.preferences.mediaKeysEnabled
+        )
     }
 
     private func syncNowPlayingInfo(state: PlaybackState, mediaKeysEnabled: Bool) {

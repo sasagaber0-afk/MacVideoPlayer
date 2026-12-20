@@ -55,9 +55,6 @@ public struct PlayerWindowView: View {
     }
 
     private var effectiveColorScheme: ColorScheme? {
-        if viewModel.layoutMode == .theater {
-            return .dark
-        }
         switch viewModel.preferences.appearance {
         case .system: return nil
         case .dark, .oled: return .dark
